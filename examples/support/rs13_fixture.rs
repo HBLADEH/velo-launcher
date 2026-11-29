@@ -92,7 +92,6 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
     app.invoke_show_import(false);
     app.set_dark_theme(dark);
     app.set_reduce_motion(true);
-    app.set_viewport_width(640.0);
     app.set_viewport_height(660.0);
     app.set_business_enabled(true);
     app.set_is_home(true);
@@ -168,12 +167,13 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
         "home-empty-frequent" => app.set_frequent_items(ModelRc::default()),
         "home-two-rows" | "home-bottom" => {
             app.set_pinned_items(items(0..8));
-            app.set_frequent_items(items(8..20));
-            app.set_system_items(items(20..32));
-            app.set_item_count(32);
+            app.set_frequent_items(items(8..24));
+            app.set_system_items(items(24..36));
+            app.set_item_count(36);
+            app.set_system_total_count(12);
             if scene == "home-bottom" {
-                app.set_selected_id("visual-31".into());
-                app.invoke_ensure_selection_visible(31);
+                app.set_selected_id("visual-35".into());
+                app.invoke_ensure_selection_visible(35);
             }
         }
         "missing-icon" => {
@@ -194,7 +194,7 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
             app.set_viewport_height(if scene == "empty" {
                 210.0
             } else if scene.starts_with("grid") {
-                396.0
+                316.0
             } else {
                 588.0
             });

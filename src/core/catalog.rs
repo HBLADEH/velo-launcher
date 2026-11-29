@@ -213,6 +213,15 @@ impl Catalog {
     }
 
     pub fn home(&self, history: &History, now: DateTime<Utc>) -> Result<Home> {
+        self.home_with_frequent_limit(history, now, 12)
+    }
+
+    pub fn home_with_frequent_limit(
+        &self,
+        history: &History,
+        now: DateTime<Utc>,
+        frequent_limit: usize,
+    ) -> Result<Home> {
         let mut pinned = Vec::new();
         for item in &self.pinned {
             if item.source == "System" {
@@ -247,7 +256,7 @@ impl Catalog {
         // search history setting; stable ties retain the search baseline order.
         frequent.retain(|item| !ids.contains(item.id.as_str()));
         frequent.sort_by(|a, b| weight(&b.id).total_cmp(&weight(&a.id)));
-        frequent.truncate(12);
+        frequent.truncate(frequent_limit);
         let mut tools: Vec<_> = self
             .tools
             .iter()

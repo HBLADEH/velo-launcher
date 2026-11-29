@@ -141,7 +141,7 @@ export component SettingsPanel inherits FocusScope {
                 theme-select := SettingSelect { x: 24px; y: 289px; width: parent.width - 48px; enabled: root.enabled; label: "主题"; options: ["跟随系统", "浅色", "深色"]; descriptions: ["与 Windows 的外观设置保持一致", "明亮、清晰的日间外观", "柔和、低亮度的深色外观"]; current-index <=> root.draft.theme; above: true; }
                 SettingLabel { x: 24px; y: 353px; text: "候选项排列"; }
                 layout-select := SettingSelect { x: 24px; y: 378px; width: parent.width - 48px; enabled: root.enabled; label: "候选项排列"; options: ["列表", "网格"]; descriptions: ["逐行显示应用名称与路径", "图标在上、名称在下，应用与系统快捷按搜索排名统一排列"]; current-index <=> root.draft.layout; above: true; }
-                SettingHint { x: 24px; y: 442px; width: parent.width - 48px; text: "网格模式支持四个方向键选择；两种排列均可右键打开候选项菜单。"; }
+                SettingHint { x: 24px; y: 430px; width: parent.width - 48px; text: "网格模式支持四个方向键选择；两种排列均可右键打开候选项菜单。"; }
             }
             Rectangle { visible: root.tab == 3; width: parent.width; height: parent.height;
                 SettingHeading { x: 24px; y: 24px; text: "匹配与排序"; }

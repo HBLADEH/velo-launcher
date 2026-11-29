@@ -67,9 +67,19 @@ pub fn run(app: &AppWindow, confirmations: &confirmations::Controller) -> Result
         app.get_selected_id() == first,
         "home_first_arrow_selects_first_tile",
     )?;
+    let columns = app.get_grid_columns() as usize;
+    check(
+        columns == 8 && app.invoke_columns_for_width(640.0) == 6,
+        "launcher_grid_columns_adapt_to_work_area",
+    )?;
+    let system = app.get_system_items();
+    let last_row_start = (system.row_count() - 1) / columns * columns;
+    let last_row_first = system.row_data(last_row_start).unwrap().id;
     press(app, Key::UpArrow);
     check(
-        app.get_selected_id() == "environment" && app.get_home_scroll_y() < -200.0,
+        app.get_selected_id() == last_row_first
+            && app.get_home_scroll_y() < 0.0
+            && app.invoke_icon_visible(2, last_row_start as i32),
         "home_wrap_and_scroll",
     )?;
     press(app, Key::DownArrow);
@@ -134,6 +144,16 @@ pub fn run(app: &AppWindow, confirmations: &confirmations::Controller) -> Result
         app.get_selected_id() == last && app.get_result_scroll_y() < -200.0,
         "list_wrap_and_scroll",
     )?;
+    app.set_grid_results(true);
+    app.set_result_scroll_y(0.0);
+    app.set_selected_id(results.row_data(0).unwrap().id);
+    press(app, Key::DownArrow);
+    check(
+        app.get_selected_id() == results.row_data(columns).unwrap().id
+            && app.invoke_icon_visible(3, columns as i32),
+        "grid_down_selects_the_next_row",
+    )?;
+    app.set_grid_results(false);
     app.invoke_show_appearance(true);
     check(!app.get_input_has_focus(), "panel_takes_focus")?;
     press(app, Key::Escape);
@@ -208,13 +228,16 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
         }
     });
     app.set_home_scroll_y(0.0);
+    let width = app.get_viewport_width();
+    let columns = app.get_grid_columns() as f32;
+    let tile_width = (width - 44.0 - (columns - 1.0) * 7.0) / columns;
     // The default fixture has one pinned row. The empty variant starts with frequent items.
     let frequent_top = if app.get_pinned_items().row_count() > 0 {
         338.0
     } else {
         203.0
     };
-    move_pointer(app, 165.0, frequent_top + 32.0);
+    move_pointer(app, 22.0 + tile_width * 1.5 + 7.0, frequent_top + 32.0);
     check(
         app.get_selected_id() == "notes" && app.get_input_has_focus(),
         "home_hover_selects_without_clicking",
@@ -237,14 +260,15 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
 
     move_pointer(app, 70.0, frequent_top + 32.0);
     let notice = app.get_selection_notice();
-    for x in [92.0, 102.0, 107.0] {
-        move_pointer(app, x, frequent_top + 12.0);
+    let home_pin_x = 22.0 + tile_width - 13.0;
+    for offset in [-9.0, 0.0, 5.0] {
+        move_pointer(app, home_pin_x + offset, frequent_top + 12.0);
         check(
             app.get_selected_id() == "studio",
             "home_star_keeps_tile_selected",
         )?;
     }
-    click(app, 101.0, frequent_top + 12.0);
+    click(app, home_pin_x, frequent_top + 12.0);
     check(
         pins.get() == 1 && app.get_selection_notice() == notice,
         "home_star_pins_without_opening_tile",
@@ -252,13 +276,14 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
 
     press(app, "code");
     // The star's bounds in the second result are the same before and after hover.
-    move_pointer(app, 564.0, 166.0);
-    move_pointer(app, 573.0, 163.0);
+    let list_pin_x = width - 72.0;
+    move_pointer(app, list_pin_x - 5.0, 166.0);
+    move_pointer(app, list_pin_x + 4.0, 163.0);
     check(
         app.get_selected_id() == "editor",
         "list_star_hover_selects_result",
     )?;
-    click(app, 569.0, 166.0);
+    click(app, list_pin_x, 166.0);
     check(
         pins.get() == 2
             && app.get_selected_id() == "editor"
@@ -286,12 +311,14 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
     )?;
 
     app.set_grid_results(true);
-    move_pointer(app, 193.0, 110.0);
+    let grid_tile_width = (width - 32.0 - (columns - 1.0) * 8.0) / columns;
+    let grid_pin_x = 16.0 + 2.0 * grid_tile_width + 8.0 - 13.0;
+    move_pointer(app, grid_pin_x, 110.0);
     check(
         app.get_selected_id() == "editor",
         "grid_star_hover_selects_result",
     )?;
-    click(app, 193.0, 110.0);
+    click(app, grid_pin_x, 110.0);
     check(
         pins.get() == 3 && app.get_selection_notice().is_empty(),
         "grid_star_pins_without_opening_tile",

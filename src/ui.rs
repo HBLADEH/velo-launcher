@@ -64,7 +64,6 @@ pub fn connect(
     app.set_item_count(fixtures::ITEMS.len() as i32);
     let section_lengths = [Group::Pinned, Group::Frequent, Group::System]
         .map(|group| initial.iter().filter(|item| item.group == group).count());
-    let home_rows = navigation::choice_rows(&section_lengths, 6);
     let visible = Rc::new(RefCell::new(initial));
     let weak_app = app.as_weak();
     let query_visible = visible.clone();
@@ -124,16 +123,19 @@ pub fn connect(
     });
     connect_commands(app, move |app, home, direction| {
         let items = visible.borrow();
-        let list_rows;
-        let rows = if home {
-            &home_rows
+        let columns = if home {
+            app.get_grid_columns() as usize
         } else {
-            list_rows = navigation::choice_rows(&[items.len()], 1);
-            &list_rows
+            1
+        };
+        let rows = if app.get_is_home() {
+            navigation::choice_rows(&section_lengths, columns)
+        } else {
+            navigation::choice_rows(&[items.len()], columns)
         };
         let selected = app.get_selected_id();
         let current = items.iter().position(|item| item.id == selected.as_str());
-        if let Some(index) = navigation::navigate(rows, current, direction) {
+        if let Some(index) = navigation::navigate(&rows, current, direction) {
             app.set_selected_id(items[index].id.into());
             app.set_selection_notice("".into());
             app.invoke_ensure_selection_visible(index as i32);

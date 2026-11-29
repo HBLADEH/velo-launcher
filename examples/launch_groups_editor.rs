@@ -41,7 +41,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name(renderer.into())
         .select()?;
     let app = AppWindow::new()?;
-    app.set_viewport_width(640.0);
     app.set_viewport_height(660.0);
     app.set_reduce_motion(true);
     app.set_presented(true);
