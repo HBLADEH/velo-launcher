@@ -465,7 +465,7 @@ function Measure-DualCycle {
     $panelY = $centerY - [int](110 * $scale)
     $padY = $centerY - [int](87 * $scale)
     $baseline = [VeloWorkspaceProbe]::Pixel($x, $panelY)
-    $highlight = if ($Theme -eq 'dark') { 0x603a17 } else { 0xfff1e7 }
+    $highlight = if ($Theme -eq 'dark') { 0x393939 } else { 0xfff1e7 }
     try {
         Start-SidePress
         Start-Sleep -Milliseconds 65
@@ -508,7 +508,7 @@ function Test-PanelControls($Panel) {
         [Math]::Abs($height - 348 * $scale) -le 1) 'Workspace opens the matrix at the monitor DPI'
     Assert-Probe ([Math]::Abs($rect.Left + $width / 2 - $centerX) -le 1 -and
         [Math]::Abs($rect.Top + [Math]::Round(172 * $scale) - $centerY) -le 1) 'the control strip anchors at the pointer'
-    $outline = if ($Theme -eq 'dark') { 0x785e4a } else { 0xd6c5b7 }
+    $outline = if ($Theme -eq 'dark') { 0x585858 } else { 0xd6c5b7 }
     $edges = @(
         [VeloWorkspaceProbe]::Pixel($centerX, $rect.Top)
         [VeloWorkspaceProbe]::Pixel($centerX, ($rect.Bottom - 1))
