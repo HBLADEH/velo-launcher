@@ -84,7 +84,12 @@ pub(crate) fn monitor_work_area(monitor: HMONITOR) -> Option<(Bounds, u32)> {
     Some((Bounds::from_rect(info.rcWork), monitor_dpi(monitor)))
 }
 
-pub fn layout(native: NativeWindow, logical_height: i32, positioned: bool) -> Option<Layout> {
+pub fn layout(
+    native: NativeWindow,
+    logical_width: i32,
+    logical_height: impl FnOnce(f32) -> i32,
+    positioned: bool,
+) -> Option<Layout> {
     let mut old = RECT::default();
     if unsafe { GetWindowRect(native.hwnd(), &mut old) } == 0 {
         return None;
@@ -100,9 +105,11 @@ pub fn layout(native: NativeWindow, logical_height: i32, positioned: bool) -> Op
     };
     let (work, dpi) = monitor_work_area(monitor)?;
     let physical = |logical: i32| ((i64::from(logical) * i64::from(dpi) + 48) / 96) as i32;
+    let width = physical(logical_width).clamp(1, work.width.max(1));
+    let height = logical_height(width as f32 / (dpi as f32 / 96.0));
     let bounds = placement(
         work,
-        (physical(640), physical(logical_height.clamp(160, 720))),
+        (width, physical(height.clamp(160, 720))),
         positioned.then(|| Bounds::from_rect(old)),
     );
     Some(Layout { bounds, work, dpi })
@@ -152,10 +159,10 @@ mod tests {
         let old = Bounds {
             x: -1700,
             y: -100,
-            width: 640,
+            width: 840,
             height: 660,
         };
-        assert_eq!(placement(work, (640, 660), Some(old)), old);
+        assert_eq!(placement(work, (840, 660), Some(old)), old);
         let primary = Bounds {
             x: 0,
             y: 0,
@@ -163,7 +170,7 @@ mod tests {
             height: 1040,
         };
         assert_eq!(
-            placement(primary, (640, 660), Some(old)),
+            placement(primary, (840, 660), Some(old)),
             Bounds { x: 0, y: 0, ..old }
         );
         let tiny = Bounds {
@@ -172,9 +179,9 @@ mod tests {
             width: 600,
             height: 440,
         };
-        assert_eq!(placement(tiny, (1280, 1320), Some(old)), tiny);
+        assert_eq!(placement(tiny, (1680, 1320), Some(old)), tiny);
         for dpi in [96, 120, 144, 192] {
-            let bounds = placement(work, (640 * dpi / 96, 660 * dpi / 96), None);
+            let bounds = placement(work, (840 * dpi / 96, 660 * dpi / 96), None);
             assert!(bounds.x >= work.x && bounds.y >= work.y);
             assert!(bounds.x + bounds.width <= work.x + work.width);
             assert!(bounds.y + bounds.height <= work.y + work.height);

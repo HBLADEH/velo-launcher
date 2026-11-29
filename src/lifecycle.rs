@@ -730,41 +730,35 @@ impl Controller {
         let (Some(native), Some(app)) = (self.native.get(), self.app.upgrade()) else {
             return;
         };
-        let file_count = app.get_file_items().row_count();
-        let result_count = if app.get_file_mode() {
-            file_count
-        } else {
-            app.get_result_items().row_count()
-        };
-        let height = if app.get_file_mode()
-            && !app.get_appearance_open()
-            && !app.get_import_open()
-            && !app.get_groups_open()
-        {
-            if app.get_file_loading() {
-                // Keep the window steady while replacing asynchronous results.
-                app.get_viewport_height().round() as i32
+        let height_for_width = |width| {
+            let settings = app.get_appearance_open();
+            let editor = app.get_import_open() || app.get_groups_open();
+            let height = if app.get_file_mode() && !settings && !editor {
+                if app.get_file_loading() {
+                    // Keep the window steady while replacing asynchronous results.
+                    app.get_viewport_height().round() as i32
+                } else {
+                    156 + (app.get_file_items().row_count().max(1) * 58) as i32
+                }
+            } else if !app.get_is_home() && !settings && !editor && app.get_grid_results() {
+                let columns = app.invoke_columns_for_width(width);
+                156 + (app.invoke_result_grid_content_height(columns) as i32).max(160)
             } else {
-                (156 + (result_count.max(1) * 58)).clamp(160, 720) as i32
-            }
-        } else if !app.get_is_home()
-            && !app.get_appearance_open()
-            && !app.get_import_open()
-            && !app.get_groups_open()
-            && app.get_grid_results()
-        {
-            (156 + ((app.get_result_items().row_count().div_ceil(6) * 106 + 32).max(160)))
-                .clamp(160, 720) as i32
-        } else {
-            geometry::content_height(
-                app.get_is_home(),
-                app.get_appearance_open(),
-                app.get_import_open() || app.get_groups_open(),
-                app.get_result_items().row_count(),
-            )
+                geometry::content_height(
+                    app.get_is_home(),
+                    settings,
+                    editor,
+                    app.get_result_items().row_count(),
+                )
+            };
+            height.max(app.get_confirmation_minimum_height().ceil() as i32)
         };
-        let height = height.max(app.get_confirmation_minimum_height().ceil() as i32);
-        let Some(layout) = geometry::layout(native, height, self.positioned.get()) else {
+        let Some(layout) = geometry::layout(
+            native,
+            app.get_default_viewport_width() as i32,
+            height_for_width,
+            self.positioned.get(),
+        ) else {
             self.log("geometry_error", "operation=monitor_layout");
             return;
         };

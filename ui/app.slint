@@ -37,7 +37,8 @@ component FooterKey inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Velo";
-    in property <float> viewport-width: 640;
+    out property <float> default-viewport-width: 840;
+    in property <float> viewport-width: root.default-viewport-width;
     in property <float> viewport-height: 540;
     preferred-width: root.viewport-width * 1px;
     preferred-height: root.viewport-height * 1px;
@@ -110,6 +111,10 @@ export component AppWindow inherits Window {
     in property <bool> space-launch: false;
     in property <int> business-revision: 0;
     in property <bool> grid-results: false;
+    out property <int> grid-columns: root.columns-for-width(root.viewport-width);
+    private property <length> result-grid-inset: 18px;
+    private property <length> result-grid-gap: 8px;
+    private property <length> result-grid-tile-height: 100px;
     in property <bool> management-busy: false;
     in property <[LauncherItem]> custom-items;
     in-out property <SettingsDraft> settings-draft;
@@ -216,6 +221,23 @@ export component AppWindow inherits Window {
     callback workspace-saved(bool, string);
     callback workspace-environment-changed();
     callback workspace-input-suspended(bool);
+    public pure function columns-for-width(width: float) -> int {
+        // Allow for the result grid's side insets and scrollbar before adding a column.
+        return max(1, min(8, Math.floor((width - 39) / 96)));
+    }
+    public pure function result-grid-content-height(columns: int) -> length {
+        return 28px + Math.ceil(root.result-items.length / columns) * (root.result-grid-tile-height + root.result-grid-gap);
+    }
+    function result-top(index: int) -> length {
+        return root.grid-results
+            ? root.result-grid-inset + Math.floor(index / root.grid-columns) * (root.result-grid-tile-height + root.result-grid-gap)
+            : 6px + index * 54px;
+    }
+    function home-tile-top(group: int, index: int) -> length {
+        return group == 0 ? pinned.y + pinned.tile-top(index)
+            : group == 1 ? frequent.y + frequent.tile-top(index)
+            : system.y + system.tile-top(index);
+    }
     public function icon-display-size(group: int) -> length {
         return group == 5 ? Theme.group-icon-size : group == 3 && root.grid-results ? Theme.grid-icon-size : Theme.app-icon-size;
     }
@@ -224,12 +246,12 @@ export component AppWindow inherits Window {
         if group == 4 { return root.presented && root.import-open && custom-panel.icon-visible(index); }
         if !root.presented || root.file-mode || root.appearance-open || root.import-open || root.groups-open { return false; }
         if group == 3 {
-            if root.grid-results { return !root.is-home && 16px + Math.floor(index / 6) * 106px + 89px > -results.content-y && 16px + Math.floor(index / 6) * 106px < -results.content-y + results.height; }
-            return !root.is-home && 6px + index * 54px + 54px > -results.content-y && 6px + index * 54px < -results.content-y + results.height;
+            return !root.is-home && root.result-top(index) + (root.grid-results ? root.result-grid-tile-height : 54px) > -results.content-y
+                && root.result-top(index) < -results.content-y + results.height;
         }
         if !root.is-home { return false; }
-        return (group == 0 ? pinned.y : group == 1 ? frequent.y : system.y) + 26px + Math.floor(index / 6) * 96px + 89px > -home.content-y
-            && (group == 0 ? pinned.y : group == 1 ? frequent.y : system.y) + 26px + Math.floor(index / 6) * 96px < -home.content-y + home.height;
+        return root.home-tile-top(group, index) + pinned.tile-height > -home.content-y
+            && root.home-tile-top(group, index) < -home.content-y + home.height;
     }
     public function focus-input() {
         if root.presented && !root.native-dialog-active {
@@ -287,14 +309,14 @@ export component AppWindow inherits Window {
         if root.file-mode { file-results.ensure-visible(6px + index * 58px, 58px); return; }
         if root.is-home {
             if index < root.pinned-items.length {
-                home.ensure-visible(pinned.y + 26px + Math.floor(index / 6) * 96px, 89px);
+                home.ensure-visible(root.home-tile-top(0, index), pinned.tile-height);
             } else if index < root.pinned-items.length + root.frequent-items.length {
-                home.ensure-visible(frequent.y + 26px + Math.floor((index - root.pinned-items.length) / 6) * 96px, 89px);
+                home.ensure-visible(root.home-tile-top(1, index - root.pinned-items.length), frequent.tile-height);
             } else {
-                home.ensure-visible(system.y + 26px + Math.floor((index - root.pinned-items.length - root.frequent-items.length) / 6) * 96px, 89px);
+                home.ensure-visible(root.home-tile-top(2, index - root.pinned-items.length - root.frequent-items.length), system.tile-height);
             }
         } else {
-            results.ensure-visible(root.grid-results ? 16px + Math.floor(index / 6) * 106px : 6px + index * 54px, root.grid-results ? 89px : 54px);
+            results.ensure-visible(root.result-top(index), root.grid-results ? root.result-grid-tile-height : 54px);
         }
     }
     init => { Palette.color-scheme = root.dark-theme ? ColorScheme.dark : ColorScheme.light; }
@@ -341,6 +363,7 @@ export component AppWindow inherits Window {
     changed home-scroll-y => { root.icon-viewport-changed(); }
     changed result-scroll-y => { root.icon-viewport-changed(); }
     changed grid-results => { root.icon-viewport-changed(); }
+    changed grid-columns => { root.icon-viewport-changed(); }
     changed viewport-height => { root.icon-viewport-changed(); }
 
     // Capture commands before TextInput's cursor navigation. Other keys retain
@@ -475,7 +498,7 @@ export component AppWindow inherits Window {
                 pinned := HomeSection {
                     x: 22px; y: 98px; width: parent.width - 44px;
                     title: "已固定"; items: root.pinned-items;
-                    height: root.pinned-items.length == 0 ? 0px : 26px + Math.ceil(root.pinned-items.length / 6) * 96px - 7px;
+                    columns: root.grid-columns;
                     visible: root.pinned-items.length > 0;
                     selected-id: root.selected-id;
                     entered: root.presented && root.is-home;
@@ -486,6 +509,7 @@ export component AppWindow inherits Window {
                 }
                 frequent := HomeSection {
                     x: 22px; y: pinned.y + pinned.height + (root.pinned-items.length > 0 ? 20px : 0px); width: parent.width - 44px;
+                    columns: root.grid-columns;
                     title: "常用项目"; hint: "根据使用习惯与项目来源排序";
                     empty-message: root.scanning ? "正在发现本机应用…" : "搜索应用，或拖入应用和文件夹。";
                     items: root.frequent-items; selected-id: root.selected-id;
@@ -497,6 +521,7 @@ export component AppWindow inherits Window {
                 }
                 system := HomeSection {
                     x: 22px; y: frequent.y + frequent.height + 20px; width: parent.width - 44px;
+                    columns: root.grid-columns;
                     title: "系统快捷";
                     expandable: root.business-enabled && root.system-total-count > 12; expanded: root.all-system-tools; total-count: root.business-enabled ? root.system-total-count : root.system-items.length;
                     expansion-toggled => { root.all-system-tools = !root.all-system-tools; }
@@ -517,12 +542,12 @@ export component AppWindow inherits Window {
             animate entry { duration: Theme.reduce-motion ? 0ms : 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             opacity: Theme.reduce-motion ? 1 : self.entry;
             x: 0px; y: 79px + (Theme.reduce-motion ? 0px : (1 - self.entry) * 5px); width: parent.width; height: parent.height - 122px;
-            content-height: root.grid-results ? Math.ceil(root.result-items.length / 6) * 108px + 28px : root.result-items.length * 54px + 12px;
+            content-height: root.grid-results ? root.result-grid-content-height(root.grid-columns) : root.result-items.length * 54px + 12px;
             if !root.grid-results: Rectangle {
             x: 0px; y: 0px;
             width: results.visible-width; height: results.content-height;
             for item[index] in root.result-items: ResultRow {
-                x: 12px; y: 6px + index * 54px; width: results.visible-width - 24px;
+                x: 12px; y: root.result-top(index); width: results.visible-width - 24px;
                 item: item; selected: root.selected-id == item.id;
                 hovered(id) => { root.selected-id = id; }
                 chosen(id) => { root.item-chosen(id); }
@@ -534,8 +559,10 @@ export component AppWindow inherits Window {
                 x: 0px; y: 0px;
                 width: results.visible-width; height: results.content-height;
                 for item[index] in root.result-items: AppTile {
-                    x: 16px + Math.mod(index,6) * ((parent.width - 32px + 8px) / 6); y: 18px + Math.floor(index / 6) * 108px;
-                    width: (parent.width - 32px - 40px) / 6;
+                    x: 16px + Math.mod(index, root.grid-columns) * (self.width + root.result-grid-gap);
+                    y: root.result-top(index);
+                    width: (parent.width - 32px - (root.grid-columns - 1) * root.result-grid-gap) / root.grid-columns;
+                    height: root.result-grid-tile-height;
                     grid: true;
                     item: item; selected: root.selected-id == item.id; entered: true; animate-entry: false;
                     hovered(id) => { root.selected-id = id; }

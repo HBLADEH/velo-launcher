@@ -560,7 +560,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     && rendered
                     && (RENDERER == "software" || state.opengl_frame);
                 eprintln!(
-                    "event=smoke_result passed={passed} backend=winit renderer={RENDERER} hwnd={} redraw_events={} logical_size_640x540={} nonuniform_snapshot={rendered} opengl_frame={}",
+                    "event=smoke_result passed={passed} backend=winit renderer={RENDERER} hwnd={} redraw_events={} logical_size_ok={} nonuniform_snapshot={rendered} opengl_frame={}",
                     state.hwnd.is_some(),
                     state.redraw_events,
                     state.logical_size_ok,
@@ -670,8 +670,10 @@ fn prepare_native_window(
     if let Some(Some((hwnd, scale, size))) = native {
         let mut probe = probe.borrow_mut();
         probe.hwnd = Some(hwnd);
-        probe.logical_size_ok = (f64::from(size.width) / scale - 640.0).abs() <= 1.0
-            && (f64::from(size.height) / scale - 540.0).abs() <= 1.0;
+        probe.logical_size_ok =
+            (f64::from(size.width) / scale - f64::from(app.get_default_viewport_width())).abs()
+                <= 1.0
+                && (f64::from(size.height) / scale - 540.0).abs() <= 1.0;
         drop(probe);
         let window = NativeWindow::new(hwnd);
         let apply_border = move |color: slint::Color| {

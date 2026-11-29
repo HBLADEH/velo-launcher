@@ -282,7 +282,12 @@ impl Controller {
             } else {
                 [choices.len(), 0, 0]
             };
-            let rows = navigation::choice_rows(&lengths, if home { 6 } else { 1 });
+            let columns = if home {
+                app.get_grid_columns() as usize
+            } else {
+                1
+            };
+            let rows = navigation::choice_rows(&lengths, columns);
             let current = choices
                 .iter()
                 .position(|item| item.id == app.get_selected_id().as_str());
@@ -741,7 +746,11 @@ impl Controller {
         let home = normalize(&app.get_input_text()).is_empty();
         let mut groups = [Vec::new(), Vec::new(), Vec::new()];
         let items = if home {
-            let Ok(mut home) = snapshot.catalog.home(&snapshot.history, service::now()) else {
+            let Ok(mut home) =
+                snapshot
+                    .catalog
+                    .home_with_frequent_limit(&snapshot.history, service::now(), 16)
+            else {
                 app.set_selection_notice("读取首页失败，请刷新后重试".into());
                 return;
             };
