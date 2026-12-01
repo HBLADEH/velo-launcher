@@ -1,0 +1,32 @@
+{
+  "InstallerSourceIdenticalToMain": true,
+  "AcceptedRun": "https://github.com/HBLADEH/velo-launcher/actions/runs/46666369155",
+  "PreviousRuns": [
+    {
+      "ID": 46662283708,
+      "Result": "cancelled",
+      "Reason": "The guest test waited for a journal after a preflight rejection. Direct uninstaller exit verification was added."
+    },
+    {
+      "ID": 46664331178,
+      "Result": "failure",
+      "Reason": "The second test sequence inherited the first sequence original-Go archive. The temporary fixture directories were separated."
+    },
+    {
+      "ID": 46664973844,
+      "Result": "failure",
+      "Reason": "Final harness cleanup reused an assertion for an unknown file that only existed in the first sequence."
+    },
+    {
+      "ID": 46665530492,
+      "Result": "failure",
+      "Reason": "The temporary ACL fixture passed SID text as an account name. Explicit SecurityIdentifier instances were used."
+    },
+    {
+      "ID": 46666063366,
+      "Result": "failure",
+      "Reason": "The legacy installer CDN redirect returned jwt:expired. A fresh request and bounded retries retained the same required SHA-256."
+    }
+  ],
+  "SourceCommit": "3c5822a22d0570ec8921d4d17256cb4e1c0f8fdd"
+}

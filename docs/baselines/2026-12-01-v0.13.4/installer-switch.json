@@ -1,0 +1,21 @@
+{
+  "AtUtc": "2026-12-01T14:21:57.7509224Z",
+  "Stage": "Switch",
+  "Passed": true,
+  "Cases": [
+    {
+      "Name": "locked-Rust-upgrade-and-uninstall-rejected",
+      "Passed": true
+    },
+    {
+      "Name": "post-replacement-fault-restores-exact-Software-state",
+      "FixtureOnly": true,
+      "Passed": true
+    },
+    {
+      "Name": "actual-Software-to-FemtoVG-machine-upgrade",
+      "Passed": true
+    }
+  ],
+  "HostModified": false
+}

@@ -1,0 +1,22 @@
+{
+  "AtUtc": "2026-12-01T14:22:04.3934831Z",
+  "Stage": "Cleanup",
+  "Passed": true,
+  "Cases": [
+    {
+      "Name": "actual-Rust-system-uninstall-keeps-unknown-and-rollback-archives",
+      "SemanticUninstallResult": {
+        "LauncherExitCode": 0,
+        "OperationResult": {
+          "Schema": 1,
+          "AtUtc": "2026-12-01T14:22:04.2969528Z",
+          "Action": "Uninstall",
+          "Passed": true,
+          "UserDataModified": false
+        }
+      },
+      "Passed": true
+    }
+  ],
+  "HostModified": false
+}

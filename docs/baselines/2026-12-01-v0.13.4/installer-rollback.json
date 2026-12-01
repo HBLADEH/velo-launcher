@@ -1,0 +1,22 @@
+{
+  "AtUtc": "2026-12-01T14:22:00.1467800Z",
+  "Stage": "Rollback",
+  "Passed": true,
+  "Cases": [
+    {
+      "Name": "actual-Go-machine-rollback-byte-exact",
+      "SemanticUninstallResult": {
+        "LauncherExitCode": 0,
+        "OperationResult": {
+          "Schema": 1,
+          "AtUtc": "2026-12-01T14:21:59.9028703Z",
+          "Action": "Rollback",
+          "Passed": true,
+          "UserDataModified": false
+        }
+      },
+      "Passed": true
+    }
+  ],
+  "HostModified": false
+}

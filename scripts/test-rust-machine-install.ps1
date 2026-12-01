@@ -64,8 +64,15 @@ function Invoke-Uninstaller([string]$Action,[bool]$Success,[string]$Directory=$r
     $result=Join-Path $Directory ('.velo-rollback/'+$(if($Success){'last-result.json'}else{'last-error.json'}))
     $before=$(if(Test-Path -LiteralPath $result){(Get-Item -LiteralPath $result).LastWriteTimeUtc}else{[datetime]::MinValue})
     $arguments='/S'+$(if($Action -eq 'Rollback'){' /ROLLBACK'}else{''})
+    # A preflight rejection writes no journal. Run the uninstaller directly
+    # for that case so its exit code is observable without the NSIS copy launcher.
+    if(-not $Success){$arguments+=" _?=$Directory"}
     $p=Start-Process -FilePath (Join-Path $Directory 'uninstall.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru
     try {if(-not $p.WaitForExit(900000)){throw 'Uninstaller launcher timed out.'};$launcherExit=$p.ExitCode}finally{$p.Dispose()}
+    if(-not $Success){
+        if($launcherExit -ne 30){throw 'Expected the direct uninstaller to reject the locked program.'}
+        return [ordered]@{DirectExitCode=$launcherExit;PreflightRejected=$true}
+    }
     $deadline=[datetime]::UtcNow.AddSeconds(900)
     while([datetime]::UtcNow -lt $deadline){
         if((Test-Path -LiteralPath $result) -and (Get-Item -LiteralPath $result).LastWriteTimeUtc -gt $before){

@@ -1,0 +1,34 @@
+{
+  "AtUtc": "2026-12-01T14:22:26.1874224Z",
+  "Stage": "Relocate",
+  "Passed": true,
+  "Cases": [
+    {
+      "Name": "reinstall-failure-restores-stale-registration-and-shortcuts",
+      "FixtureOnly": true,
+      "Passed": true
+    },
+    {
+      "Name": "reinstall-after-manual-removal-with-Rust-registration",
+      "Passed": true
+    },
+    {
+      "Name": "fresh-system-install-on-alternate-drive",
+      "Passed": true
+    },
+    {
+      "Name": "second-directory-failure-preserves-existing-installation",
+      "FixtureOnly": true,
+      "Passed": true
+    },
+    {
+      "Name": "two-Rust-copies-update-in-place-independently",
+      "Passed": true
+    },
+    {
+      "Name": "uninstall-selected-copy-and-rollback-Go-in-place",
+      "Passed": true
+    }
+  ],
+  "HostModified": false
+}

@@ -1,0 +1,51 @@
+{
+  "Passed": true,
+  "SourceCommit": "375ae5fdeb7ae298940d4f2e198638efb373e183",
+  "OperatingSystem": "Microsoft Windows Server 2025 Datacenter",
+  "OSBuild": "26100",
+  "InstallerScriptSHA256": "818D5F24F5A80CEA7AF37A404F30268936BDF43AF91A9960577278005FA3EC80",
+  "InstallerDefinitionSHA256": "8C639352CA73CF99572D3E2C5B863F3A5C06CCDAD1F60BA68478ABD5CF9517A4",
+  "SyntheticPayload": true,
+  "NSISVersion": "3.13",
+  "Stages": [
+    "Prepare",
+    "Switch",
+    "Rollback",
+    "Cleanup",
+    "Relocate"
+  ],
+  "DirectoryCases": [
+    {
+      "Name": "missing-unicode-path",
+      "ExitCode": 0,
+      "Passed": true
+    },
+    {
+      "Name": "protected-existing-path",
+      "ExitCode": 0,
+      "Passed": true
+    },
+    {
+      "Name": "writable-existing-path",
+      "ExitCode": 35,
+      "Passed": true
+    },
+    {
+      "Name": "user-owned-existing-path",
+      "ExitCode": 35,
+      "Passed": true
+    },
+    {
+      "Name": "directory-junction",
+      "ExitCode": 35,
+      "Passed": true
+    },
+    {
+      "Name": "network-path",
+      "ExitCode": 34,
+      "Passed": true
+    }
+  ],
+  "UserDataUntouched": true,
+  "MachineRegistrationAbsent": true
+}

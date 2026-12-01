@@ -1,0 +1,28 @@
+{
+  "AtUtc": "2026-12-01T14:21:48.4553638Z",
+  "Stage": "Prepare",
+  "Passed": true,
+  "Cases": [
+    {
+      "Name": "concurrent-machine-installer-rejected-before-snapshot",
+      "Passed": true
+    },
+    {
+      "Name": "locked-Go-takeover-rejected-before-change",
+      "Passed": true
+    },
+    {
+      "Name": "unknown-baseline-rejected-without-change",
+      "Passed": true
+    },
+    {
+      "Name": "actual-Go-to-Software-same-path-HKLM-takeover",
+      "Passed": true
+    },
+    {
+      "Name": "old-and-new-transaction-snapshots-pruned",
+      "Passed": true
+    }
+  ],
+  "HostModified": false
+}
