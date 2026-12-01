@@ -47,13 +47,15 @@ $Directory = (Resolve-Path -LiteralPath $Directory).Path
 
 $alias = 'velo-launcher-amd64-installer.exe'
 $installers = @{ software = 'velo-rust-x64-installer.exe'; femtovg = 'velo-rust-femtovg-x64-installer.exe' }
-$names = @($alias, $installers.software, $installers.femtovg, "velo-rust-$version-licenses.zip", 'release-manifest.json', 'SHA256SUMS.txt')
+$manifest = Get-Content -LiteralPath (Join-Path $Directory 'release-manifest.json') -Raw | ConvertFrom-Json
+$names = @($alias, $installers.software, $installers.femtovg, $manifest.Portable.Archive,
+    "velo-rust-$version-licenses.zip", 'release-manifest.json', 'SHA256SUMS.txt')
 $files = @(Get-ChildItem -LiteralPath $Directory -Force)
 if (@($files | Where-Object PSIsContainer).Count -or (Compare-Object $names @($files.Name) -CaseSensitive)) {
-    throw 'Expected exactly six release assets.'
+    throw 'Expected exactly seven release assets.'
 }
-$manifest = Get-Content -LiteralPath (Join-Path $Directory 'release-manifest.json') -Raw | ConvertFrom-Json
 if ($manifest.Tag -cne $Tag -or $manifest.Version -cne $version -or
+    $manifest.PortableDistribution -isnot [bool] -or -not $manifest.PortableDistribution -or
     $manifest.PublicReleaseApproved -isnot [bool] -or -not $manifest.PublicReleaseApproved -or
     $manifest.RedistributionCleared -isnot [bool] -or -not $manifest.RedistributionCleared -or
     (Compare-Object @('software','femtovg') @($manifest.Builds.Renderer) -CaseSensitive)) {
@@ -114,6 +116,8 @@ $downloadGuide = @"
 ## 下载 Velo
 
 **[下载 Velo · Windows 10/11 x64（推荐）]($downloadUrl/$($installers.software))**
+
+[下载免安装版 ZIP（Software）]($downloadUrl/$($manifest.Portable.Archive))，完整解压后双击 Velo.exe。
 
 [下载 FemtoVG / OpenGL 版（备选）]($downloadUrl/$($installers.femtovg))
 

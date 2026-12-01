@@ -26,6 +26,34 @@ if ($manifest.Version -isnot [string] -or $manifest.Version -notmatch '\A[0-9]+\
 }
 $licenses = "velo-rust-$($manifest.Version)-licenses.zip"
 if (-not $checksums.ContainsKey($licenses)) { throw "Required release asset is not covered by checksums: $licenses" }
+$portableName = 'velo-rust-x64-portable.zip'
+if ($checksums.ContainsKey($portableName) -ne ($manifest.PortableDistribution -eq $true)) {
+    throw 'Portable distribution must match the release checksum list.'
+}
+if ($manifest.PortableDistribution) {
+    $software = @($manifest.Builds | Where-Object Renderer -CEQ 'software')
+    if ($manifest.Portable.Archive -cne $portableName -or
+        $manifest.Portable.ArchiveSHA256 -ne $checksums[$portableName] -or
+        $manifest.Portable.Renderer -cne 'software' -or $manifest.Portable.Executable -cne 'Velo.exe' -or
+        $software.Count -ne 1 -or $manifest.Portable.ExecutableSHA256 -ne $software[0].ExecutableSHA256) {
+        throw 'Portable archive must bind the verified Software executable and checksum list.'
+    }
+    $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $Directory $portableName))
+    try {
+        $rootFiles = 'Velo.exe', 'portable.marker', 'README.txt', 'LICENSE', 'dependency-inventory.json'
+        $entries = @($zip.Entries.FullName)
+        if (@($rootFiles | Where-Object { $_ -cnotin $entries }).Count -or
+            @($entries | Sort-Object -Unique).Count -ne $entries.Count -or
+            -not @($entries | Where-Object { $_ -cmatch '^licenses/.+[^/]$' }).Count -or
+            @($entries | Where-Object { ($_ -cnotin $rootFiles -and $_ -cnotlike 'licenses/*') -or $_ -match '[\\:]|(^|/)\.\.?(/|$)' }).Count) {
+            throw 'Unexpected portable ZIP layout or missing program, marker, instructions or notices.'
+        }
+        $stream = $zip.GetEntry('Velo.exe').Open()
+        try { $exeHash = (Get-FileHash -Algorithm SHA256 -InputStream $stream).Hash }
+        finally { $stream.Dispose() }
+        if ($exeHash -ne $manifest.Portable.ExecutableSHA256) { throw 'Portable ZIP executable differs from the verified Software build.' }
+    } finally { $zip.Dispose() }
+}
 if ($checksums['velo-launcher-amd64-installer.exe'] -ne $checksums['velo-rust-x64-installer.exe']) {
     throw 'The legacy installer alias must contain exactly the Software installer bytes.'
 }

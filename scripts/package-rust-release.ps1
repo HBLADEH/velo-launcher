@@ -46,6 +46,31 @@ if ($builds[0].SourceCommit -ne $builds[1].SourceCommit) { throw 'Both renderers
 $legacyInstaller = 'velo-launcher-amd64-installer.exe'
 $software = $builds | Where-Object Renderer -eq 'software'
 Copy-Item -LiteralPath (Join-Path $assets $software.Installer) -Destination (Join-Path $assets $legacyInstaller)
+
+$portableName = 'velo-rust-x64-portable.zip'
+$portableArchive = Join-Path $assets $portableName
+$portable = Join-Path $OutputDirectory 'portable'
+$softwareContent = Join-Path $OutputDirectory 'software/package/content'
+New-Item -ItemType Directory -Path $portable | Out-Null
+Copy-Item -LiteralPath (Join-Path $softwareContent 'velo-slint.exe') -Destination (Join-Path $portable 'Velo.exe')
+foreach ($name in 'LICENSE','dependency-inventory.json','licenses') {
+    Copy-Item -LiteralPath (Join-Path $softwareContent $name) -Destination $portable -Recurse
+}
+'Velo Portable' | Set-Content -LiteralPath (Join-Path $portable 'portable.marker') -Encoding ascii
+@'
+Velo 免安装版 · Windows 10/11 x64 · Software
+
+将 ZIP 完整解压到可写目录，双击 Velo.exe。请保留 portable.marker。
+配置、历史和应用索引保存在程序旁的 data 文件夹，可随整个目录一起移动。
+快捷方式和自定义入口仍依赖原路径，跨机器使用时可能需要重新设置。
+免安装版从解压目录手动启动，支持在「设置 → 关于」检查更新。
+
+升级时先从托盘退出 Velo，然后用新版 ZIP 内的文件覆盖程序，保留 data 文件夹。
+
+项目及第三方许可见 LICENSE、licenses 和 dependency-inventory.json。
+'@ | Set-Content -LiteralPath (Join-Path $portable 'README.txt') -Encoding utf8BOM
+Compress-Archive -Path (Join-Path $portable '*') -DestinationPath $portableArchive
+
 $notices = Join-Path $OutputDirectory 'notices'
 New-Item -ItemType Directory -Path $notices | Out-Null
 Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination $notices
@@ -63,7 +88,12 @@ Compress-Archive -Path (Join-Path $notices '*') -DestinationPath (Join-Path $ass
     G4Evidence = $policy.Evidence; LicenseReview = $policy.LicenseReview
     ReleaseEvidence = $policy.ReleaseEvidence
     PublicReleaseApproved = $true; RedistributionCleared = $true
-    PortableDistribution = $false; Builds = $builds
+    PortableDistribution = $true
+    Portable = [ordered]@{
+        Archive = $portableName; ArchiveSHA256 = (Get-FileHash -LiteralPath $portableArchive).Hash
+        Renderer = 'software'; Executable = 'Velo.exe'; ExecutableSHA256 = $software.ExecutableSHA256
+    }
+    Builds = $builds
     LegacyUpdate = [ordered]@{ Installer=$legacyInstaller; Renderer='software'; UploadFirst=$legacyInstaller; VerifiedGoVersion='0.9.11'; PortableAutomaticMigration=$false }
 } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $assets 'release-manifest.json') -Encoding utf8NoBOM
 Get-ChildItem -LiteralPath $assets -File | Sort-Object Name | ForEach-Object {

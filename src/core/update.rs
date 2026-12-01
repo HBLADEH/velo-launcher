@@ -15,6 +15,7 @@ mod notes;
 
 pub const REPOSITORY: &str = "HBLADEH/velo-launcher";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const PORTABLE_ARCHIVE: &str = "velo-rust-x64-portable.zip";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
     numbers: [i64; 3],
@@ -95,6 +96,7 @@ pub struct Info {
     pub release: Option<Release>,
     pub portable: Option<Asset>,
     pub installer: Option<Asset>,
+    pub manual_update: Option<String>,
     pub checksum: Option<Asset>,
 }
 pub struct Response<R> {
@@ -122,6 +124,7 @@ pub struct Client<T> {
     pub web: String,
     pub portable: String,
     pub installer: String,
+    manual_portable: bool,
     retry: Option<Instant>,
 }
 impl<T: Transport> Client<T> {
@@ -132,6 +135,7 @@ impl<T: Transport> Client<T> {
             web: "https://github.com".into(),
             portable: "velo-slint.exe".into(),
             installer: "velo-slint-x64-installer.exe".into(),
+            manual_portable: false,
             retry: None,
         }
     }
@@ -146,6 +150,11 @@ impl<T: Transport> Client<T> {
             client.portable = format!("velo-rust{suffix}.exe");
             client.installer = format!("velo-rust{suffix}-x64-installer.exe");
         }
+        client
+    }
+    pub fn for_portable(transport: T) -> Self {
+        let mut client = Self::for_build(transport);
+        client.manual_portable = true;
         client
     }
     fn bytes(&mut self, url: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>> {
@@ -230,19 +239,31 @@ impl<T: Transport> Client<T> {
                 );
             }
             let find = |name: &str| release.assets.iter().find(|a| a.name == name).cloned();
-            let portable = find(&self.portable);
-            let installer = find(&self.installer);
-            // Rust restarts at 0.1.0. Older Go releases have larger versions;
-            // artifact identity, including renderer, must precede selection.
-            if portable.is_none() && installer.is_none() {
-                continue;
-            }
+            let (portable, installer, manual_update) = if self.manual_portable {
+                if !safe_segment(&release.tag_name) || find(PORTABLE_ARCHIVE).is_none() {
+                    continue;
+                }
+                let page = format!(
+                    "{}/{REPOSITORY}/releases/tag/{}",
+                    self.web, release.tag_name
+                );
+                (None, None, Some(page))
+            } else {
+                let portable = find(&self.portable);
+                let installer = find(&self.installer);
+                // Older Go releases can have higher versions than early Rust builds.
+                if portable.is_none() && installer.is_none() {
+                    continue;
+                }
+                (portable, installer, None)
+            };
             if !feed {
                 release.body = notes::markdown(&release.body);
             }
             return Ok(Info {
                 portable,
                 installer,
+                manual_update,
                 checksum: find("SHA256SUMS.txt"),
                 release: Some(release),
             });
@@ -625,6 +646,32 @@ mod tests {
             assert!(info.portable.is_none());
         }
     }
+    #[test]
+    fn portable_archive_offers_only_the_versioned_release_page() {
+        let cancel = AtomicBool::new(false);
+        let data = br#"[
+            {"tag_name":"v0.14.1","assets":[{"name":"velo-rust-x64-installer.exe"}]},
+            {"tag_name":"v0.14.0","assets":[{"name":"velo-rust-x64-portable.zip"},
+                {"name":"velo-rust-x64-installer.exe"},{"name":"SHA256SUMS.txt"}]}
+        ]"#;
+        let mut client = Client::for_portable(client(vec![response(200, data)]).transport);
+        let info = client.check("v0.13.3", &cancel).unwrap();
+        assert_eq!(info.release.as_ref().unwrap().tag_name, "v0.14.0");
+        assert_eq!(
+            info.manual_update.as_deref(),
+            Some("https://github.com/HBLADEH/velo-launcher/releases/tag/v0.14.0")
+        );
+        assert!(info.installer.is_none() && info.portable.is_none());
+        let directory = tempfile::tempdir().unwrap();
+        for portable in [false, true] {
+            assert!(
+                client
+                    .download(&info, directory.path(), portable, &cancel, &mut |_| {})
+                    .is_err()
+            );
+        }
+    }
+
     #[test]
     fn rust_feed_fallback_continues_past_higher_legacy_versions() {
         let cancel = AtomicBool::new(false);

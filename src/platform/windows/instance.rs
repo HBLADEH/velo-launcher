@@ -1,6 +1,6 @@
 //! Locks are acquired before Slint or any future data store is opened. The
-//! Preview/test identities cannot target the product data directory. A product
-//! build also requires the machine installer's receipt before using that path.
+//! The installed product requires the machine installer's receipt. Portable
+//! and test copies use a separate data directory and instance lock.
 
 use std::path::{Component, Path, PathBuf};
 use std::ptr::null;
@@ -14,6 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const WINDOW_CLASS: &str = "VeloSlintDesktopService";
+const PORTABLE_MARKER: &str = "portable.marker";
 
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -27,7 +28,14 @@ pub fn activation_message() -> u32 {
 pub struct Identity {
     pub id: String,
     pub data_dir: PathBuf,
-    pub migration_id: Option<String>,
+    mode: Mode,
+}
+
+#[derive(Clone)]
+enum Mode {
+    Preview,
+    Portable,
+    Installed { migration_id: String },
 }
 
 impl Identity {
@@ -51,7 +59,7 @@ impl Identity {
         let key = path_key(&data_dir);
         let product_key = path_key(&product);
         if key == product_key || key.starts_with(&format!("{product_key}\\")) {
-            return Err("预览和测试副本禁止使用 Velo 正式数据目录；请指定独立测试目录".into());
+            return Err("非系统安装的 Velo 必须使用独立的数据目录".into());
         }
         if data_dir.is_file() {
             return Err("data-dir must be a directory".into());
@@ -59,7 +67,7 @@ impl Identity {
         Ok(Self {
             id: id.to_ascii_lowercase(),
             data_dir,
-            migration_id: None,
+            mode: Mode::Preview,
         })
     }
 
@@ -73,11 +81,31 @@ impl Identity {
         }
         let executable = std::env::current_exe().map_err(|_| "无法确认正式安装位置")?;
         let directory = executable.parent().ok_or("无法确认正式安装位置")?;
+        Self::resolve_product(directory)
+    }
+
+    fn resolve_product(directory: &Path) -> Result<Self, String> {
         if directory.join(".velo-rollback/pending.json").exists() {
             return Err("正式安装尚未完成恢复；请退出并重新运行系统安装器".into());
         }
+        let installation = directory.join(".velo-rust");
+        // A portable marker must never bypass an existing installation receipt.
+        if directory.join(PORTABLE_MARKER).is_file()
+            && !installation.try_exists().map_err(|_| "无法确认安装回执")?
+        {
+            let directory = normalize(directory)?;
+            let data_dir = directory.join("data");
+            let resolved_data = normalize(&data_dir)?;
+            if path_key(&resolved_data) != path_key(&data_dir) {
+                return Err("免安装版 data 必须是程序旁的普通目录".into());
+            }
+            let id = format!("portable-{:016x}", fingerprint(&path_key(&directory)));
+            let mut identity = Self::resolve(Some(id), Some(data_dir))?;
+            identity.mode = Mode::Portable;
+            return Ok(identity);
+        }
         let receipt: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(directory.join(".velo-rust/installation.json"))
+            &std::fs::read(installation.join("installation.json"))
                 .map_err(|_| "正式构建须通过系统安装器安装；测试须指定隔离参数")?,
         )
         .map_err(|_| "正式安装回执损坏；请修复安装")?;
@@ -96,8 +124,21 @@ impl Identity {
         Ok(Self {
             id: "product".into(),
             data_dir: normalize(&Path::new(&base).join("Velo"))?,
-            migration_id: Some(migration_id.into()),
+            mode: Mode::Installed {
+                migration_id: migration_id.into(),
+            },
         })
+    }
+
+    pub fn is_portable(&self) -> bool {
+        matches!(self.mode, Mode::Portable)
+    }
+
+    pub fn migration_id(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::Installed { migration_id } => Some(migration_id),
+            _ => None,
+        }
     }
 
     pub fn window_title(&self) -> String {
@@ -112,7 +153,7 @@ impl Identity {
             self.wake(Duration::from_secs(4))?;
             return Ok(Acquisition::Forwarded);
         }
-        let legacy = if self.migration_id.is_some() {
+        let legacy = if self.migration_id().is_some() {
             // Wails v2's mutex name comes from its checked-in UniqueId. Do not
             // open the same store while an old installed/portable Go is active.
             let (lock, exists) = Lock::open("wails-app-6ab2e7d8-15d5-456b-a8eb-f924ac650291sim")?;
@@ -128,9 +169,7 @@ impl Identity {
             fingerprint(&path_key(&self.data_dir))
         ))?;
         if exists {
-            return Err(
-                "该测试数据目录已由另一个实例使用，请同时更换 instance-id 和 data-dir".into(),
-            );
+            return Err("该数据目录已由另一个 Velo 实例使用".into());
         }
         Ok(Acquisition::Primary(Guard {
             _instance: instance,
@@ -278,12 +317,46 @@ mod tests {
     fn product_build_still_isolates_smokes_and_explicit_test_copies() {
         let smoke = Identity::resolve_launch(None, None, false).unwrap();
         assert_eq!(smoke.id, "prototype");
-        assert!(smoke.migration_id.is_none());
+        assert!(smoke.migration_id().is_none());
         assert!(Identity::resolve_launch(Some("test".into()), None, true).is_err());
         if cfg!(feature = "product") {
             // Cargo's test executable has no machine-installer receipt.
             assert!(Identity::resolve_launch(None, None, true).is_err());
         }
+    }
+
+    #[test]
+    fn portable_mode_follows_the_executable_directory_and_respects_install_state() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("免安装 1");
+        std::fs::create_dir(&first).unwrap();
+        assert!(Identity::resolve_product(&first).is_err());
+        std::fs::write(first.join(PORTABLE_MARKER), "").unwrap();
+        let portable = Identity::resolve_product(&first).unwrap();
+        assert!(portable.is_portable());
+        assert_eq!(portable.migration_id(), None);
+        assert_eq!(
+            portable.data_dir,
+            first.canonicalize().unwrap().join("data")
+        );
+        assert!(!portable.data_dir.exists());
+        assert_eq!(Identity::resolve_product(&first).unwrap().id, portable.id);
+        std::fs::create_dir(&portable.data_dir).unwrap();
+        std::fs::write(portable.data_dir.join("keep.json"), "{}").unwrap();
+
+        let moved = root.path().join("免安装 2");
+        std::fs::rename(&first, &moved).unwrap();
+        let moved_identity = Identity::resolve_product(&moved).unwrap();
+        assert!(moved_identity.is_portable());
+        assert_ne!(moved_identity.id, portable.id);
+        assert!(moved_identity.data_dir.join("keep.json").is_file());
+
+        std::fs::create_dir(moved.join(".velo-rust")).unwrap();
+        assert!(Identity::resolve_product(&moved).is_err());
+        std::fs::remove_dir(moved.join(".velo-rust")).unwrap();
+        std::fs::create_dir(moved.join(".velo-rollback")).unwrap();
+        std::fs::write(moved.join(".velo-rollback/pending.json"), "{}").unwrap();
+        assert!(Identity::resolve_product(&moved).is_err());
     }
 
     #[test]
@@ -293,7 +366,9 @@ mod tests {
         let identity = Identity {
             id: format!("product-lock-test-{}", std::process::id()),
             data_dir: root.path().join("never-created"),
-            migration_id: Some("abcdef0123456789abcdef0123456789".into()),
+            mode: Mode::Installed {
+                migration_id: "abcdef0123456789abcdef0123456789".into(),
+            },
         };
         assert!(identity.acquire().is_err());
         assert!(!identity.data_dir.exists());

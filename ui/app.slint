@@ -125,6 +125,7 @@ export component AppWindow inherits Window {
     in property <string> settings-notice;
     in property <string> backup-path;
     in property <string> data-directory;
+    in property <bool> portable-distribution: false;
     in property <[LicenseEntry]> third-party-licenses;
     out property <bool> licenses-expanded: settings.licenses-expanded;
     pure callback hotkey-parts(string) -> [string];
@@ -754,6 +755,7 @@ export component AppWindow inherits Window {
             current-hotkey: root.hotkey-current; hotkey-keys: root.hotkey-parts(root.hotkey-draft); hotkey-error: root.hotkey-error; recording: root.hotkey-recording;
             busy: root.management-busy; notice: root.settings-notice; workspace-notice: root.workspace-notice;
             backup-path: root.backup-path; data-directory: root.data-directory; count: root.item-count;
+            portable-distribution: root.portable-distribution;
             scanning: root.scanning; scan-status: root.business-status; renderer: root.renderer-label; product-version: root.product-version; licenses: root.third-party-licenses;
             update-message: root.update-message; update-notes: root.update-notes; update-release-label: root.update-release-label;
             update-available: root.update-available; update-busy: root.update-busy;

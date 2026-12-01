@@ -107,4 +107,4 @@ $tools = Get-Content -Raw target/packaging-tools/tools.json | ConvertFrom-Json
 
 README 的 Rust Windows CI 徽章对应两个渲染器的托管检查。推送已批准的版本 tag 后，托管 `windows-2025` runner 另行完成正式构建、打包和发布。完整桌面冒烟和隔离客户机验收用于准备版本的发行证据。操作见[推送 tag 发版](rust-slint-release-readiness.md#推送-tag-发版)。
 
-在隔离客户机验证新装、升级、失败恢复和卸载；不得用宿主正式安装作测试。正式资产需包含先上传的 `velo-launcher-amd64-installer.exe`（默认 Software 安装器的同字节副本）、其余安装器、SHA-256 清单和发行清单对应版本的 `velo-rust-<版本>-licenses.zip`。发布器逐项比对 GitHub 上的 SHA-256 后才将 Release 草稿公开。
+在隔离客户机验证新装、升级、失败恢复和卸载。正式资产包含先上传的 `velo-launcher-amd64-installer.exe`（默认 Software 安装器的同字节副本）、其余安装器、`velo-rust-x64-portable.zip`、版本对应的许可 ZIP、发行清单和 SHA-256 清单。发布器逐项比对 GitHub 上的 SHA-256 后公开 Release。

@@ -247,6 +247,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         })
         .select()?;
     let app = AppWindow::new()?;
+    app.set_portable_distribution(identity.is_portable());
     app.set_product_version(env!("CARGO_PKG_VERSION").into());
     app.on_hotkey_parts(|text| {
         Rc::new(slint::VecModel::from(
@@ -292,12 +293,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             .as_ref()
             .and_then(|controller| controller.hotkey_client())
             .map(|hotkey| {
-                platform::windows::preferences::Startup::for_instance(&identity).map(|startup| {
-                    velo_slint::core::service::Options {
-                        hotkey,
-                        startup,
-                        identity: identity.clone(),
-                    }
+                let startup = (!identity.is_portable())
+                    .then(|| platform::windows::preferences::Startup::for_instance(&identity))
+                    .transpose()?;
+                Ok::<_, velo_slint::core::DataError>(velo_slint::core::service::Options {
+                    hotkey,
+                    startup,
+                    identity: identity.clone(),
                 })
             })
             .transpose()?;

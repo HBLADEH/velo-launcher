@@ -24,7 +24,7 @@ Velo 是一款面向 **Windows 10 / 11 x64** 的中文应用启动器，使用 *
 
 原生界面与业务逻辑运行在同一个进程内，设置、应用索引和使用记录保存在本机。支持列表与网格、浅色与深色主题，软件界面为简体中文；本页为主要文档，同时提供 [English README](README.en.md)。
 
-> **v0.13.2** 加宽启动器，首页和搜索网格每行最多显示 8 项，并加入炭灰深色主题。安装包暂未签名。 [v0.13.2 版本说明](docs/releases/0.13.2.md)
+> **v0.13.3** 恢复 Software 免安装版，改进系统安装目录选择与跨盘迁移。安装包暂未签名。 [v0.13.3 版本说明](docs/releases/0.13.3.md)
 
 ## 界面预览
 
@@ -84,16 +84,17 @@ Velo 是一款面向 **Windows 10 / 11 x64** 的中文应用启动器，使用 *
 
 ## 下载与安装
 
-前往 [Releases](https://github.com/HBLADEH/velo-launcher/releases/latest) 下载 Windows x64 系统安装器：
+前往 [Releases](https://github.com/HBLADEH/velo-launcher/releases/latest) 下载适用于 Windows 10/11 x64 的 Velo。
 
 - **默认安装器**：`velo-rust-x64-installer.exe`，使用 Software 渲染器。
 - **替代安装器**：`velo-rust-femtovg-x64-installer.exe`，使用 FemtoVG / OpenGL 渲染器。
+- **免安装版**：`velo-rust-x64-portable.zip`，使用 Software 渲染器。完整解压到可写目录，双击 `Velo.exe`。
 
-运行安装向导并确认 Windows UAC。升级或切换渲染器前，请从托盘完全退出 Velo。当前发行提供系统安装版；发布页的 ZIP 为安装载荷，不能作为免安装版直接运行。
+运行系统安装向导时请确认 Windows UAC。升级或切换渲染器前，请从托盘完全退出 Velo。免安装版把数据保存在程序旁的 `data`，手动更新时请保留该目录。
 
-发布页同时提供 `SHA256SUMS.txt`、依赖许可包和构建清单，可使用 `Get-FileHash -Algorithm SHA256` 核对安装包。系统要求为 Windows 10 / 11 x64，目前不支持 macOS / Linux。
+发布页同时提供 `SHA256SUMS.txt`、依赖许可包和构建清单，可使用 `Get-FileHash -Algorithm SHA256` 核对下载文件。
 
-用户数据位于 `%LOCALAPPDATA%\Velo`。首次初始化前会在同级 `VeloRustMigrationBackups` 目录保留原始数据快照，备份失败时停止初始化；卸载保留用户数据与程序恢复档案。旧版本的升级步骤见 [v0.10.0 安装与迁移说明](docs/releases/0.10.0.md)。
+系统安装版的用户数据位于 `%LOCALAPPDATA%\Velo`。首次初始化前会在同级 `VeloRustMigrationBackups` 目录保留原始数据快照，备份失败时停止初始化；卸载保留用户数据和原始 Go 回退档案。 [v0.10.0 安装与迁移说明](docs/releases/0.10.0.md)
 
 ## 快速上手
 

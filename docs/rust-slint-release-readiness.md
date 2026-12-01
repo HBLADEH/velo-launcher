@@ -48,7 +48,9 @@ $veloPackagingTools = Get-Content -Raw target/packaging-tools/tools.json | Conve
 ./scripts/check-release-assets.ps1 -Directory target/release-0.11.0/assets
 ```
 
-默认安装器为 `velo-rust-x64-installer.exe`，替代安装器为 `velo-rust-femtovg-x64-installer.exe`。兼容名称 `velo-launcher-amd64-installer.exe` 必须与默认安装器字节一致；发布时先上传兼容名称，再上传其余资产。发行清单、独立许可包 `velo-rust-<版本>-licenses.zip` 和三个安装器都必须列入 `SHA256SUMS.txt` 并通过校验。打包过程生成的载荷 ZIP 不是免安装版，不随正式资产分发。
+默认安装器为 `velo-rust-x64-installer.exe`，替代安装器为 `velo-rust-femtovg-x64-installer.exe`。兼容名称 `velo-launcher-amd64-installer.exe` 必须与默认安装器字节一致。发布时先上传兼容名称，再上传其余资产。
+
+免安装版 `velo-rust-x64-portable.zip` 包含已验证的 Software EXE、便携标记、说明和第三方许可。发布脚本校验 ZIP 内 EXE 与 Software 构建的 SHA-256 一致。两个 ZIP、三个安装器和发行清单都纳入 `SHA256SUMS.txt`。
 
 产品 CI 在托管 `windows-2025` 上对 Software 与 FemtoVG 执行 fmt、Clippy 和 Rust 测试。tag 发布在同一镜像上增加 Release 构建、PE 元数据检查和 NSIS 打包。托管构建固定 Rust、Windows SDK、Cargo 依赖和 NSIS，并在发行清单中记录镜像实际使用的 MSVC 版本及 `hosted-ci` 验证范围。托盘、全局快捷键、原生确认焦点和窗口冒烟由独立的桌面验证覆盖。[产品 CI](../.github/workflows/ci.yml) · [内部预览验证](../.github/workflows/rust-preview.yml)
 
@@ -58,7 +60,7 @@ $veloPackagingTools = Get-Content -Raw target/packaging-tools/tools.json | Conve
 2. **推送版本 tag。** 在已批准且可从 `origin/main` 到达的提交上创建带注释的 `vMAJOR.MINOR.PATCH`。将 `$tag` 和 `$commit` 设为实际版本和提交 SHA 后，运行 `git tag -a $tag $commit -m "Velo $tag"` 和 `git push origin "refs/tags/$tag"`。
 3. **查看 Actions 和 Release。** GitHub 托管 runner 下载并校验 NSIS，测试、构建和打包两个渲染器。若该版本没有手写说明，git-cliff 按 `.github/cliff.toml` 从上一个可达版本 tag 生成发布说明。发布 job 创建草稿，先上传 Go 兼容安装器，再上传其余资产，核对 GitHub 返回的 SHA-256 后公开。若 `public-release` 环境配置了必需审阅者，发布会等待审批。[发布工作流](../.github/workflows/release.yml)
 
-公开前，发布脚本会在正文顶部加入当前版本的推荐安装包和 FemtoVG / OpenGL 备选下载链接，同时标明兼容安装器供旧版自动升级使用。版本说明接在下载指引下方。
+公开前，发布脚本会在正文顶部加入当前版本的推荐安装包、免安装 ZIP 和 FemtoVG / OpenGL 备选下载链接，同时标明兼容安装器供旧版自动升级使用。版本说明接在下载指引下方。
 
 如需发布本地验收过的同一份安装包，可用 `publish-rust-release.ps1 -Tag $tag -Commit $commit -Directory $assets -StageDraft` 上传草稿。命令使用有仓库发布权限的 `GH_TOKEN`，并输出 `Velo-Release-Draft: <SHA-256>`。创建注释 tag 时用第二个 `-m` 写入该行，托管发布任务会按 tag 里的校验值核对草稿资产和构建提交后公开。
 

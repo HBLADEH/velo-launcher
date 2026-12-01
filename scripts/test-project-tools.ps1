@@ -182,17 +182,42 @@ function Test-ReleasePublisherValidation {
     foreach ($build in $builds) {
         $build.InstallerSHA256 = (Get-FileHash -LiteralPath (Join-Path $assets $build.Installer)).Hash
     }
+    $portableArchiveName = 'velo-rust-x64-portable.zip'
+    $portableArchive = Join-Path $assets $portableArchiveName
+    $portablePayload = Join-Path $source 'portable'
+    New-Item -ItemType Directory -Path (Join-Path $portablePayload 'licenses') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $portablePayload 'licenses/notice.txt') -Value 'Synthetic notice.'
+    foreach ($name in 'Velo.exe','portable.marker','README.txt','LICENSE','dependency-inventory.json') {
+        Set-Content -LiteralPath (Join-Path $portablePayload $name) -Value 'Synthetic package entry.'
+    }
+    [IO.Compression.ZipFile]::CreateFromDirectory($portablePayload, $portableArchive)
+    $builds[0].ExecutableSHA256 = (Get-FileHash -LiteralPath (Join-Path $portablePayload 'Velo.exe')).Hash
     function Write-ReleaseTestChecksums {
-        @('velo-launcher-amd64-installer.exe', 'velo-rust-x64-installer.exe', 'velo-rust-femtovg-x64-installer.exe',
+        @('velo-launcher-amd64-installer.exe', 'velo-rust-x64-installer.exe', 'velo-rust-femtovg-x64-installer.exe', $portableArchiveName,
             'velo-rust-9.8.7-licenses.zip', 'release-manifest.json') |
             ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $assets $_)).Hash.ToLowerInvariant(), $_ } |
             Set-Content -LiteralPath (Join-Path $assets 'SHA256SUMS.txt')
     }
-    @{ Tag='v9.8.7'; Version='9.8.7'; PublicReleaseApproved=$true; RedistributionCleared=$true; Builds=$builds } |
-        ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $assets 'release-manifest.json')
+    $manifestPath = Join-Path $assets 'release-manifest.json'
+    $manifest = @{
+        Tag='v9.8.7'; Version='9.8.7'; PublicReleaseApproved=$true; RedistributionCleared=$true; Builds=$builds
+        PortableDistribution=$true; Portable=@{
+            Archive=$portableArchiveName; ArchiveSHA256=(Get-FileHash -LiteralPath $portableArchive).Hash
+            Renderer='software'; Executable='Velo.exe'; ExecutableSHA256=$builds[0].ExecutableSHA256
+        }
+    }
+    $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath
     Write-ReleaseTestChecksums
     $publisher = Join-Path $source 'scripts/publish-rust-release.ps1'
     & $publisher -Tag 'v9.8.7' -Commit $commit -Directory $assets -ValidateOnly | Out-Null
+    $exeHash = $manifest.Portable.ExecutableSHA256
+    $manifest.Portable.ExecutableSHA256 = $builds[0].ExecutableSHA256 = '0' * 64
+    $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath
+    Write-ReleaseTestChecksums
+    Assert-Rejected { & $publisher -Tag 'v9.8.7' -Commit $commit -Directory $assets -ValidateOnly } '*ZIP executable differs*'
+    $manifest.Portable.ExecutableSHA256 = $builds[0].ExecutableSHA256 = $exeHash
+    $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath
+    Write-ReleaseTestChecksums
     Assert-Rejected { & $publisher -Tag 'v9.8.7' -Commit ('2' * 40) -Directory $assets -ValidateOnly } '*not bound to the tagged commit*'
 
     # Stub every GitHub command, using real digests from the synthetic assets.
@@ -204,6 +229,7 @@ function Test-ReleasePublisherValidation {
         $alternate = "[下载 FemtoVG / OpenGL 版（备选）]($url/velo-rust-femtovg-x64-installer.exe)"
         if (-not $state.Notes.StartsWith("## 下载 Velo`n`n**$recommended**", [StringComparison]::Ordinal) -or
             -not $state.Notes.Contains($alternate) -or
+            -not $state.Notes.Contains("[下载免安装版 ZIP（Software）]($url/$portableArchiveName)") -or
             -not $state.Notes.Contains('`velo-launcher-amd64-installer.exe` 与推荐版内容相同，供旧版 Velo 自动升级使用。') -or
             -not $state.Notes.EndsWith("`n`n$OriginalNotes", [StringComparison]::Ordinal)) {
             throw 'Published notes must start with the versioned download guide and preserve the original notes.'
@@ -261,7 +287,7 @@ function Test-ReleasePublisherValidation {
                 }
             }
             'edit' {
-                if ($uploaded.Count -ne 6 -or $state.BadDigest -or '--draft=false' -notin $args) { throw 'Attempt to publish an unverified draft.' }
+                if ($uploaded.Count -ne 7 -or $state.BadDigest -or '--draft=false' -notin $args) { throw 'Attempt to publish an unverified draft.' }
                 $notesOption = [array]::IndexOf($args, '--notes-file')
                 if ($notesOption -lt 0) { throw 'Publication must supply the final release notes.' }
                 $state.Notes = Get-Content -LiteralPath $args[$notesOption + 1] -Raw

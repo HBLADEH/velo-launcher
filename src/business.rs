@@ -238,12 +238,13 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(&controller);
+        let portable_distribution = app.get_portable_distribution();
         app.on_update_requested(move |install| {
             if let Some(controller) = weak.upgrade() {
-                if install {
+                if install && !portable_distribution {
                     controller.confirm_update();
                 } else {
-                    controller.update(false);
+                    controller.update(install);
                 }
             }
         });
@@ -702,7 +703,9 @@ impl Controller {
                     app.set_update_progress_detail(detail.into());
                     app.set_update_message(state.message.into());
                     app.set_update_available(
-                        state.info.portable.is_some() || state.info.installer.is_some(),
+                        state.info.portable.is_some()
+                            || state.info.installer.is_some()
+                            || state.info.manual_update.is_some(),
                     );
                     let release = state.info.release.as_ref();
                     let notes = release.map_or("", |r| r.body.as_str());
@@ -952,7 +955,7 @@ impl Controller {
         };
         let c = &snapshot.config;
         app.set_settings_draft(SettingsDraft {
-            startup: c.launch_at_startup,
+            startup: !app.get_portable_distribution() && c.launch_at_startup,
             space: c.space_launch,
             maximum: c.max_results.to_string().into(),
             fullscreen: c.disable_hotkey_fullscreen,

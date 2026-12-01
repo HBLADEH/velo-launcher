@@ -120,7 +120,7 @@ impl Startup {
     pub fn for_instance(identity: &Identity) -> Result<Self> {
         let executable =
             std::env::current_exe().map_err(|e| DataError::new("find startup executable", e))?;
-        if identity.migration_id.is_some() {
+        if identity.migration_id().is_some() {
             return Ok(Self {
                 name: "Velo".into(),
                 command: format!("\"{}\" --background", executable.display()),

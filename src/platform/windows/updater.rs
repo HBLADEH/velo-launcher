@@ -14,7 +14,7 @@ pub fn writable(directory: &Path) -> bool {
         .is_ok()
 }
 pub fn target(portable: bool, identity: &Identity) -> Result<PathBuf> {
-    if !portable && (!cfg!(feature = "product") || identity.migration_id.is_some()) {
+    if !portable && (!cfg!(feature = "product") || identity.migration_id().is_some()) {
         for root in [Root::Machine, Root::User] {
             if let Some(uninstaller) = preferences::string(
                 root,
@@ -47,7 +47,7 @@ pub fn prepare(
     hash: &str,
     identity: &Identity,
 ) -> Result<PathBuf> {
-    let arguments = if identity.migration_id.is_some() {
+    let arguments = if identity.migration_id().is_some() {
         Vec::new()
     } else {
         vec![

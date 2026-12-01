@@ -25,6 +25,7 @@ export component SettingsPanel inherits FocusScope {
     in property <string> workspace-notice;
     in property <string> backup-path;
     in property <string> data-directory;
+    in property <bool> portable-distribution: false;
     in property <int> count;
     in property <bool> scanning;
     in property <string> scan-status;
@@ -100,8 +101,8 @@ export component SettingsPanel inherits FocusScope {
             // controls avoid min-size/stretch changing when hidden tabs exist.
             Rectangle { visible: root.tab == 0; width: parent.width; height: parent.height;
                 SettingHeading { x: 24px; y: 24px; text: "启动与显示"; }
-                SettingCheck { x: 24px; y: 68px; width: parent.width - 48px; enabled: root.enabled; text: "登录 Windows 时启动 Velo"; checked <=> root.draft.startup; }
-                SettingHint { x: 24px; y: 108.8px; width: parent.width - 48px; text: "登录后在后台等待快捷键。请先把可执行文件放到固定位置，再启用此选项。"; }
+                SettingCheck { x: 24px; y: 68px; width: parent.width - 48px; enabled: root.enabled && !root.portable-distribution; text: "登录 Windows 时启动 Velo"; checked <=> root.draft.startup; }
+                SettingHint { x: 24px; y: 108.8px; width: parent.width - 48px; text: root.portable-distribution ? "免安装版请从解压目录手动启动。" : "登录后在后台等待快捷键。请先把可执行文件放到固定位置，再启用此选项。"; }
                 SettingCheck { x: 24px; y: 150.4px; width: parent.width - 48px; enabled: root.enabled; text: "按空格键启动选中应用"; checked <=> root.draft.space; }
                 SettingHint { x: 24px; y: 191.2px; width: parent.width - 48px; text: "关闭时空格用于输入查询（如 “visual studio”）；开启后空格会直接启动，无法再输入空格。"; }
                 SettingLabel { x: 24px; y: 232.8px; text: "最多显示结果"; }
@@ -214,7 +215,7 @@ export component SettingsPanel inherits FocusScope {
                 SettingHint { x: 24px; y: 175.4px + parent.expanded-offset; width: parent.width - 48px; text: "自动检查只提示新版本，不会在后台下载或替换程序；下载与安装始终需要你确认。"; }
                 SettingHint { x: 24px; y: 217px + parent.expanded-offset; width: parent.width - 48px; text: "安装前自动备份已保存的配置，更新后保留原有设置。也可在“备份”中提前手动备份。"; }
                 ActionButton { x: 24px; y: 258.6px + parent.expanded-offset; width: 104px; height: 33px; text: root.update-busy ? "更新处理中…" : "立即检查更新"; text-size: 13px; enabled: root.enabled && !root.update-busy && !root.busy; activated => { root.check-update(); } }
-                if root.update-available: ActionButton { x: 138px; y: 258.6px + parent.expanded-offset; width: 126px; height: 33px; text: "下载并安装"; primary: true; text-size: 13px; enabled: root.enabled && !root.update-busy && !root.busy && !root.recording; activated => { root.install-update(); } }
+                if root.update-available: ActionButton { x: 138px; y: 258.6px + parent.expanded-offset; width: 126px; height: 33px; text: root.portable-distribution ? "打开发布页" : "下载并安装"; primary: true; text-size: 13px; enabled: root.enabled && !root.update-busy && !root.busy && !root.recording; activated => { root.install-update(); } }
                 update-details := Rectangle {
                     x: 24px; y: 311px + parent.expanded-offset;
                     // Keep measurement independent of whether the outer scrollbar is visible.

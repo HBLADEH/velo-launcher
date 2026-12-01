@@ -179,7 +179,7 @@ enum Work {
 #[derive(Clone)]
 pub struct Options {
     pub hotkey: hotkey::Client,
-    pub startup: preferences::Startup,
+    pub startup: Option<preferences::Startup>,
     pub identity: Identity,
 }
 
@@ -950,12 +950,18 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
             let mut reservation = HotkeyReservation(&options.hotkey, false);
             // Saving an enabled entry also refreshes its command after a move
             // and revalidates older entries that Windows could not execute.
-            let mut startup = if config.launch_at_startup
-                || config.launch_at_startup != snapshot.config.launch_at_startup
-            {
-                Some(options.startup.change(config.launch_at_startup)?)
-            } else {
-                None
+            let mut startup = match &options.startup {
+                Some(startup)
+                    if config.launch_at_startup
+                        || config.launch_at_startup != snapshot.config.launch_at_startup =>
+                {
+                    Some(startup.change(config.launch_at_startup)?)
+                }
+                Some(_) => None,
+                None => {
+                    config.launch_at_startup = false;
+                    None
+                }
             };
             if let Err(error) = store.config.update(|current| {
                 if let Some(value) = current.unknown.get(WORKSPACE_KEY) {
@@ -1100,7 +1106,15 @@ fn check_home_pin_limit(snapshot: &Snapshot, id: &str) -> Result<()> {
 }
 
 fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, busy: &AtomicBool) {
-    let mut client = update::Client::for_build(http::Http);
+    let portable_distribution = shared
+        .options
+        .as_ref()
+        .is_some_and(|options| options.identity.is_portable());
+    let mut client = if portable_distribution {
+        update::Client::for_portable(http::Http)
+    } else {
+        update::Client::for_build(http::Http)
+    };
     let mut state = UpdateState::default();
     let mut first = true;
     loop {
@@ -1134,9 +1148,11 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
             return;
         }
         state.busy = true;
-        state.progress = install.then_some(InstallProgress::Preparing);
+        state.progress = (install && !portable_distribution).then_some(InstallProgress::Preparing);
         state.scheduled = false;
-        state.message = if install {
+        state.message = if install && portable_distribution {
+            "正在打开发布页…"
+        } else if install {
             "正在连接更新服务器…"
         } else {
             "正在检查更新…"
@@ -1144,11 +1160,29 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
         .into();
         shared.event(Event::Update(Box::new(state.clone())));
         let result = (|| -> Result<()> {
+            if install && portable_distribution {
+                state.message = match state.info.manual_update.as_deref() {
+                    Some(url) if launch::open_url(url).is_ok() => {
+                        "请下载免安装 ZIP，退出 Velo 后更新程序，保留 data 文件夹"
+                    }
+                    Some(_) => "无法打开浏览器，请前往 GitHub 的 Velo 发布页下载免安装 ZIP",
+                    None => "请先检查是否有免安装版更新",
+                }
+                .into();
+                return Ok(());
+            }
             let info = Arc::new(client.check(update::CURRENT, &shared.stopping)?);
             state.info = info.clone();
             if !install {
                 state.message = if state.info.release.is_none() {
                     "当前已是最新版本".into()
+                } else if let Some(release) = state
+                    .info
+                    .release
+                    .as_ref()
+                    .filter(|_| portable_distribution)
+                {
+                    format!("发现新版本 {}，请从发布页下载免安装 ZIP", release.tag_name)
                 } else if state.info.portable.is_none() && state.info.installer.is_none() {
                     "发布页尚未提供 Rust 版本更新包".into()
                 } else {
@@ -1171,7 +1205,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
             let installed_product = shared
                 .options
                 .as_ref()
-                .is_some_and(|options| options.identity.migration_id.is_some());
+                .is_some_and(|options| options.identity.migration_id().is_some());
             let portable = !installed_product && current.parent().is_some_and(updater::writable);
             let (source, hash) = client.download(
                 &info,
@@ -1252,7 +1286,7 @@ fn initialize(shared: &Shared) -> Result<()> {
     if let Some(id) = shared
         .options
         .as_ref()
-        .and_then(|o| o.identity.migration_id.as_deref())
+        .and_then(|o| o.identity.migration_id())
     {
         super::migration::preserve(&shared.directory, id)?;
     }
@@ -2002,7 +2036,7 @@ mod tests {
         let startup = preferences::Startup::for_instance(&identity).unwrap();
         shared.options = Some(Options {
             hotkey: service.client(),
-            startup: startup.clone(),
+            startup: Some(startup.clone()),
             identity,
         });
         storage::write(
@@ -2024,7 +2058,14 @@ mod tests {
         assert!(other.bind(old).is_err());
         // An already-enabled old config still needs validation. Failure must
         // release the proposed hotkey and leave the last commit untouched.
-        shared.options.as_mut().unwrap().startup.command = "x".repeat(261);
+        shared
+            .options
+            .as_mut()
+            .unwrap()
+            .startup
+            .as_mut()
+            .unwrap()
+            .command = "x".repeat(261);
         let mut invalid = previous.config.as_ref().clone();
         invalid.hotkey = new.to_string();
         let error = manage(&shared, Manage::Save(invalid)).unwrap_err();
@@ -2037,7 +2078,7 @@ mod tests {
         assert!(other.bind(old).is_err());
         other.bind(new).unwrap();
         other.bind(occupied).unwrap();
-        shared.options.as_mut().unwrap().startup.command = startup.command.clone();
+        shared.options.as_mut().unwrap().startup = Some(startup.clone());
         let lock = fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)

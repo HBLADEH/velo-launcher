@@ -24,7 +24,7 @@ Velo is an application launcher for **Windows 10 / 11 x64**, built with **Rust +
 
 The native UI and application logic run in a single process. Settings, the app index and usage history stay on your computer. Choose a list or icon grid and a light or dark theme. This page accompanies the [primary Chinese documentation](README.md).
 
-> **v0.13.2** widens the launcher to show up to eight apps per row on the home screen and in grid search, and introduces a charcoal dark theme. Installers are currently unsigned. [v0.13.2 release notes (Chinese)](docs/releases/0.13.2.md)
+> **v0.13.3** brings back the portable Software edition and improves system installation and migration between drives. Installers are currently unsigned. [v0.13.3 release notes (Chinese)](docs/releases/0.13.3.md)
 
 ## Screenshots
 
@@ -84,16 +84,17 @@ See the [screenshot directory](docs/images/README.md) for more captures and prom
 
 ## Download and install
 
-Get a Windows x64 system installer from the [latest release](https://github.com/HBLADEH/velo-launcher/releases/latest):
+Get Velo for Windows 10/11 x64 from the [latest release](https://github.com/HBLADEH/velo-launcher/releases/latest).
 
 - **Default**: `velo-rust-x64-installer.exe`, using the Software renderer.
 - **Alternative**: `velo-rust-femtovg-x64-installer.exe`, using FemtoVG / OpenGL.
+- **Portable**: `velo-rust-x64-portable.zip`, using the Software renderer. Extract all files to a writable folder and double-click `Velo.exe`.
 
-Run the installer and approve Windows UAC. Exit Velo from its tray before upgrading or switching renderers. Current releases provide system installers; release ZIPs contain installation payloads and cannot run as portable applications.
+Approve Windows UAC when running the system installer. Exit Velo from its tray before upgrading or switching renderers. The portable edition keeps its data in the `data` folder beside the executable. Keep that folder when updating manually.
 
-Releases include `SHA256SUMS.txt`, a dependency license archive and a build manifest. Use `Get-FileHash -Algorithm SHA256` to verify the installer. Windows 10 / 11 x64 is required; macOS and Linux are unsupported.
+Releases include `SHA256SUMS.txt`, a dependency license archive and a build manifest. Use `Get-FileHash -Algorithm SHA256` to verify the download.
 
-Data lives in `%LOCALAPPDATA%\Velo`. Before initial data-store setup, Velo preserves the original data under the sibling `VeloRustMigrationBackups` directory; backup failure stops initialization. Uninstall preserves user data and program recovery archives. Earlier-version users should follow the [v0.10.0 migration instructions](docs/releases/0.10.0.md).
+The system installation stores data in `%LOCALAPPDATA%\Velo`. Velo saves a snapshot under the sibling `VeloRustMigrationBackups` directory before opening the original data. Uninstall preserves user data and the original Go recovery archive. [v0.10.0 migration instructions](docs/releases/0.10.0.md)
 
 ## Quick start
 
