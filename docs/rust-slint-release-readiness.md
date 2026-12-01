@@ -58,7 +58,7 @@ $veloPackagingTools = Get-Content -Raw target/packaging-tools/tools.json | Conve
 2. **推送版本 tag。** 在已批准且可从 `origin/main` 到达的提交上创建带注释的 `vMAJOR.MINOR.PATCH`。将 `$tag` 和 `$commit` 设为实际版本和提交 SHA 后，运行 `git tag -a $tag $commit -m "Velo $tag"` 和 `git push origin "refs/tags/$tag"`。
 3. **查看 Actions 和 Release。** GitHub 托管 runner 下载并校验 NSIS，测试、构建和打包两个渲染器。若该版本没有手写说明，git-cliff 按 `.github/cliff.toml` 从上一个可达版本 tag 生成发布说明。发布 job 创建草稿，先上传 Go 兼容安装器，再上传其余资产，核对 GitHub 返回的 SHA-256 后公开。若 `public-release` 环境配置了必需审阅者，发布会等待审批。[发布工作流](../.github/workflows/release.yml)
 
-Actions 中手动运行 `Publish Velo release` 可以预演打包。该入口只上传 Actions 产物，包含安装器、校验文件和未发布的更新日志。
+公开前，发布脚本会在正文顶部加入当前版本的推荐安装包和 FemtoVG / OpenGL 备选下载链接，同时标明兼容安装器供旧版自动升级使用。版本说明接在下载指引下方。
 
 如需发布本地验收过的同一份安装包，可用 `publish-rust-release.ps1 -Tag $tag -Commit $commit -Directory $assets -StageDraft` 上传草稿。命令使用有仓库发布权限的 `GH_TOKEN`，并输出 `Velo-Release-Draft: <SHA-256>`。创建注释 tag 时用第二个 `-m` 写入该行，托管发布任务会按 tag 里的校验值核对草稿资产和构建提交后公开。
 

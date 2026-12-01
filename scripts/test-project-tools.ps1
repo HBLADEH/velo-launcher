@@ -168,7 +168,8 @@ function Test-ReleasePublisherValidation {
     New-Item -ItemType Directory -Path (Join-Path $source 'scripts'), (Join-Path $source 'docs/releases'), $assets -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'publish-rust-release.ps1') -Destination (Join-Path $source 'scripts/publish-rust-release.ps1')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'check-release-assets.ps1') -Destination (Join-Path $source 'scripts/check-release-assets.ps1')
-    Set-Content -LiteralPath (Join-Path $source 'docs/releases/9.8.7.md') -Value 'Synthetic release notes.'
+    $handwrittenNotes = "## 本版改动`n`n- 修复窗口排列。`n"
+    Set-Content -LiteralPath (Join-Path $source 'docs/releases/9.8.7.md') -Value $handwrittenNotes -NoNewline
     [IO.File]::WriteAllText((Join-Path $assets 'velo-rust-x64-installer.exe'), 'software-bytes')
     [IO.File]::WriteAllText((Join-Path $assets 'velo-launcher-amd64-installer.exe'), 'software-bytes')
     [IO.File]::WriteAllText((Join-Path $assets 'velo-rust-femtovg-x64-installer.exe'), 'femtovg-bytes')
@@ -197,6 +198,17 @@ function Test-ReleasePublisherValidation {
     # Stub every GitHub command, using real digests from the synthetic assets.
     $state = @{ Commit = $commit; Exists = $false; IsDraft = $true; BadDigest = $true; Target = $null; Notes = $null }
     $uploaded = [Collections.Generic.List[object]]::new()
+    function Assert-ReleaseDownloadNotes([string]$OriginalNotes) {
+        $url = 'https://github.com/HBLADEH/velo-launcher/releases/download/v9.8.7'
+        $recommended = "[下载 Velo · Windows 10/11 x64（推荐）]($url/velo-rust-x64-installer.exe)"
+        $alternate = "[下载 FemtoVG / OpenGL 版（备选）]($url/velo-rust-femtovg-x64-installer.exe)"
+        if (-not $state.Notes.StartsWith("## 下载 Velo`n`n**$recommended**", [StringComparison]::Ordinal) -or
+            -not $state.Notes.Contains($alternate) -or
+            -not $state.Notes.Contains('`velo-launcher-amd64-installer.exe` 与推荐版内容相同，供旧版 Velo 自动升级使用。') -or
+            -not $state.Notes.EndsWith("`n`n$OriginalNotes", [StringComparison]::Ordinal)) {
+            throw 'Published notes must start with the versioned download guide and preserve the original notes.'
+        }
+    }
     function gh {
         $repo = 'HBLADEH/velo-launcher'
         if ($args[0] -eq 'api') {
@@ -212,7 +224,7 @@ function Test-ReleasePublisherValidation {
                 if ('--draft' -notin $args) { throw 'Release must start as a draft.' }
                 $notesOption = [array]::IndexOf($args, '--notes-file')
                 if ($notesOption -lt 0) { throw 'Release must have a notes file.' }
-                $state.Notes = (Get-Content -LiteralPath $args[$notesOption + 1] -Raw).Trim()
+                $state.Notes = Get-Content -LiteralPath $args[$notesOption + 1] -Raw
                 $targetOption = [array]::IndexOf($args, '--target')
                 if ($targetOption -ge 0) {
                     $state.Target = $args[$targetOption + 1]
@@ -234,7 +246,12 @@ function Test-ReleasePublisherValidation {
                     $uploaded.Add(@{ name = [IO.Path]::GetFileName($path); state = 'uploaded'; digest = "sha256:$digest" })
                 }
             }
-            'view' { @{ tagName = 'v9.8.7'; isDraft = $state.IsDraft; targetCommitish = $state.Target; assets = $uploaded.ToArray() } | ConvertTo-Json -Depth 5 -Compress }
+            'view' {
+                @{
+                    tagName = 'v9.8.7'; isDraft = $state.IsDraft; targetCommitish = $state.Target
+                    assets = $uploaded.ToArray(); body = $state.Notes
+                } | ConvertTo-Json -Depth 5 -Compress
+            }
             'download' {
                 if (-not $state.Exists -or -not $state.IsDraft) { throw 'No draft to download.' }
                 $destination = $args[([array]::IndexOf($args, '--dir') + 1)]
@@ -245,6 +262,9 @@ function Test-ReleasePublisherValidation {
             }
             'edit' {
                 if ($uploaded.Count -ne 6 -or $state.BadDigest -or '--draft=false' -notin $args) { throw 'Attempt to publish an unverified draft.' }
+                $notesOption = [array]::IndexOf($args, '--notes-file')
+                if ($notesOption -lt 0) { throw 'Publication must supply the final release notes.' }
+                $state.Notes = Get-Content -LiteralPath $args[$notesOption + 1] -Raw
                 $state.IsDraft = $false
             }
             default { throw "Unexpected GitHub command: $($args[1])" }
@@ -265,26 +285,29 @@ function Test-ReleasePublisherValidation {
         $state.Exists = $false
         $state.BadDigest = $false
         $uploaded.Clear()
-        $generatedNotes = Join-Path $source 'target/generated-release-notes.md'
-        Set-Content -LiteralPath $generatedNotes -Value 'Generated release notes.'
-        & $publisher -Tag 'v9.8.7' -Commit $commit -Directory $assets -NotesFile $generatedNotes | Out-Null
-        if ($state.IsDraft -or $state.Notes -ne 'Generated release notes.') {
-            throw 'A fully verified draft must publish with the supplied notes.'
-        }
+        $generatedNotesFile = Join-Path $source 'target/generated-release-notes.md'
+        $generatedNotes = "## v9.8.7`n`n- Generated release notes.`n"
+        Set-Content -LiteralPath $generatedNotesFile -Value $generatedNotes -NoNewline
+        & $publisher -Tag 'v9.8.7' -Commit $commit -Directory $assets -NotesFile $generatedNotesFile | Out-Null
+        if ($state.IsDraft) { throw 'A fully verified draft must publish.' }
+        Assert-ReleaseDownloadNotes $generatedNotes
 
         $state.Exists = $false
         $state.IsDraft = $true
         $uploaded.Clear()
         $staged = @(& $publisher -Tag 'v9.8.7' -Commit $commit -Directory $assets -StageDraft)
-        if ($state.Notes -ne 'Synthetic release notes.') { throw 'Draft staging must use the handwritten notes by default.' }
+        if ($state.Notes -cne $handwrittenNotes) { throw 'Draft staging must use the handwritten notes by default.' }
+        $draftNotes = "$handwrittenNotes`n补充本版升级说明。"
+        $state.Notes = $draftNotes
         $checksumDigest = (Get-FileHash -LiteralPath (Join-Path $assets 'SHA256SUMS.txt')).Hash.ToLowerInvariant()
         if (-not $state.IsDraft -or "Velo-Release-Draft: $checksumDigest" -notin $staged) { throw 'Staging must return the checksum list digest and leave a draft.' }
         Assert-Rejected {
             & $publisher -Tag 'v9.8.7' -Commit $commit -Directory (Join-Path $source 'wrong-digest') -DraftChecksumsSHA256 ('0' * 64)
         } '*does not match the digest in the tag annotation*'
-        if (-not $state.IsDraft) { throw 'A draft with the wrong checksum list digest was published.' }
+        if (-not $state.IsDraft -or $state.Notes -cne $draftNotes) { throw 'A draft with the wrong checksum list digest was changed.' }
         & $publisher -Tag 'v9.8.7' -Commit $commit -Directory (Join-Path $source 'verified-draft') -DraftChecksumsSHA256 $checksumDigest | Out-Null
         if ($state.IsDraft) { throw 'The verified staged draft was not published.' }
+        Assert-ReleaseDownloadNotes $draftNotes
     } finally { $env:GH_TOKEN = $token }
 }
 

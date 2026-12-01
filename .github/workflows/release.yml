@@ -2,11 +2,10 @@ name: Publish Velo release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'push' && 'velo-public-release' || format('velo-release-preview-{0}', github.ref) }}
+  group: velo-public-release
   queue: max
 jobs:
   validate-tag:
@@ -19,17 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
         with:
-          ref: ${{ github.event_name == 'push' && github.ref || github.sha }}
+          ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify the release source
         id: tag
         shell: pwsh
         run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            "commit=$env:GITHUB_SHA" >> $env:GITHUB_OUTPUT
-            return
-          }
           $commit = ./scripts/check-rust-release-tag.ps1 -Tag $env:GITHUB_REF_NAME -EventSha $env:GITHUB_SHA
           "commit=$commit" >> $env:GITHUB_OUTPUT
           $trailers = @(git for-each-ref '--format=%(trailers:key=Velo-Release-Draft,valueonly)' "refs/tags/$env:GITHUB_REF_NAME" | Where-Object { $_ })
@@ -86,13 +81,11 @@ jobs:
         id: notes
         shell: pwsh
         run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'push') {
-            $version = $env:GITHUB_REF_NAME.Substring(1)
-            $notes = "docs/releases/$version.md"
-            if (Test-Path -LiteralPath $notes -PathType Leaf) {
-              Copy-Item -LiteralPath $notes -Destination "$env:VELO_PACKAGE_DIRECTORY/release-notes.md"
-              return
-            }
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $notes = "docs/releases/$version.md"
+          if (Test-Path -LiteralPath $notes -PathType Leaf) {
+            Copy-Item -LiteralPath $notes -Destination "$env:VELO_PACKAGE_DIRECTORY/release-notes.md"
+            return
           }
           'generate=true' >> $env:GITHUB_OUTPUT
       - name: Generate release notes from commit history
@@ -101,7 +94,7 @@ jobs:
         with:
           version: v2.14.2
           config: .github/cliff.toml
-          args: ${{ github.event_name == 'push' && '--current --use-branch-tags' || '--unreleased --use-branch-tags' }}
+          args: --current --use-branch-tags
         env:
           OUTPUT: ${{ env.VELO_PACKAGE_DIRECTORY }}/release-notes.md
       - name: Verify the staged assets and notes

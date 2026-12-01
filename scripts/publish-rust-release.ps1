@@ -73,7 +73,7 @@ if ($ValidateOnly) {
     return
 }
 function Read-VerifiedRelease {
-    $release = & gh release view $Tag --repo $repo --json isDraft,tagName,targetCommitish,assets | ConvertFrom-Json
+    $release = & gh release view $Tag --repo $repo --json isDraft,tagName,targetCommitish,assets,body | ConvertFrom-Json
     if ($release.tagName -cne $Tag -or (Compare-Object $names @($release.assets.name) -CaseSensitive)) {
         throw 'GitHub Release does not contain the complete verified asset set.'
     }
@@ -102,15 +102,41 @@ if (-not $DraftChecksumsSHA256) {
     & gh release upload $Tag @otherFiles --repo $repo
 }
 
-if (-not (Read-VerifiedRelease).isDraft) { throw 'Expected the verified Release to still be a draft.' }
+$release = Read-VerifiedRelease
+if (-not $release.isDraft) { throw 'Expected the verified Release to still be a draft.' }
 if ($StageDraft) {
     Write-Output "Velo-Release-Draft: $($digests['SHA256SUMS.txt'])"
     return
 }
+
+$downloadUrl = "https://github.com/$repo/releases/download/$Tag"
+$downloadGuide = @"
+## 下载 Velo
+
+**[下载 Velo · Windows 10/11 x64（推荐）]($downloadUrl/$($installers.software))**
+
+[下载 FemtoVG / OpenGL 版（备选）]($downloadUrl/$($installers.femtovg))
+
+``$alias`` 与推荐版内容相同，供旧版 Velo 自动升级使用。
+"@
+$body = [string]$release.body
+if ([string]::IsNullOrWhiteSpace($body)) {
+    $body = $downloadGuide
+} elseif (-not $body.StartsWith($downloadGuide, [StringComparison]::Ordinal)) {
+    $body = "$downloadGuide`n`n$body"
+}
+
 Assert-RemoteTag
-try { & gh release edit $Tag --repo $repo --draft=false }
-catch [System.Management.Automation.NativeCommandExitException] {
+$publishNotes = New-TemporaryFile
+try {
+    [IO.File]::WriteAllText($publishNotes.FullName, $body)
+    & gh release edit $Tag --repo $repo --notes-file $publishNotes.FullName --draft=false
+} catch [System.Management.Automation.NativeCommandExitException] {
     # GitHub may have committed the request before the client lost the response.
     Write-Warning "Publish command returned an error; checking the Release state: $($_.Exception.Message)"
+} finally {
+    Remove-Item -LiteralPath $publishNotes.FullName
 }
-if ((Read-VerifiedRelease).isDraft) { throw 'GitHub still reports a draft. Inspect it before rerunning the publish job.' }
+$published = Read-VerifiedRelease
+if ($published.isDraft) { throw 'GitHub still reports a draft. Inspect it before rerunning the publish job.' }
+if ($published.body -cne $body) { throw 'GitHub published the Release with different notes.' }
