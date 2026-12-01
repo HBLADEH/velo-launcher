@@ -259,6 +259,68 @@ function Shortcut-Paths {
     @((Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Velo.lnk'),
       (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Velo.lnk'))
 }
+function Write-ProgramShortcuts([string]$Executable, [string]$Directory) {
+    # WScript.Shell rejects paths outside some systems' active code page.
+    # Use the Shell Link Unicode interface for the target and working directory.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+namespace VeloInstaller
+{
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    internal class ShellLinkObject {}
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IShellLinkW
+    {
+        // Keep the native vtable order. Only the setters below are called.
+        void GetPath();
+        void GetIDList();
+        void SetIDList();
+        void GetDescription();
+        void SetDescription();
+        void GetWorkingDirectory();
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+        void GetArguments();
+        void SetArguments();
+        void GetHotkey();
+        void SetHotkey();
+        void GetShowCmd();
+        void SetShowCmd();
+        void GetIconLocation();
+        void SetIconLocation();
+        void SetRelativePath();
+        void Resolve();
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string executable);
+    }
+
+    public static class Shortcut
+    {
+        public static void Save(string file, string executable, string directory)
+        {
+            var link = new ShellLinkObject();
+            try
+            {
+                var shellLink = (IShellLinkW)link;
+                shellLink.SetPath(executable);
+                shellLink.SetWorkingDirectory(directory);
+                ((IPersistFile)link).Save(file, true);
+            }
+            finally
+            {
+                Marshal.FinalReleaseComObject(link);
+            }
+        }
+    }
+}
+'@
+    foreach ($path in Shortcut-Paths) {
+        [VeloInstaller.Shortcut]::Save($path, $Executable, $Directory)
+    }
+}
 function Assert-Stopped([string]$Directory) {
     $exe = Join-Path $Directory 'velo-launcher.exe'
     if (Test-Path -LiteralPath $exe) {
@@ -621,13 +683,7 @@ try {
             Assert-Stopped $other
             Remove-Program $other
         }
-        $shell = New-Object -ComObject WScript.Shell
-        try {
-            foreach ($path in Shortcut-Paths) {
-                $link = $shell.CreateShortcut($path)
-                try { $link.TargetPath=$exe; $link.Arguments=''; $link.WorkingDirectory=$root; $link.Save() } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
-            }
-        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+        Write-ProgramShortcuts $exe $root
         $key = $machine.CreateSubKey($registration)
         try {
             $displayName = if ($package.InternalValidationOnly) { 'Velo (Rust candidate)' } else { 'Velo' }
