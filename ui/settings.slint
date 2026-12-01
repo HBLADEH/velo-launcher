@@ -212,8 +212,8 @@ export component SettingsPanel inherits FocusScope {
                 }
                 SettingHint { x: 24px; y: 93px + parent.expanded-offset; width: parent.width - 48px; text: "当前版本 " + root.product-version + "。更新检查只读取 GitHub 发布页的版本信息，不上传任何本机数据。"; }
                 SettingCheck { x: 24px; y: 134.6px + parent.expanded-offset; width: parent.width - 48px; enabled: root.enabled; text: "启动后自动检查更新"; checked <=> root.draft.updates; }
-                SettingHint { x: 24px; y: 175.4px + parent.expanded-offset; width: parent.width - 48px; text: "自动检查只提示新版本，不会在后台下载或替换程序；下载与安装始终需要你确认。"; }
-                SettingHint { x: 24px; y: 217px + parent.expanded-offset; width: parent.width - 48px; text: "安装前自动备份已保存的配置，更新后保留原有设置。也可在“备份”中提前手动备份。"; }
+                SettingHint { x: 24px; y: 175.4px + parent.expanded-offset; width: parent.width - 48px; text: root.portable-distribution ? "检查到新版后，可打开发布页下载免安装 ZIP。" : "自动检查只提示新版本，不会在后台下载或替换程序；下载与安装始终需要你确认。"; }
+                SettingHint { x: 24px; y: 217px + parent.expanded-offset; width: parent.width - 48px; text: root.portable-distribution ? "退出 Velo 后用新版文件覆盖程序，保留 data 文件夹。" : "安装前自动备份已保存的配置，更新后保留原有设置。也可在“备份”中提前手动备份。"; }
                 ActionButton { x: 24px; y: 258.6px + parent.expanded-offset; width: 104px; height: 33px; text: root.update-busy ? "更新处理中…" : "立即检查更新"; text-size: 13px; enabled: root.enabled && !root.update-busy && !root.busy; activated => { root.check-update(); } }
                 if root.update-available: ActionButton { x: 138px; y: 258.6px + parent.expanded-offset; width: 126px; height: 33px; text: root.portable-distribution ? "打开发布页" : "下载并安装"; primary: true; text-size: 13px; enabled: root.enabled && !root.update-busy && !root.busy && !root.recording; activated => { root.install-update(); } }
                 update-details := Rectangle {
