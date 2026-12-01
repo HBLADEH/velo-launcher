@@ -30,7 +30,7 @@ $output=Join-Path $OutputDirectory $name
 if ($LASTEXITCODE) { throw 'Product NSIS compilation failed; inspect build.log.' }
 [ordered]@{ AtUtc=[datetime]::UtcNow.ToString('o'); ProductIdentity=$true; Renderer=$Renderer; Version=$metadata.Version;
     InstallerSHA256=(Get-FileHash -LiteralPath $output).Hash; ExecutableSHA256=$metadata.ExecutableSHA256;
-    RegistryKey='HKLM64/Software/Microsoft/Windows/CurrentVersion/Uninstall/HBLADEHVelo';
+    RegistryKeyPrefix='HKLM64/Software/Microsoft/Windows/CurrentVersion/Uninstall/HBLADEHVelo';
     InstallerFile=$name; ReleaseTag=$metadata.ReleaseTag;
     AutomaticInPlaceTakeoverImplemented=$true; SystemScope=$true; InternalValidationOnly=(-not $Release);
     RedistributionCleared=$Release.IsPresent; PublicReleaseApproved=$Release.IsPresent; G4Passed=$Release.IsPresent; InstallerExecuted=$false

@@ -13,30 +13,24 @@ pub fn writable(directory: &Path) -> bool {
         .tempfile_in(directory)
         .is_ok()
 }
-pub fn target(portable: bool, identity: &Identity) -> Result<PathBuf> {
-    if !portable && (!cfg!(feature = "product") || identity.migration_id().is_some()) {
+pub fn target(portable: bool) -> Result<PathBuf> {
+    if !portable && !cfg!(feature = "product") {
         for root in [Root::Machine, Root::User] {
             if let Some(uninstaller) = preferences::string(
                 root,
-                if cfg!(feature = "product") {
-                    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVelo"
-                } else {
-                    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVeloSlint"
-                },
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVeloSlint",
                 "UninstallString",
             ) && let Some(directory) = Path::new(uninstaller.trim().trim_matches('"')).parent()
             {
-                let executable = directory.join(if cfg!(feature = "product") {
-                    "velo-launcher.exe"
-                } else {
-                    "velo-slint.exe"
-                });
+                let executable = directory.join("velo-slint.exe");
                 if executable.is_file() {
                     return Ok(executable);
                 }
             }
         }
     }
+    // Product updates always operate on the running copy, even when another
+    // installation owns the legacy machine registration.
     std::env::current_exe().map_err(|e| DataError::new("find update target", e))
 }
 pub fn prepare(
@@ -121,6 +115,13 @@ fn powershell_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "product")]
+    #[test]
+    fn system_update_targets_the_running_executable() {
+        assert_eq!(target(false).unwrap(), std::env::current_exe().unwrap());
+    }
+
     #[test]
     fn powershell_entrypoint_uses_shell_compatible_disk_and_unc_paths() {
         assert_eq!(

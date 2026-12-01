@@ -158,8 +158,8 @@ Internal validation only. This candidate payload is not approved for public redi
 Use the separately built elevated system installer. Do not run this raw payload
 against production data. Explicit test identities remain isolated.
 
-The system installer can replace a verified official Go installation in place
-or move it to the chosen directory. It uses byte-verified program, registry
+The system installer can replace a verified official Go installation in place.
+Additional directories have their own uninstall entries and shortcuts. The installer uses byte-verified program, registry
 and shortcut snapshots in .velo-rollback until the operation commits or recovery succeeds.
 Exit Velo first. To return to the retained Go program, run uninstall.exe
 /ROLLBACK (or choose rollback when prompted); data remains in place.
@@ -186,9 +186,10 @@ Exit Velo from the tray before installing or switching renderers.
 
 The wizard defaults to %ProgramFiles%\Velo and accepts protected directories on
 local NTFS or ReFS drives. It can replace verified official Go system installs
-from v0.8.0-beta.1 through v0.9.11 in place or migrate them to the chosen directory.
+from v0.8.0-beta.1 through v0.9.11 in place. Additional directories have their
+own uninstall entries and shortcuts.
 For other legacy builds, use Windows to uninstall first and keep your user data.
-In-app updates keep the registered installation directory.
+In-app updates keep the running copy's installation directory.
 
 Data stays in %LOCALAPPDATA%\Velo. Before first initialization, each user receives
 a complete, byte-verified snapshot under sibling VeloRustMigrationBackups.

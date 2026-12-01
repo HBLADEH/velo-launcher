@@ -1,8 +1,9 @@
-; Machine installer: upgrades and directory moves with retained Go rollback.
+; Machine installer: upgrades the selected installation in place.
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "TextFunc.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
 !ifndef CONTENT
@@ -33,7 +34,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "CompanyName" "HBLADEH"
 VIAddVersionKey "LegalCopyright" "Copyright (c) HBLADEH"
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_DIRECTORYPAGE_TEXT_TOP "选择 Velo 的安装文件夹。更改目录时，安装程序会迁移现有的系统安装并保留用户设置。"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "安装或更新所选目录中的 Velo。使用新路径时，请直接输入完整路径，由安装程序创建文件夹。"
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckInstallDirectory
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -78,6 +80,69 @@ FunctionEnd
     StrCpy $PowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   ${EndIf}
 !macroend
+Function CheckInstallDirectory
+  ; Browse can append a backslash which would escape the closing argument quote.
+  trim_directory:
+    StrCpy $0 $INSTDIR 1 -1
+    StrCmp $0 "\" 0 directory_trimmed
+    StrCpy $INSTDIR $INSTDIR -1
+    Goto trim_directory
+  directory_trimmed:
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  ClearErrors
+  File /oname=machine-install.ps1 "${CONTENT}\machine-install.ps1"
+  ${If} ${Errors}
+    MessageBox MB_OK|MB_ICONSTOP "无法解压目录检查脚本。请检查系统临时目录后重试。"
+    Abort
+  ${EndIf}
+  Delete "$PLUGINSDIR\directory-check.txt"
+  !insertmacro SetPowerShell
+  nsExec::Exec '$\"$PowerShell$\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File $\"$PLUGINSDIR\machine-install.ps1$\" -Action CheckDirectory -InstallDirectory $\"$INSTDIR$\" -DirectoryCheckResult $\"$PLUGINSDIR\directory-check.txt$\"'
+  Pop $0
+  ${If} $0 == 0
+    Return
+  ${EndIf}
+  StrCpy $2 ""
+  StrCpy $3 ""
+  ClearErrors
+  FileOpen $1 "$PLUGINSDIR\directory-check.txt" r
+  ${IfNot} ${Errors}
+    FileReadUTF16LE $1 $2
+    FileReadUTF16LE $1 $3
+    FileClose $1
+    ${TrimNewLines} $2 $2
+  ${EndIf}
+  ${Switch} $0
+    ${Case} 34
+      StrCpy $FailureMessage "请选择本地固定磁盘上的 NTFS 或 ReFS 文件夹，并使用完整路径。"
+      ${Break}
+    ${Case} 35
+      ${Switch} $2
+        ${Case} "owner"
+          StrCpy $FailureMessage "此位置的所有者必须是管理员组、SYSTEM 或 TrustedInstaller。"
+          ${Break}
+        ${Case} "permissions"
+          StrCpy $FailureMessage "普通用户可修改或替换此位置中的安装文件。"
+          ${Break}
+        ${Case} "link"
+          StrCpy $FailureMessage "安装路径包含目录链接或挂载点。"
+          ${Break}
+        ${Default}
+          StrCpy $FailureMessage "无法读取此位置，或路径已被同名文件占用。"
+      ${EndSwitch}
+      StrCpy $FailureMessage "$FailureMessage$\r$\n请选择其他位置，或直接输入尚未创建的路径，例如 C:\VeloApps\Velo。"
+      ${Break}
+    ${Default}
+      StrCpy $FailureMessage "无法运行 Windows PowerShell 目录检查。请检查本机的安全策略后重试。"
+  ${EndSwitch}
+  ${If} $3 != ""
+    StrCpy $FailureMessage "$FailureMessage$\r$\n$\r$\n检查位置：$3"
+  ${EndIf}
+  Delete "$PLUGINSDIR\directory-check.txt"
+  MessageBox MB_OK|MB_ICONSTOP "$FailureMessage"
+  Abort
+FunctionEnd
 !macro FailureFunction PREFIX
 Function ${PREFIX}ReportFailure
   ${Switch} $0
@@ -102,7 +167,7 @@ Function ${PREFIX}ReportFailure
       StrCpy $FailureMessage "安装目录无效。请选择本地固定磁盘上的 NTFS 或 ReFS 文件夹。"
       ${Break}
     ${Case} 35
-      StrCpy $FailureMessage "安装路径的权限或目录类型不符合要求。请选择本地磁盘上的新文件夹，或仅管理员可写的目录。"
+      StrCpy $FailureMessage "目录类型或权限不符合安装要求。请查看下方详细信息。"
       ${Break}
     ${Case} 36
       StrCpy $FailureMessage "Velo 正在运行或程序文件被占用。请从托盘退出 Velo，释放占用后重试。"

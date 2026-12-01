@@ -6,11 +6,11 @@
 
 从[最新发布](https://github.com/HBLADEH/velo-launcher/releases/latest)下载 `velo-rust-x64-installer.exe`（Software 默认）并确认 UAC。FemtoVG / OpenGL 替代构建为 `velo-rust-femtovg-x64-installer.exe`，切换前从托盘完全退出。新安装默认 `Alt+Space` 呼出，已有用户的快捷键继续保留。产品使用 Rust + Slint，界面为简体中文。
 
-手动安装默认使用 `%ProgramFiles%\Velo`。也可在本地 NTFS 或 ReFS 固定磁盘的受保护目录中选择安装位置，例如 `D:\Program Files\Velo`。安装器会为尚未创建的目录设置权限，已有目录及其上级目录须能保护 Velo 的程序和恢复档案。
+手动安装默认使用 `%ProgramFiles%\Velo`。也可在本地 NTFS 或 ReFS 固定磁盘选择含中文或空格的位置。使用新路径时，在安装向导里直接输入完整路径（例如 `D:\Velo 应用\Velo`），由安装器创建尚不存在的文件夹并设置权限。已存在的目标和上级目录必须保护 Velo 的程序和恢复档案，普通账户预建的空文件夹也会接受检查。
 
-更换目录时，安装器按 Windows 卸载登记迁移已验证的系统安装，然后清理原目录中的 Velo 程序文件。配置、历史、固定项和自定义应用仍从 `%LOCALAPPDATA%\Velo` 读取。 [旧版迁移与回退](legacy-go-wails.md)
+安装器只更新所选目录里已登记的 Velo。选择其他目录可并存安装，每份安装有自己的卸载入口和快捷方式。应用内更新使用正在运行的程序目录。系统安装共享 `%LOCALAPPDATA%\Velo` 中的配置、历史、固定项和自定义应用，每个用户会话同时运行一份系统安装。 [旧版迁移与回退](legacy-go-wails.md)
 
-本指南适用于 v0.13.3。主要截图来自 v0.13.0 Software 的 Windows 实机窗口，使用独立演示配置与示例数据。 [截图说明](images/README.md)
+本指南适用于 v0.13.4。主要截图来自 v0.13.0 Software 的 Windows 实机窗口，使用独立演示配置与示例数据。 [截图说明](images/README.md)
 
 系统安装版的数据保存在 `%LOCALAPPDATA%\Velo`，首次打开前在同级 `VeloRustMigrationBackups` 完整保留原始数据，备份失败则停止初始化。卸载保留用户数据和原始 Go 回退档案。早期版本用户请先阅读[安装与迁移说明](releases/0.10.0.md)，确认自己的安装方式对应哪条升级路径。
 

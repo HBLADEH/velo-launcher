@@ -1271,7 +1271,7 @@ fn prepare_update(shared: &Shared, source: &Path, portable: bool, hash: &str) ->
         .as_ref()
         .ok_or_else(|| DataError::new("prepare update", "missing identity"))?
         .identity;
-    let target = updater::target(portable, identity)?;
+    let target = updater::target(portable)?;
     updater::prepare(
         &shared.directory.join("updates"),
         &target,

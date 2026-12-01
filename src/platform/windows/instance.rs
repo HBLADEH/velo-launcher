@@ -15,6 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub const WINDOW_CLASS: &str = "VeloSlintDesktopService";
 const PORTABLE_MARKER: &str = "portable.marker";
+const PRODUCT_REGISTRATION: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVelo";
 
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -116,7 +118,8 @@ impl Identity {
         {
             return Err("正式安装回执无效；请修复安装".into());
         }
-        let registered = product_location()?;
+        let registration = product_registration(&receipt).ok_or("正式安装回执无效；请修复安装")?;
+        let registered = product_location(&registration)?;
         if path_key(&normalize(Path::new(&registered))?) != path_key(&normalize(directory)?) {
             return Err("正式安装位置与回执不一致".into());
         }
@@ -209,7 +212,20 @@ impl Identity {
     }
 }
 
-fn product_location() -> Result<String, String> {
+fn product_registration(receipt: &serde_json::Value) -> Option<String> {
+    match receipt.get("InstallID") {
+        None => Some(PRODUCT_REGISTRATION.into()),
+        Some(value) => match value.as_str()? {
+            "" => Some(PRODUCT_REGISTRATION.into()),
+            id if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                Some(format!("{PRODUCT_REGISTRATION}-{id}"))
+            }
+            _ => None,
+        },
+    }
+}
+
+fn product_location(registration: &str) -> Result<String, String> {
     use windows_sys::Win32::System::Registry::{
         HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
     };
@@ -220,7 +236,7 @@ fn product_location() -> Result<String, String> {
     let result = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVelo").as_ptr(),
+            wide(registration).as_ptr(),
             wide("InstallLocation").as_ptr(),
             RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
             std::ptr::null_mut(),
@@ -312,6 +328,27 @@ pub enum Acquisition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_receipts_select_their_own_registration() {
+        use serde_json::json;
+
+        assert_eq!(
+            product_registration(&json!({})).unwrap(),
+            PRODUCT_REGISTRATION
+        );
+        assert_eq!(
+            product_registration(&json!({"InstallID": ""})).unwrap(),
+            PRODUCT_REGISTRATION
+        );
+        let id = "1234567890abcdef1234567890abcdef";
+        assert_eq!(
+            product_registration(&json!({"InstallID": id})).unwrap(),
+            format!("{PRODUCT_REGISTRATION}-{id}")
+        );
+        assert!(product_registration(&json!({"InstallID": r"..\Other"})).is_none());
+        assert!(product_registration(&json!({"InstallID": null})).is_none());
+    }
 
     #[test]
     fn product_build_still_isolates_smokes_and_explicit_test_copies() {
