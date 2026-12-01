@@ -158,8 +158,9 @@ Internal validation only. This candidate payload is not approved for public redi
 Use the separately built elevated system installer. Do not run this raw payload
 against production data. Explicit test identities remain isolated.
 
-The system installer replaces the registered Go v0.9.11 program in place and
-retains byte-verified program/registry/shortcut snapshots in .velo-rollback.
+The system installer can replace a verified official Go installation in place
+or move it to the chosen directory. It uses byte-verified program, registry
+and shortcut snapshots in .velo-rollback until the operation commits or recovery succeeds.
 Exit Velo first. To return to the retained Go program, run uninstall.exe
 /ROLLBACK (or choose rollback when prompted); data remains in place.
 
@@ -183,16 +184,18 @@ installer; this ZIP is an installation payload, not a portable application.
 Software is the default renderer; FemtoVG is an explicit alternative.
 Exit Velo from the tray before installing or switching renderers.
 
-The installer can take over the verified official v0.9.11 system installation
-in its existing directory. Other legacy builds must be uninstalled first,
-preserving user data. See the v0.10.0 release notes for migration details.
-Future updates use the matching Rust renderer's system installer.
+The wizard defaults to %ProgramFiles%\Velo and accepts protected directories on
+local NTFS or ReFS drives. It can replace verified official Go system installs
+from v0.8.0-beta.1 through v0.9.11 in place or migrate them to the chosen directory.
+For other legacy builds, use Windows to uninstall first and keep your user data.
+In-app updates keep the registered installation directory.
 
 Data stays in %LOCALAPPDATA%\Velo. Before first initialization, each user receives
 a complete, byte-verified snapshot under sibling VeloRustMigrationBackups.
 Backup failure stops initialization. Uninstall preserves data, unknown files and
-.velo-rollback program archives. /ROLLBACK is available only when an original
-Go installation was retained; it is a recovery option, not a maintained release.
+the original Go rollback snapshot. The installer clears temporary program snapshots
+after the operation commits or recovery succeeds. /ROLLBACK restores the original
+Go installation when its snapshot is available.
 
 Release verification scope: {{ACCEPTANCE_SCOPE}}
 See the release manifest for the validation evidence and build identity.

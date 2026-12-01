@@ -1,4 +1,4 @@
-; Machine installer: in-place upgrades with retained Go rollback.
+; Machine installer: upgrades and directory moves with retained Go rollback.
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -19,8 +19,8 @@ Unicode true
 !endif
 Name "Velo"
 OutFile "${OUTPUT}"
-InstallDir "$PROGRAMFILES64\Velo"
-InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVelo" "InstallLocation"
+; Only a command-line /D has initialized $INSTDIR when .onInit runs.
+InstallDir ""
 RequestExecutionLevel admin
 ManifestDPIAware true
 SetCompressor /SOLID lzma
@@ -33,6 +33,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "CompanyName" "HBLADEH"
 VIAddVersionKey "LegalCopyright" "Copyright (c) HBLADEH"
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_DIRECTORYPAGE_TEXT_TOP "选择 Velo 的安装文件夹。更改目录时，安装程序会迁移现有的系统安装并保留用户设置。"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -42,6 +43,7 @@ Var PowerShell
 Var Parameters
 Var Option
 Var Operation
+Var FailureMessage
 Function .onInit
   SetRegView 64
   ${IfNot} ${IsNativeAMD64}
@@ -52,13 +54,18 @@ Function .onInit
     SetErrorLevel 20
     Quit
   ${EndIf}
-  ; The official Go registration predates InstallLocation.
-  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVelo" "UninstallString"
-  ${If} $0 != ""
+  ${If} $INSTDIR != ""
+    Return
+  ${EndIf}
+  StrCpy $INSTDIR "$PROGRAMFILES64\Velo"
+  ${If} ${Silent}
+    ; Both app updaters pass /D. Preserve the installation for /S alone too.
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVelo" "UninstallString"
     StrCpy $1 $0 1
+    StrCpy $2 $0 15 -15
     ${If} $1 == '$\"'
-      StrCpy $0 $0 -1 1
-      ${GetParent} $0 $INSTDIR
+    ${AndIf} $2 == '\uninstall.exe$\"'
+      StrCpy $INSTDIR $0 -15 1
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -71,6 +78,65 @@ FunctionEnd
     StrCpy $PowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   ${EndIf}
 !macroend
+!macro FailureFunction PREFIX
+Function ${PREFIX}ReportFailure
+  ${Switch} $0
+    ${Case} 1
+    ${Case} "error"
+    ${Case} "timeout"
+      StrCpy $FailureMessage "无法完成 Windows PowerShell 安装脚本。请查看下方详细信息和本机的安全策略。"
+      ${Break}
+    ${Case} 22
+      StrCpy $FailureMessage "无法解压安装文件。请检查系统临时目录的剩余空间和写入权限。"
+      ${Break}
+    ${Case} 31
+      StrCpy $FailureMessage "操作失败，已恢复操作前的程序和注册信息。请查看下方详细信息。"
+      ${Break}
+    ${Case} 32
+      StrCpy $FailureMessage "有待恢复的安装记录。请让相关磁盘保持连接，查看下方详细信息后重试。"
+      ${Break}
+    ${Case} 33
+      StrCpy $FailureMessage "另一个 Velo 安装或卸载正在进行，请等待完成后再试。"
+      ${Break}
+    ${Case} 34
+      StrCpy $FailureMessage "安装目录无效。请选择本地固定磁盘上的 NTFS 或 ReFS 文件夹。"
+      ${Break}
+    ${Case} 35
+      StrCpy $FailureMessage "安装路径的权限或目录类型不符合要求。请选择本地磁盘上的新文件夹，或仅管理员可写的目录。"
+      ${Break}
+    ${Case} 36
+      StrCpy $FailureMessage "Velo 正在运行或程序文件被占用。请从托盘退出 Velo，释放占用后重试。"
+      ${Break}
+    ${Case} 37
+      StrCpy $FailureMessage "无法确认旧版 Velo 的程序或卸载记录。请先用 Windows 的「已安装的应用」卸载旧版，再重新安装。"
+      ${Break}
+    ${Case} 38
+      StrCpy $FailureMessage "安装文件未通过校验。请从 Velo 的 GitHub 发行页重新下载安装包。"
+      ${Break}
+    ${Case} 39
+      StrCpy $FailureMessage "所选目录与现有安装冲突。请选用现有安装目录，或另选一个空文件夹。"
+      ${Break}
+    ${Case} 40
+      StrCpy $FailureMessage "没有找到可用的 Go 版回退快照。"
+      ${Break}
+    ${Default}
+      StrCpy $FailureMessage "操作未完成。请查看下方详细信息中的失败原因。"
+  ${EndSwitch}
+  ${If} $0 == 22
+  ${OrIf} $0 == 33
+    SetErrorLevel $0
+  ${Else}
+    SetErrorLevel 30
+  ${EndIf}
+  IfSilent report_failure_done
+  SetDetailsView show
+  DetailPrint "$FailureMessage [$0]"
+  MessageBox MB_OK|MB_ICONSTOP "$FailureMessage"
+report_failure_done:
+FunctionEnd
+!macroend
+!insertmacro FailureFunction ""
+!insertmacro FailureFunction "un."
 Section "Install"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\payload"
@@ -78,23 +144,16 @@ Section "Install"
   File /r "${CONTENT}\*"
   WriteUninstaller "$PLUGINSDIR\payload\uninstall.exe"
   ${If} ${Errors}
-    SetErrorLevel 22
-    Quit
+    StrCpy $0 22
+    Call ReportFailure
+    Abort
   ${EndIf}
   !insertmacro SetPowerShell
   nsExec::ExecToLog '$\"$PowerShell$\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File $\"$PLUGINSDIR\payload\machine-install.ps1$\" -Action Install -InstallDirectory $\"$INSTDIR$\" -Payload $\"$PLUGINSDIR\payload$\"'
   Pop $0
-  ${If} $0 == 33
-    SetErrorLevel 33
-    IfSilent +2
-      MessageBox MB_OK|MB_ICONSTOP "另一个 Velo 安装或卸载正在进行，请等待完成后再试。"
-    Quit
-  ${EndIf}
   ${If} $0 != 0
-    SetErrorLevel 30
-    IfSilent +2
-      MessageBox MB_OK|MB_ICONSTOP "安装未完成。请先退出 Velo；旧程序或恢复记录已保留。查看安装目录 .velo-rollback 中的诊断后重试。"
-    Quit
+    Call ReportFailure
+    Abort
   ${EndIf}
   SetErrorLevel 0
 SectionEnd
@@ -121,17 +180,9 @@ Section "Uninstall"
   !insertmacro SetPowerShell
   nsExec::ExecToLog '$\"$PowerShell$\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File $\"$PLUGINSDIR\machine-install.ps1$\" -Action $Operation -InstallDirectory $\"$INSTDIR$\"'
   Pop $0
-  ${If} $0 == 33
-    SetErrorLevel 33
-    IfSilent +2
-      MessageBox MB_OK|MB_ICONSTOP "另一个 Velo 安装或卸载正在进行，请等待完成后再试。"
-    Quit
-  ${EndIf}
   ${If} $0 != 0
-    SetErrorLevel 30
-    IfSilent +2
-      MessageBox MB_OK|MB_ICONSTOP "操作未完成。请先退出 Velo；程序和用户数据恢复记录已保留。"
-    Quit
+    Call un.ReportFailure
+    Abort
   ${EndIf}
   SetErrorLevel 0
 SectionEnd

@@ -4,9 +4,10 @@
 # sessions run between stages with the user's normal filtered token.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Prepare','Switch','Rollback','Cleanup')][string]$Stage,
+    [Parameter(Mandatory)][ValidateSet('Prepare','Switch','Rollback','Cleanup','Relocate')][string]$Stage,
     [Parameter(Mandatory)][string]$InputDirectory,
-    [Parameter(Mandatory)][string]$EvidenceDirectory
+    [Parameter(Mandatory)][string]$EvidenceDirectory,
+    [string]$AlternateDirectory
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2
@@ -41,8 +42,9 @@ function Program-State {
     })
     [ordered]@{Files=$files;Registration=(Registration)}|ConvertTo-Json -Compress -Depth 5
 }
-function Invoke-Installer([string]$Name,[int]$Expected=0) {
-    $p=Start-Process -FilePath (Join-Path $InputDirectory $Name) -ArgumentList '/S' -WindowStyle Hidden -PassThru
+function Invoke-Installer([string]$Name,[int]$Expected=0,[string]$Directory) {
+    $arguments = if ($Directory) { "/S /D=$Directory" } else { '/S' }
+    $p=Start-Process -FilePath (Join-Path $InputDirectory $Name) -ArgumentList $arguments -WindowStyle Hidden -PassThru
     try {
         # Each license copy is flushed and rehashed; a slow guest can need
         # several minutes for an upgrade plus an injected rollback.
@@ -51,11 +53,11 @@ function Invoke-Installer([string]$Name,[int]$Expected=0) {
         if($null -eq $p.ExitCode -or $p.ExitCode -ne $Expected){throw "Machine installer result differs: $Name, observed $($p.ExitCode), expected $Expected."}
     }finally{$p.Dispose()}
 }
-function Invoke-Uninstaller([string]$Action,[bool]$Success) {
-    $result=Join-Path $root ('.velo-rollback/'+$(if($Success){'last-result.json'}else{'last-error.json'}))
+function Invoke-Uninstaller([string]$Action,[bool]$Success,[string]$Directory=$root) {
+    $result=Join-Path $Directory ('.velo-rollback/'+$(if($Success){'last-result.json'}else{'last-error.json'}))
     $before=$(if(Test-Path -LiteralPath $result){(Get-Item -LiteralPath $result).LastWriteTimeUtc}else{[datetime]::MinValue})
     $arguments='/S'+$(if($Action -eq 'Rollback'){' /ROLLBACK'}else{''})
-    $p=Start-Process -FilePath (Join-Path $root 'uninstall.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    $p=Start-Process -FilePath (Join-Path $Directory 'uninstall.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru
     try {if(-not $p.WaitForExit(900000)){throw 'Uninstaller launcher timed out.'};$launcherExit=$p.ExitCode}finally{$p.Dispose()}
     $deadline=[datetime]::UtcNow.AddSeconds(900)
     while([datetime]::UtcNow -lt $deadline){
@@ -73,11 +75,24 @@ function Invoke-Uninstaller([string]$Action,[bool]$Success) {
 function Assert-Go {
     if((Get-FileHash -LiteralPath $exe).Hash -ne $manifest.GoExeSHA256){throw 'Official Go program identity changed.'}
 }
-function Assert-Rust([string]$Renderer) {
-    $installation=Get-Content -LiteralPath (Join-Path $root '.velo-rust/installation.json') -Raw|ConvertFrom-Json
-    if($installation.Renderer -ne $Renderer -or (Get-FileHash -LiteralPath $exe).Hash -ne $manifest.ExecutableHashes.$Renderer){throw 'In-place Rust program identity differs.'}
+function Assert-Rust([string]$Renderer,[string]$Directory=$root) {
+    $installation=Get-Content -LiteralPath (Join-Path $Directory '.velo-rust/installation.json') -Raw|ConvertFrom-Json
+    if($installation.Renderer -ne $Renderer -or (Get-FileHash -LiteralPath (Join-Path $Directory 'velo-launcher.exe')).Hash -ne $manifest.ExecutableHashes.$Renderer){throw 'Installed Rust program identity differs.'}
     $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
-    try{$key=$base.OpenSubKey($registry);try{if($key.GetValue('Runtime') -ne 'rust' -or $key.GetValue('InstallLocation') -ne $root){throw 'Machine Rust registration differs.'}}finally{$key.Dispose()}}finally{$base.Dispose()}
+    try{$key=$base.OpenSubKey($registry);try{if($key.GetValue('Runtime') -ne 'rust' -or $key.GetValue('InstallLocation') -ne $Directory){throw 'Machine Rust registration differs.'}}finally{$key.Dispose()}}finally{$base.Dispose()}
+}
+function Seed-ObsoleteSnapshot([string]$Directory) {
+    $archive = Join-Path $Directory '.velo-rollback'
+    $snapshot = Join-Path $archive ([guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($snapshot) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $snapshot 'snapshot.json'), '{"Schema":1,"Files":[],"Registry":{"Exists":false,"Values":[]},"Shortcuts":[{"Index":0,"Exists":false},{"Index":1,"Exists":false}]}')
+    [IO.File]::WriteAllText((Join-Path $archive 'user-owned.keep'), 'This file is outside the transaction snapshots.')
+}
+function Assert-ArchiveCompacted([string]$Directory=$root) {
+    $archive = Join-Path $Directory '.velo-rollback'
+    if (Get-ChildItem -LiteralPath $archive -Directory -Force | Where-Object Name -Match '^(go-)?[0-9a-f]{32}$') {
+        throw 'A temporary transaction snapshot was left after completion.'
+    }
 }
 try {
     switch($Stage){
@@ -110,10 +125,14 @@ try {
                 if((Program-State) -ne $unsupported){throw 'Unsupported baseline rejection changed state.'}
             }finally{Copy-Item -LiteralPath $originalExe -Destination $exe -Force}
             $cases.Add(@{Name='unknown-baseline-rejected-without-change';Passed=$true})
+            Seed-ObsoleteSnapshot $root
             Invoke-Installer 'software-installer.exe'
             Assert-Rust 'software'
+            Assert-ArchiveCompacted
             if((Get-FileHash -LiteralPath (Join-Path $root '.velo-rollback/original-go/files/velo-launcher.exe')).Hash -ne $manifest.GoExeSHA256){throw 'Original Go rollback archive differs.'}
+            if (-not (Test-Path -LiteralPath (Join-Path $root '.velo-rollback/user-owned.keep'))) { throw 'Archive cleanup deleted an unrelated file.' }
             $cases.Add(@{Name='actual-Go-to-Software-same-path-HKLM-takeover';Passed=$true})
+            $cases.Add(@{Name='old-and-new-transaction-snapshots-pruned';Passed=$true})
         }
         Switch {
             Assert-Rust 'software'
@@ -130,6 +149,7 @@ try {
             Invoke-Installer 'fault-installer.exe' 30
             $failure=Get-Content -LiteralPath (Join-Path $root '.velo-rollback/last-error.json') -Raw|ConvertFrom-Json
             if($failure.ExitCode -ne 31 -or $failure.RecoveryRequired -or (Program-State) -ne $before -or (Test-Path -LiteralPath (Join-Path $root '.velo-rollback/pending.json'))){throw 'Post-replacement failure did not restore byte-exact program/registry/shortcuts.'}
+            Assert-ArchiveCompacted
             $cases.Add(@{Name='post-replacement-fault-restores-exact-Software-state';Passed=$true;FixtureOnly=$true})
             Invoke-Installer 'femtovg-installer.exe'
             Assert-Rust 'femtovg'
@@ -139,6 +159,7 @@ try {
             Assert-Rust 'femtovg'
             $result=Invoke-Uninstaller 'Rollback' $true
             Assert-Go
+            Assert-ArchiveCompacted
             if((Program-State) -ne (Get-Content -LiteralPath (Join-Path $EvidenceDirectory 'original-go-state.json') -Raw).Trim()){throw 'Rollback did not restore exact Go files, registration and shortcuts.'}
             if(-not(Test-Path -LiteralPath (Join-Path $root 'user-owned.keep'))){throw 'Rollback removed an unknown file.'}
             $cases.Add(@{Name='actual-Go-machine-rollback-byte-exact';Passed=$true;SemanticUninstallResult=$result})
@@ -148,10 +169,56 @@ try {
             Invoke-Installer 'software-installer.exe'
             Assert-Rust 'software'
             $result=Invoke-Uninstaller 'Uninstall' $true
+            Assert-ArchiveCompacted
             if((Registration) -or (Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath (Join-Path $root '.velo-rust'))){throw 'Rust system uninstall left active product resources.'}
             foreach($folder in 'CommonPrograms','CommonDesktopDirectory'){if(Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath($folder)) 'Velo.lnk')){throw 'Machine shortcut remains.'}}
             if(-not(Test-Path -LiteralPath (Join-Path $root 'user-owned.keep')) -or -not(Test-Path -LiteralPath (Join-Path $root '.velo-rollback/original-go/snapshot.json'))){throw 'Unknown file or retained recovery archive was deleted.'}
             $cases.Add(@{Name='actual-Rust-system-uninstall-keeps-unknown-and-rollback-archives';Passed=$true;SemanticUninstallResult=$result})
+        }
+        Relocate {
+            if (-not $AlternateDirectory -or $AlternateDirectory -notmatch '^[A-Za-z]:\\.+') {
+                throw 'Set AlternateDirectory to a new subdirectory on a separate guest drive.'
+            }
+            $alternate = [IO.Path]::GetFullPath($AlternateDirectory).TrimEnd('\')
+            if ([IO.Path]::GetPathRoot($alternate) -eq [IO.Path]::GetPathRoot($root) -or
+                (Registration) -or (Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $alternate)) {
+                throw 'The relocation test requires a fresh guest installation and a vacant directory on another drive.'
+            }
+            Invoke-Installer 'software-installer.exe' 0 $alternate
+            Assert-Rust 'software' $alternate
+            $null = Invoke-Uninstaller 'Uninstall' $true $alternate
+            if (Registration) { throw 'The alternate-drive test installation did not unregister.' }
+            $cases.Add(@{Name='fresh-system-install-on-alternate-drive';Passed=$true})
+
+            Invoke-Installer 'GoInstaller.exe'
+            Assert-Go
+            Seed-ObsoleteSnapshot $root
+            $original = Program-State
+            $keep = Join-Path $root 'relocation.keep'
+            [IO.File]::WriteAllText($keep,'Preserve unrecognized files.')
+            Invoke-Installer 'fault-installer.exe' 30 $alternate
+            $failure = Get-Content -LiteralPath (Join-Path $alternate '.velo-rollback/last-error.json') -Raw | ConvertFrom-Json
+            if ($failure.ExitCode -ne 31 -or (Program-State) -ne $original -or
+                (Test-Path -LiteralPath (Join-Path $alternate 'velo-launcher.exe')) -or
+                (Test-Path -LiteralPath (Join-Path $alternate '.velo-rollback/pending.json'))) {
+                throw 'Cross-drive failure did not restore the source and destination.'
+            }
+            Assert-ArchiveCompacted $root
+            Assert-ArchiveCompacted $alternate
+            $cases.Add(@{Name='cross-drive-failure-restores-both-directories';Passed=$true;FixtureOnly=$true})
+
+            Invoke-Installer 'software-installer.exe' 0 $alternate
+            Assert-Rust 'software' $alternate
+            if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath (Join-Path $root 'uninstall.exe')) -or
+                -not (Test-Path -LiteralPath $keep)) {
+                throw 'Cross-drive takeover did not remove only the old program files.'
+            }
+            $null = Invoke-Uninstaller 'Rollback' $true $alternate
+            Assert-ArchiveCompacted $alternate
+            if ((Program-State) -ne $original -or (Test-Path -LiteralPath (Join-Path $alternate 'velo-launcher.exe'))) {
+                throw 'Rollback did not restore Go to its original directory.'
+            }
+            $cases.Add(@{Name='go-takeover-and-rollback-across-drives';Passed=$true})
         }
     }
     [ordered]@{AtUtc=[datetime]::UtcNow.ToString('o');Stage=$Stage;Passed=$true;Cases=$cases.ToArray();HostModified=$false}|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $EvidenceDirectory ($Stage.ToLowerInvariant()+'.json')) -Encoding utf8NoBOM

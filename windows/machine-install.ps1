@@ -9,20 +9,111 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $registration = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVelo'
-$root = [IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\')
-$archive = Join-Path $root '.velo-rollback'
-$journal = Join-Path $archive 'pending.json'
+$installerState = 'SOFTWARE\HBLADEHVeloInstaller'
+$programResources = @('velo-launcher.exe','uninstall.exe','.velo-rust')
+$trustedOwners = @('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+$checkedVolumes = @{}
+$archive = $null
+$diagnosticsReady = $false
 $machine = $null
 $transaction = $null
-$canRecover = $false
+$recovering = $false
 $installMutex = $null
 $installLockHeld = $false
 $code = 30
+function Stop-Operation([int]$Code, [string]$Message) {
+    $failure = [InvalidOperationException]::new($Message)
+    $failure.Data['VeloExitCode'] = $Code
+    throw $failure
+}
+function Resolve-InstallDirectory([string]$Path) {
+    $path = $Path.Replace('/','\').TrimEnd('\')
+    if ($path -notmatch '^[A-Za-z]:\\[^\\].*$' -or $path.Substring(2) -match '[<>:"|?*\x00-\x1f]') {
+        Stop-Operation 34 'Choose a directory on a local drive.'
+    }
+    foreach ($component in $path.Substring(3).Split([char]'\')) {
+        if (-not $component -or $component -match '[. ]$' -or
+            $component -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[1-9\u00b9\u00b2\u00b3])(\.|$)' -or
+            $component -in '.velo-rust','.velo-rollback') {
+            Stop-Operation 34 'The install path contains an unsupported directory name.'
+        }
+    }
+    return [IO.Path]::GetFullPath($path)
+}
+function Assert-Protected([string]$Path, [switch]$Ancestor, [switch]$VolumeRoot) {
+    try { $acl = Get-Acl -LiteralPath $Path }
+    catch { Stop-Operation 35 ("Could not read the installation path permissions. " + $_.Exception.Message) }
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trustedOwners) {
+        Stop-Operation 35 'The installation path must be owned by Administrators, SYSTEM or TrustedInstaller.'
+    }
+    # A writable leaf can alter the recovery journal. An ancestor must also
+    # prevent other users from deleting or redirecting the protected child.
+    $rights = [Security.AccessControl.FileSystemRights]'DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
+    if (-not $VolumeRoot) { $rights = $rights -bor [Security.AccessControl.FileSystemRights]'Delete,WriteAttributes,WriteExtendedAttributes' }
+    if (-not $Ancestor) { $rights = $rights -bor [Security.AccessControl.FileSystemRights]::Write }
+    $genericWriteOrAll = 0x50000000
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        $sid = $rule.IdentityReference.Value
+        if ($rule.AccessControlType -ne 'Allow' -or $sid -in $trustedOwners) { continue }
+        # Files created below an existing leaf must be protected, too. A
+        # CREATOR OWNER entry becomes the privileged creator's own ACE.
+        if (($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
+            ($Ancestor -or $sid -eq 'S-1-3-0')) { continue }
+        if ([int]$rule.FileSystemRights -band ([int]$rights -bor $genericWriteOrAll)) {
+            Stop-Operation 35 'The installation path allows non-administrators to modify or replace protected resources.'
+        }
+    }
+}
+function Assert-LocalVolume([string]$Directory) {
+    $drive = [IO.Path]::GetPathRoot($Directory)
+    if (-not $checkedVolumes.ContainsKey($drive)) {
+        # Win32_Volume identifies mounted volumes and excludes SUBST aliases.
+        $letter = $drive.TrimEnd('\')
+        $volume = Get-CimInstance -ClassName Win32_Volume -Filter "DriveLetter = '$letter'"
+        if (-not $volume -or $volume.DriveType -ne 3 -or $volume.FileSystem -notin 'NTFS','ReFS') {
+            Stop-Operation 34 'Choose an NTFS or ReFS directory on a local fixed drive.'
+        }
+        $checkedVolumes[$drive] = $true
+    }
+}
+function Assert-InstallDirectory([string]$Directory, [switch]$Create) {
+    Assert-LocalVolume $Directory
+    $drive = [IO.Path]::GetPathRoot($Directory)
+    $chain = [Collections.Generic.List[string]]::new()
+    for ($path = $Directory; $path; $path = [IO.Path]::GetDirectoryName($path)) {
+        $chain.Insert(0,$path)
+    }
+    foreach ($path in $chain) {
+        if (-not (Test-Path -LiteralPath $path) -and $Create) {
+            # Pass the protected ACL to CreateDirectory itself so a new
+            # directory never inherits a writable ACL from the volume.
+            $security = [Security.AccessControl.DirectorySecurity]::new()
+            $security.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)')
+            try { [IO.Directory]::CreateDirectory($path,$security) | Out-Null }
+            catch { Stop-Operation 35 ("Could not create the protected installation directory. " + $_.Exception.Message) }
+        }
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+            Stop-Operation 35 'The installation path is missing, inaccessible or already occupied by a file.'
+        }
+        Assert-Ordinary $path
+        if ($path -ne $drive) {
+            # The filesystem can resolve an 8.3 alias to a different spelling.
+            # Use the actual name for comparisons between installation paths.
+            $entries = [IO.Directory]::GetFileSystemEntries([IO.Path]::GetDirectoryName($path),[IO.Path]::GetFileName($path))
+            if ($entries.Count -ne 1 -or $entries[0] -ne $path) {
+                Stop-Operation 34 'Use the full directory name instead of its short alias.'
+            }
+        }
+        Assert-Protected $path -Ancestor:($path -ne $Directory) -VolumeRoot:($path -eq $drive)
+    }
+}
 function Assert-Ordinary([string]$Path) {
     $next = [IO.Path]::GetFullPath($Path)
     while ($next) {
         if (Test-Path -LiteralPath $next) {
-            if ((Get-Item -LiteralPath $next -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse points are not supported by the machine installer.' }
+            if ((Get-Item -LiteralPath $next -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                Stop-Operation 35 'Directory links and other reparse points are not supported by the machine installer.'
+            }
         }
         $parent = Split-Path -Parent $next
         if ($parent -eq $next) { break }
@@ -49,24 +140,72 @@ function Copy-Durable([string]$Source,[string]$Destination) {
     } finally { $inputFile.Dispose() }
     if ((Get-FileHash -LiteralPath $Source).Hash -ne (Get-FileHash -LiteralPath $Destination).Hash) { throw 'A durable program copy failed verification.' }
 }
-function Relative-Files([string]$Directory) {
+function Relative-Files([string]$Directory,[switch]$ProtectedTree) {
     if (Test-Path -LiteralPath $Directory) {
+        if ($ProtectedTree -and [IO.Directory]::Exists($Directory)) { Assert-Protected $Directory }
         foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
             Assert-Ordinary $item.FullName
-            if ($item.PSIsContainer) { Relative-Files $item.FullName } else { $item.FullName }
+            if ($item.PSIsContainer) { Relative-Files $item.FullName -ProtectedTree:$ProtectedTree } else { $item.FullName }
         }
     }
 }
-function Remove-Owned([string]$Path) {
+function Remove-Owned([string]$Path,[switch]$ProtectedTree) {
     # Only three fixed program resources or a checked transaction directory.
     Assert-Ordinary $Path
     if (Test-Path -LiteralPath $Path) {
-        foreach ($file in @(Relative-Files $Path)) { [IO.File]::Delete($file) }
+        foreach ($file in @(Relative-Files $Path -ProtectedTree:$ProtectedTree)) { [IO.File]::Delete($file) }
         if ([IO.Directory]::Exists($Path)) {
             foreach ($directory in @(Get-ChildItem -LiteralPath $Path -Directory -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending)) { [IO.Directory]::Delete($directory.FullName) }
             [IO.Directory]::Delete($Path)
         } else { [IO.File]::Delete($Path) }
     }
+}
+function Test-TransactionSnapshotLayout([string]$Directory,[switch]$Nested) {
+    Assert-Ordinary $Directory
+    Assert-Protected $Directory
+    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($item.PSIsContainer) {
+            switch ($item.Name) {
+                'files' {
+                    Assert-Ordinary $item.FullName
+                    Assert-Protected $item.FullName
+                    foreach ($resource in Get-ChildItem -LiteralPath $item.FullName -Force) {
+                        if ($resource.Name -notin $programResources -or
+                            $resource.PSIsContainer -ne ($resource.Name -eq '.velo-rust')) { return $false }
+                    }
+                }
+                'related' {
+                    if ($Nested -or -not (Test-TransactionSnapshotLayout $item.FullName -Nested)) { return $false }
+                }
+                default { return $false }
+            }
+        } elseif ($item.Name -notmatch '^(snapshot\.json(\.[0-9a-f]{32}\.tmp)?|shortcut-[01]\.lnk)$') {
+            return $false
+        }
+    }
+    return $true
+}
+function Remove-CompletedSnapshots([string]$Archive) {
+    # The installer mutex covers cleanup and the entire lifetime of a journal.
+    # Any pending journal must be recovered before freeing these snapshots.
+    try {
+        if (-not (Test-Path -LiteralPath $Archive -PathType Container)) { return }
+        Assert-Ordinary $Archive
+        Assert-Protected $Archive
+        $entries = @(Get-ChildItem -LiteralPath $Archive -Force)
+        if ($entries | Where-Object Name -eq 'pending.json') { return }
+        foreach ($entry in $entries) {
+            if (-not $entry.PSIsContainer -or $entry.Name -cnotmatch '^(go-)?[0-9a-f]{32}$' -or
+                $entry.Parent.FullName -ne $Archive) { continue }
+            try {
+                # A partially written or previously pruned snapshot can still
+                # contain only the files owned by this transaction.
+                if (Test-TransactionSnapshotLayout $entry.FullName) {
+                    Remove-Owned $entry.FullName -ProtectedTree
+                }
+            } catch { Write-Warning 'Could not clean a Velo transaction snapshot. The installer will retry next time.' }
+        }
+    } catch { Write-Warning 'Could not inspect the Velo installation archive for cleanup.' }
 }
 function Registry-State {
     $key = $machine.OpenSubKey($registration)
@@ -80,6 +219,20 @@ function Registry-State {
         })
         return [pscustomobject]@{ Exists=$true; Values=$values }
     } finally { $key.Dispose() }
+}
+function Registered-Directory($State) {
+    if (-not $State.Exists) { return }
+    $uninstall = @($State.Values | Where-Object Name -eq 'UninstallString')
+    $uninstallMatch = if ($uninstall.Count -eq 1) { [regex]::Match($uninstall[0].Value,'^"([^"]+\\uninstall\.exe)"$','IgnoreCase') }
+    if (-not $uninstallMatch -or -not $uninstallMatch.Success) {
+        Stop-Operation 37 'The existing Velo uninstall registration is invalid.'
+    }
+    $directory = Resolve-InstallDirectory ([IO.Path]::GetDirectoryName($uninstallMatch.Groups[1].Value))
+    $location = @($State.Values | Where-Object Name -eq 'InstallLocation')
+    if ($location.Count -and (Resolve-InstallDirectory $location[0].Value) -ne $directory) {
+        Stop-Operation 37 'The registered Velo installation and uninstaller locations disagree.'
+    }
+    return $directory
 }
 function Restore-Registry($State) {
     $machine.DeleteSubKeyTree($registration,$false)
@@ -106,26 +259,61 @@ function Shortcut-Paths {
     @((Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Velo.lnk'),
       (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Velo.lnk'))
 }
-function Assert-Stopped {
-    $exe = Join-Path $root 'velo-launcher.exe'
+function Assert-Stopped([string]$Directory) {
+    $exe = Join-Path $Directory 'velo-launcher.exe'
     if (Test-Path -LiteralPath $exe) {
-        $handle = [IO.File]::Open($exe,'Open','ReadWrite','None')
-        $handle.Dispose()
+        Assert-Ordinary $exe
+        try {
+            $handle = [IO.File]::Open($exe,'Open','ReadWrite','None')
+            $handle.Dispose()
+        } catch [IO.IOException] {
+            if (($_.Exception.GetBaseException().HResult -band 0xffff) -in 32,33) {
+                Stop-Operation 36 'The Velo program file is in use.'
+            }
+            throw
+        }
     }
     foreach ($name in 'Local\VeloSlint.Instance.product','wails-app-6ab2e7d8-15d5-456b-a8eb-f924ac650291sim') {
         try { $mutex = [Threading.Mutex]::OpenExisting($name) } catch [Threading.WaitHandleCannotBeOpenedException] { continue }
         $mutex.Dispose()
-        throw 'Exit Velo from its tray menu before installing, rolling back or uninstalling.'
+        Stop-Operation 36 'Exit Velo from its tray menu before installing, rolling back or uninstalling.'
     }
 }
-function Snapshot([string]$Directory) {
+function Assert-Vacant([string]$Directory) {
+    foreach ($name in $programResources) {
+        if (Test-Path -LiteralPath (Join-Path $Directory $name)) {
+            Stop-Operation 39 'The target directory already contains program files that cannot be replaced.'
+        }
+    }
+}
+function Assert-ProgramResources([string]$Directory) {
+    foreach ($name in $programResources) {
+        $path = Join-Path $Directory $name
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        Assert-Ordinary $path
+        if ([IO.Directory]::Exists($path) -ne ($name -eq '.velo-rust')) {
+            Stop-Operation 39 'The installation path contains an unexpected program resource.'
+        }
+        Assert-Protected $path
+    }
+}
+function Related-Directory([string]$Target,[string]$Other) {
+    if (-not $Other -or $Other -eq $Target) { return }
+    if ($Target.StartsWith($Other+'\',[StringComparison]::OrdinalIgnoreCase) -or
+        $Other.StartsWith($Target+'\',[StringComparison]::OrdinalIgnoreCase)) {
+        Stop-Operation 39 'The two installation directories cannot be nested.'
+    }
+    return $Other
+}
+function Snapshot([string]$Directory, [string]$ProgramDirectory) {
+    Assert-ProgramResources $ProgramDirectory
     [IO.Directory]::CreateDirectory($Directory) | Out-Null
     $entries = @()
-    foreach ($name in 'velo-launcher.exe','uninstall.exe','.velo-rust') {
-        $path = Join-Path $root $name
+    foreach ($name in $programResources) {
+        $path = Join-Path $ProgramDirectory $name
         $files = if ([IO.File]::Exists($path)) { @($path) } else { @(Relative-Files $path) }
         foreach ($file in $files) {
-            $relative = $file.Substring($root.Length+1)
+            $relative = $file.Substring($ProgramDirectory.Length+1)
             Copy-Durable $file (Join-Path $Directory ('files\'+$relative))
             $entries += [ordered]@{ Path=$relative; SHA256=(Get-FileHash -LiteralPath $file).Hash }
         }
@@ -136,45 +324,199 @@ function Snapshot([string]$Directory) {
         if ($exists) { Copy-Durable $path (Join-Path $Directory ('shortcut-'+$i+'.lnk')) }
         $shortcuts += [ordered]@{ Index=$i; Exists=[bool]$exists; SHA256=$(if ($exists) { (Get-FileHash -LiteralPath $path).Hash } else { $null }) }; $i++
     }
-    Write-DurableJson (Join-Path $Directory 'snapshot.json') ([ordered]@{ Schema=1; Files=$entries; Registry=(Registry-State); Shortcuts=$shortcuts })
+    Write-DurableJson (Join-Path $Directory 'snapshot.json') ([ordered]@{ Schema=1; ProgramDirectory=$ProgramDirectory; Files=$entries; Registry=(Registry-State); Shortcuts=$shortcuts })
     Verify-Snapshot $Directory | Out-Null
 }
 function Verify-Snapshot([string]$Directory) {
     Assert-Ordinary $Directory
-    $state = Get-Content -LiteralPath (Join-Path $Directory 'snapshot.json') -Raw | ConvertFrom-Json
+    Assert-Protected $Directory
+    $metadata = Join-Path $Directory 'snapshot.json'
+    Assert-Ordinary $metadata
+    Assert-Protected $metadata
+    $state = Get-Content -LiteralPath $metadata -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($state.Schema -ne 1) { throw 'Unsupported rollback snapshot.' }
     $seen = @{}
     foreach ($entry in $state.Files) {
         $name = [string]$entry.Path
-        if ($name -notmatch '^(velo-launcher\.exe|uninstall\.exe|\.velo-rust\\[^:]+)$' -or
-            $name -match '(^|\\)\.\.(\\|$)' -or $seen.ContainsKey($name)) { throw 'Unsafe rollback file list.' }
+        if ($name -notmatch '^(velo-launcher\.exe|uninstall\.exe|\.velo-rust\\[^:/]+)$' -or
+            $name -match '[. ](\\|$)' -or $seen.ContainsKey($name)) { throw 'Unsafe rollback file list.' }
         $seen[$name] = $true
         $path = Join-Path $Directory ('files\'+$name)
-        Assert-Ordinary $path
+        Assert-SnapshotFile $path $Directory
         if ((Get-FileHash -LiteralPath $path).Hash -ne $entry.SHA256) { throw 'Rollback program checksum mismatch.' }
     }
     if (@($state.Shortcuts).Count -ne 2) { throw 'Rollback shortcut snapshot incomplete.' }
     foreach ($item in $state.Shortcuts) {
         if ($item.Index -notin 0,1) { throw 'Unsafe shortcut snapshot.' }
-        if ($item.Exists -and (Get-FileHash -LiteralPath (Join-Path $Directory ('shortcut-'+$item.Index+'.lnk'))).Hash -ne $item.SHA256) { throw 'Rollback shortcut checksum mismatch.' }
+        if ($item.Exists) {
+            $path = Join-Path $Directory ('shortcut-'+$item.Index+'.lnk')
+            Assert-SnapshotFile $path $Directory
+            if ((Get-FileHash -LiteralPath $path).Hash -ne $item.SHA256) { throw 'Rollback shortcut checksum mismatch.' }
+        }
     }
     return $state
 }
-function Restore-Snapshot([string]$Directory) {
-    $state = Verify-Snapshot $Directory
-    Assert-Stopped
-    foreach ($name in 'velo-launcher.exe','uninstall.exe','.velo-rust') { Remove-Owned (Join-Path $root $name) }
-    foreach ($entry in $state.Files) { Copy-Durable (Join-Path $Directory ('files\'+$entry.Path)) (Join-Path $root $entry.Path) }
+function Assert-SnapshotFile([string]$Path,[string]$SnapshotDirectory) {
+    Assert-Ordinary $Path
+    $prefix = $SnapshotDirectory+'\'
+    for ($item = [IO.Path]::GetFullPath($Path); $item.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase);
+        $item = [IO.Path]::GetDirectoryName($item)) {
+        Assert-Protected $item
+    }
+    if ($item -ne $SnapshotDirectory) { throw 'Rollback file was outside the snapshot directory.' }
+}
+function Snapshot-ProgramDirectory($State,[string]$Fallback) {
+    # Snapshots written by older installers always refer to the same directory.
+    if (-not $State.PSObject.Properties['ProgramDirectory']) { return $Fallback }
+    return Resolve-InstallDirectory $State.ProgramDirectory
+}
+function Remove-Program([string]$Directory) {
+    Assert-ProgramResources $Directory
+    foreach ($name in $programResources) { Remove-Owned (Join-Path $Directory $name) }
+}
+function Restore-Program([string]$Directory,[string]$ProgramDirectory,$State) {
+    Remove-Program $ProgramDirectory
+    foreach ($entry in $State.Files) {
+        Copy-Durable (Join-Path $Directory ('files\'+$entry.Path)) (Join-Path $ProgramDirectory $entry.Path)
+    }
+}
+function Restore-RegistrationAndShortcuts($State,[string]$Directory) {
     $paths = @(Shortcut-Paths)
-    foreach ($item in $state.Shortcuts) {
+    foreach ($item in $State.Shortcuts) {
         if ($item.Exists) { Copy-Durable (Join-Path $Directory ('shortcut-'+$item.Index+'.lnk')) $paths[$item.Index] }
         elseif (Test-Path -LiteralPath $paths[$item.Index]) { [IO.File]::Delete($paths[$item.Index]) }
     }
-    Restore-Registry $state.Registry
+    Restore-Registry $State.Registry
+}
+function GoSnapshot-Contents($State) {
+    [ordered]@{ Files=$State.Files; Registry=$State.Registry; Shortcuts=$State.Shortcuts } |
+        ConvertTo-Json -Depth 12 -Compress
+}
+function Preserve-GoSnapshot([string]$Source,[bool]$IsGo) {
+    if (-not $Source -or (-not $IsGo -and $Source -eq $root)) { return }
+    $original = Join-Path $archive 'original-go'
+    $archivedSource = Join-Path $Source '.velo-rollback\original-go'
+    if (-not $IsGo -and -not (Test-Path -LiteralPath $archivedSource)) { return }
+    $saved = if (-not $IsGo) {
+        Assert-Protected (Split-Path -Parent $archivedSource)
+        Verify-Snapshot $archivedSource
+    }
+    if (Test-Path -LiteralPath $original) {
+        $existing = Verify-Snapshot $original
+        $existingDirectory = Snapshot-ProgramDirectory $existing $root
+        if ($IsGo -and $existingDirectory -eq $Source) { return }
+        if (-not $IsGo -and $existingDirectory -eq (Snapshot-ProgramDirectory $saved $Source) -and
+            (GoSnapshot-Contents $existing) -ceq (GoSnapshot-Contents $saved)) { return }
+        Stop-Operation 39 'The destination already contains a different Go rollback archive.'
+    }
+    $staging = Join-Path $archive ('go-'+[guid]::NewGuid().ToString('N'))
+    if ($IsGo) {
+        Snapshot $staging $Source
+    } else {
+        $metadata = Join-Path $archivedSource 'snapshot.json'
+        Copy-Durable $metadata (Join-Path $staging 'snapshot.json')
+        foreach ($entry in $saved.Files) {
+            $relative = Join-Path 'files' $entry.Path
+            Copy-Durable (Join-Path $archivedSource $relative) (Join-Path $staging $relative)
+        }
+        foreach ($shortcut in $saved.Shortcuts) {
+            if ($shortcut.Exists) {
+                $name = 'shortcut-'+$shortcut.Index+'.lnk'
+                Copy-Durable (Join-Path $archivedSource $name) (Join-Path $staging $name)
+            }
+        }
+        if (-not $saved.PSObject.Properties['ProgramDirectory']) {
+            $saved | Add-Member -NotePropertyName ProgramDirectory -NotePropertyValue $Source
+            Write-DurableJson (Join-Path $staging 'snapshot.json') $saved
+        }
+        Verify-Snapshot $staging | Out-Null
+    }
+    [IO.Directory]::Move($staging,$original)
+}
+function Set-PendingDirectory([string]$Directory) {
+    $key = $machine.CreateSubKey($installerState)
+    try {
+        $key.SetValue('PendingDirectory',$Directory,[Microsoft.Win32.RegistryValueKind]::String)
+        $key.Flush()
+    } finally { $key.Dispose() }
+}
+function Begin-Transaction([string]$Other) {
+    $id = [guid]::NewGuid().ToString('N')
+    $backup = Join-Path $archive $id
+    Snapshot $backup $root
+    if ($Other) { Snapshot (Join-Path $backup 'related') $Other }
+    $pending = [pscustomobject][ordered]@{ Schema=1; Transaction=$id; RelatedDirectory=$Other }
+    # A retry can select a different directory. Index the journal in HKLM
+    # before making changes, so it is recovered even after a drive change.
+    Set-PendingDirectory $root
+    Write-DurableJson $journal $pending
+    return $pending
+}
+function Restore-Transaction([string]$Directory,[string]$RecoveryArchive,$Pending) {
+    if ($Pending.Schema -ne 1 -or $Pending.Transaction -notmatch '^[0-9a-f]{32}$') {
+        throw 'Invalid pending install journal.'
+    }
+    $backup = Join-Path $RecoveryArchive $Pending.Transaction
+    $state = Verify-Snapshot $backup
+    if ((Snapshot-ProgramDirectory $state $Directory) -ne $Directory) { throw 'Install journal and snapshot directories disagree.' }
+    $other = $null
+    if ($Pending.PSObject.Properties['RelatedDirectory'] -and $Pending.RelatedDirectory) {
+        $other = Related-Directory $Directory (Resolve-InstallDirectory $Pending.RelatedDirectory)
+        if (-not $other) { throw 'Invalid related directory in the install journal.' }
+        Assert-InstallDirectory $other
+        Assert-Stopped $other
+        $relatedBackup = Join-Path $backup 'related'
+        $relatedState = Verify-Snapshot $relatedBackup
+        if ((Snapshot-ProgramDirectory $relatedState $other) -ne $other) { throw 'Related snapshot directory disagrees with the journal.' }
+    }
+    Assert-Stopped $Directory
+    Restore-Program $backup $Directory $state
+    if ($other) { Restore-Program $relatedBackup $other $relatedState }
+    Restore-RegistrationAndShortcuts $state $backup
+}
+function Recover-At([string]$Directory) {
+    $recoveryArchive = Join-Path $Directory '.velo-rollback'
+    $pendingFile = Join-Path $recoveryArchive 'pending.json'
+    if (-not (Test-Path -LiteralPath $pendingFile)) { return }
+    Assert-InstallDirectory $Directory
+    Assert-Ordinary $pendingFile
+    Assert-Protected $recoveryArchive
+    Assert-Protected $pendingFile
+    $pending = Get-Content -LiteralPath $pendingFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Restore-Transaction $Directory $recoveryArchive $pending
+    [IO.File]::Delete($pendingFile)
+    Remove-CompletedSnapshots $recoveryArchive
+}
+function Assert-LegacyGo([string]$Directory) {
+    $exe = Join-Path $Directory 'velo-launcher.exe'
+    if (-not [IO.File]::Exists($exe) -or -not [IO.File]::Exists((Join-Path $Directory 'uninstall.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $Directory '.velo-rust'))) {
+        Stop-Operation 37 'The registered installation does not contain a complete legacy Go program.'
+    }
+    # SHA-256 of the executable embedded in each official x64 release installer.
+    $official = @(
+        '9A1A898A1E3D70267481BCC68E3368F0B6594F68E8AE43B3F0DCDC06A9B329A6' # v0.9.11
+        'F58A976138BDDB9AE4D481E5BF64B785808B1C42716B137BA31D73328143A137' # v0.9.10
+        '310F34EAF0328AC324A42F2A2F98CCB669DB02D8282BB50791E5CBA652911BF9' # v0.9.9
+        '71E8A010A503970C559AC659D5567E9E4F2B7C7B9BBC247F902159555C0FB1F0' # v0.9.8
+        '80EE517A92BC3B930CB11AF08B0A3D0823E7CB7DA94FEC68B15C1B7541F94002' # v0.9.7
+        '574E54C275C260D076609CE4A05B97C07BD472BCAF71DBC17278AB27ED4D69B6' # v0.9.6
+        '9AC33E7649F5BBEB54CC6B417A0CA8753E68DF08BB664C9A3610C22857B2F422' # v0.9.5
+        'FC079B0178C7742B26A932974B8E5F93B223C026144F6C8ECB68765E138794BA' # v0.9.4
+        '6BCE224A91ED6377916646CAF39FB21E98AABCA8A779418F736F2191C135E3F8' # v0.9.3
+        'A69EC978EF0FE78231633FEF5A84C94A90A2E842626C9B09728B00280FFFA47F' # v0.9.2
+        'D8A2175618F206740E00950D076D898BB19E829026D78ED00737F6B33FE939FB' # v0.9.1
+        '472285873FB6CFBAE9C6DB05C7F96987C19E8EFA76D2CCF1ED9BF72C49FFB2D7' # v0.9.0
+        '645C7FB8CFF69AA7C84C2CAFD5EFB391653F38DB9CE459EAC99F7678DF9E41D6' # v0.8.0-beta.2
+        '007BF16D5B98D1F71D03538E71EE9D030A9AD3307351171E7A29EC7BD0ABBB8E' # v0.8.0-beta.1
+    )
+    if ((Get-FileHash -LiteralPath $exe).Hash -notin $official) {
+        Stop-Operation 37 'The registered Go executable does not match an official release.'
+    }
 }
 function Validate-Payload {
     $list = @{}
-    foreach ($line in Get-Content -LiteralPath (Join-Path $Payload 'SHA256SUMS.txt')) {
+    foreach ($line in Get-Content -LiteralPath (Join-Path $Payload 'SHA256SUMS.txt') -Encoding UTF8) {
         if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Invalid product payload checksum list.' }
         $hash = $Matches[1]; $name = $Matches[2].Replace('/','\')
         $file = [IO.Path]::GetFullPath((Join-Path $Payload $name))
@@ -187,7 +529,7 @@ function Validate-Payload {
         $name = $file.Substring($Payload.Length+1)
         if ($name -notin 'SHA256SUMS.txt','uninstall.exe' -and -not $list.ContainsKey($name)) { throw 'Unlisted product payload file.' }
     }
-    $package = Get-Content -LiteralPath (Join-Path $Payload 'package.json') -Raw | ConvertFrom-Json
+    $package = Get-Content -LiteralPath (Join-Path $Payload 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $package.ProductIdentity) { throw 'Product identity is required.' }
     if ($package.InternalValidationOnly) {
         if ($package.RedistributionCleared) { throw 'Internal product metadata is inconsistent.' }
@@ -207,53 +549,65 @@ try {
     $installMutex = [Threading.Mutex]::new($false,'Global\Velo.MachineInstaller')
     try { $installLockHeld = $installMutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $installLockHeld = $true }
-    if (-not $installLockHeld) { $code = 33; throw 'Another Velo installer or uninstaller is running; wait for it to finish.' }
-    $programFiles = [Environment]::GetFolderPath('ProgramFiles').TrimEnd('\')
-    if (-not $root.StartsWith($programFiles+'\',[StringComparison]::OrdinalIgnoreCase) -or $root -eq $programFiles) { throw 'Machine installs must use a protected Program Files subdirectory.' }
-    Assert-Ordinary $root
+    if (-not $installLockHeld) { Stop-Operation 33 'Another Velo installer or uninstaller is running; wait for it to finish.' }
     $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
-    Assert-Stopped
-    [IO.Directory]::CreateDirectory($root) | Out-Null
-    # Capability ACE names (APPLICATION PACKAGE AUTHORITY) have no name-to-SID lookup; read SIDs directly.
-    foreach ($rule in (Get-Acl -LiteralPath $root).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
-        $sid = $rule.IdentityReference.Value
-        if ($rule.AccessControlType -eq 'Allow' -and $sid -in 'S-1-1-0','S-1-5-11','S-1-5-32-545' -and
-            ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write,Delete,ChangePermissions,TakeOwnership')) { throw 'The install directory permits non-administrator modification.' }
+    $pendingKey = $machine.OpenSubKey($installerState)
+    if ($pendingKey) {
+        try { $pendingDirectory = $pendingKey.GetValue('PendingDirectory') }
+        finally { $pendingKey.Dispose() }
+        if ($pendingDirectory) {
+            $recovering = $true
+            $pendingDirectory = Resolve-InstallDirectory $pendingDirectory
+            Assert-InstallDirectory $pendingDirectory
+            Recover-At $pendingDirectory
+            $machine.DeleteSubKey($installerState,$false)
+            $recovering = $false
+        }
     }
+    $root = Resolve-InstallDirectory $InstallDirectory
+    Assert-LocalVolume $root
+    $archive = Join-Path $root '.velo-rollback'
+    $journal = Join-Path $archive 'pending.json'
+    $state = Registry-State
+    $registered = Registered-Directory $state
+    $recovering = $true
+    if ($registered -and $registered -ne $root) { Recover-At $registered }
+    Recover-At $root
+    $recovering = $false
+    $state = Registry-State
+    $registered = Registered-Directory $state
+    if ($Action -ne 'Install' -and $registered -ne $root) {
+        Stop-Operation 37 'The active system installation is registered in another directory.'
+    }
+    $other = Related-Directory $root $registered
+    if ($registered -and -not (Test-Path -LiteralPath $registered -PathType Container)) {
+        Stop-Operation 37 'The registered Velo directory is missing or inaccessible.'
+    }
+    if ($other) { Assert-InstallDirectory $other }
+    Assert-InstallDirectory $root -Create:($Action -eq 'Install')
+    if ($registered) { Assert-ProgramResources $registered }
+    Assert-Stopped $root
+    if ($other) { Assert-Stopped $other }
     [IO.Directory]::CreateDirectory($archive) | Out-Null
     Assert-Ordinary $archive
-    if (Test-Path -LiteralPath $journal) {
-        $pending = Get-Content -Raw -LiteralPath $journal | ConvertFrom-Json
-        if ($pending.Transaction -notmatch '^[0-9a-f]{32}$') { throw 'Invalid pending install journal.' }
-        Restore-Snapshot (Join-Path $archive $pending.Transaction)
-        [IO.File]::Delete($journal)
-    }
-    $state = Registry-State
-    if ($state.Exists) {
-        $uninstall = @($state.Values | Where-Object Name -eq 'UninstallString')
-        if ($uninstall.Count -ne 1 -or $uninstall[0].Value -notmatch '^"([^"]+\\uninstall\.exe)"$' -or
-            (Split-Path -Parent $Matches[1]) -ne $root) { throw 'Preserve the registered installation; choose its existing directory.' }
-    }
+    Assert-Protected $archive
+    $diagnosticsReady = $true
+    Remove-CompletedSnapshots $archive
+    if ($other) { Remove-CompletedSnapshots (Join-Path $other '.velo-rollback') }
     if ($Action -eq 'Install') {
         $Payload = [IO.Path]::GetFullPath($Payload).TrimEnd('\')
-        $package = Validate-Payload
-        $hasProduct = Test-Path -LiteralPath (Join-Path $root '.velo-rust/installation.json')
-        $exe = Join-Path $root 'velo-launcher.exe'
-        if ((Test-Path -LiteralPath $exe) -and -not $hasProduct) {
-            # Initial takeover is intentionally limited to the published baseline.
-            if ((Get-FileHash -LiteralPath $exe).Hash -ne '9A1A898A1E3D70267481BCC68E3368F0B6594F68E8AE43B3F0DCDC06A9B329A6' -or -not $state.Exists) { throw 'Only the verified official Go v0.9.11 system baseline can be taken over.' }
-        } elseif (-not $hasProduct -and ($state.Exists -or (Test-Path -LiteralPath (Join-Path $root 'uninstall.exe')) -or (Test-Path -LiteralPath (Join-Path $root '.velo-rust')))) { throw 'Existing program resources must be preserved; repair or select a fresh installation.' }
-        $transaction = [guid]::NewGuid().ToString('N')
-        $backup = Join-Path $archive $transaction
-        Snapshot $backup
-        if ((Test-Path -LiteralPath $exe) -and -not $hasProduct -and -not (Test-Path -LiteralPath (Join-Path $archive 'original-go'))) {
-            [IO.Directory]::Move($backup,(Join-Path $archive 'original-go'))
-            # The immutable Go baseline is retained separately from crash recovery.
-            Snapshot $backup
+        try { $package = Validate-Payload }
+        catch { Stop-Operation 38 $_.Exception.Message }
+        $isGo = $false
+        if ($registered) {
+            $isGo = -not (Test-Path -LiteralPath (Join-Path $registered '.velo-rust/installation.json') -PathType Leaf)
+            if ($isGo) { Assert-LegacyGo $registered }
         }
-        Write-DurableJson $journal ([ordered]@{ Schema=1; Transaction=$transaction })
-        $canRecover = $true
-        foreach ($name in 'velo-launcher.exe','uninstall.exe','.velo-rust') { Remove-Owned (Join-Path $root $name) }
+        if (-not $registered -or $other) { Assert-Vacant $root }
+        Preserve-GoSnapshot $registered $isGo
+        $transaction = Begin-Transaction $other
+        $exe = Join-Path $root 'velo-launcher.exe'
+        Remove-Program $root
         Copy-Durable (Join-Path $Payload 'velo-slint.exe') $exe
         Copy-Durable (Join-Path $Payload 'uninstall.exe') (Join-Path $root 'uninstall.exe')
         $resources = Join-Path $root '.velo-rust'
@@ -262,7 +616,11 @@ try {
             $name = $file.Substring($Payload.Length+1)
             if ($name -notin 'velo-slint.exe','uninstall.exe') { Copy-Durable $file (Join-Path $resources $name) }
         }
-        Write-DurableJson (Join-Path $resources 'installation.json') ([ordered]@{ Schema=1; MigrationID=$transaction; Renderer=$package.Renderer; ExecutableSHA256=$package.ExecutableSHA256 })
+        Write-DurableJson (Join-Path $resources 'installation.json') ([ordered]@{ Schema=1; MigrationID=$transaction.Transaction; Renderer=$package.Renderer; ExecutableSHA256=$package.ExecutableSHA256 })
+        if ($other) {
+            Assert-Stopped $other
+            Remove-Program $other
+        }
         $shell = New-Object -ComObject WScript.Shell
         try {
             foreach ($path in Shortcut-Paths) {
@@ -279,42 +637,68 @@ try {
             $key.Flush()
         } finally { $key.Dispose() }
         if ((Get-FileHash -LiteralPath $exe).Hash -ne $package.ExecutableSHA256) { throw 'Installed program verification failed.' }
-        [IO.File]::Delete($journal)
-        $canRecover = $false
     } elseif ($Action -eq 'Rollback') {
-        if (-not (Test-Path -LiteralPath (Join-Path $root '.velo-rust/installation.json'))) { throw 'Only an installed Rust product can be rolled back.' }
+        if (-not (Test-Path -LiteralPath (Join-Path $root '.velo-rust/installation.json') -PathType Leaf)) {
+            Stop-Operation 37 'Only an installed Rust product can be rolled back.'
+        }
         $original = Join-Path $archive 'original-go'
-        $null = Verify-Snapshot $original
-        # Prepare recovery of the current Rust before restoring the original Go.
-        $transaction = [guid]::NewGuid().ToString('N')
-        Snapshot (Join-Path $archive $transaction)
-        Write-DurableJson $journal ([ordered]@{ Schema=1; Transaction=$transaction })
-        $canRecover = $true
-        Restore-Snapshot $original
-        [IO.File]::Delete($journal)
-        $canRecover = $false
+        if (-not (Test-Path -LiteralPath (Join-Path $original 'snapshot.json') -PathType Leaf)) {
+            Stop-Operation 40 'No original Go rollback snapshot is available.'
+        }
+        $saved = Verify-Snapshot $original
+        $goDirectory = Snapshot-ProgramDirectory $saved $root
+        $other = Related-Directory $root $goDirectory
+        if ($other) {
+            Assert-InstallDirectory $other -Create
+            Assert-Vacant $other
+            Remove-CompletedSnapshots (Join-Path $other '.velo-rollback')
+        }
+        $transaction = Begin-Transaction $other
+        if ($other) { Remove-Program $root }
+        Restore-Program $original $goDirectory $saved
+        Restore-RegistrationAndShortcuts $saved $original
     } else {
-        if (-not (Test-Path -LiteralPath (Join-Path $root '.velo-rust/installation.json'))) { throw 'Uninstall refused: Rust installation receipt missing.' }
-        $transaction = [guid]::NewGuid().ToString('N')
-        Snapshot (Join-Path $archive $transaction)
-        Write-DurableJson $journal ([ordered]@{ Schema=1; Transaction=$transaction })
-        $canRecover = $true
-        foreach ($name in 'velo-launcher.exe','uninstall.exe','.velo-rust') { Remove-Owned (Join-Path $root $name) }
+        if (-not (Test-Path -LiteralPath (Join-Path $root '.velo-rust/installation.json') -PathType Leaf)) {
+            Stop-Operation 37 'Uninstall refused: Rust installation receipt missing.'
+        }
+        $transaction = Begin-Transaction
+        Remove-Program $root
         foreach ($path in Shortcut-Paths) { if (Test-Path -LiteralPath $path) { [IO.File]::Delete($path) } }
         $machine.DeleteSubKeyTree($registration,$false)
-        [IO.File]::Delete($journal)
-        $canRecover = $false
-        # Keep program rollback archives and every unknown/user file for recovery.
     }
-    Write-DurableJson (Join-Path $archive 'last-result.json') ([ordered]@{ Schema=1; AtUtc=[datetime]::UtcNow.ToString('o'); Action=$Action; Passed=$true; UserDataModified=$false })
+    [IO.File]::Delete($journal)
+    $transaction = $null
     $code = 0
+    Remove-CompletedSnapshots $archive
+    try {
+        $machine.DeleteSubKey($installerState,$false)
+        Write-DurableJson (Join-Path $archive 'last-result.json') ([ordered]@{ Schema=1; AtUtc=[datetime]::UtcNow.ToString('o'); Action=$Action; Passed=$true; UserDataModified=$false })
+    } catch { Write-Warning $_.Exception.Message }
 } catch {
     $message = $_.Exception.Message
-    if ($canRecover) {
-        try { Restore-Snapshot (Join-Path $archive $transaction); [IO.File]::Delete($journal); $code=31 } catch { $code=32 }
+    if ($_.Exception.Data.Contains('VeloExitCode')) { $code = $_.Exception.Data['VeloExitCode'] }
+    if ($recovering) { $code = 32 }
+    if ($transaction) {
+        try {
+            Restore-Transaction $root $archive $transaction
+            [IO.File]::Delete($journal)
+            $code = 31
+        } catch {
+            $message += ' Recovery failed: ' + $_.Exception.Message
+            $code = 32
+        }
+        if ($code -eq 31) {
+            Remove-CompletedSnapshots $archive
+            try { $machine.DeleteSubKey($installerState,$false) }
+            catch { Write-Warning $_.Exception.Message }
+        }
     }
     # Local diagnostic only; caller exports selected fields, never user paths.
-    try { if ($installLockHeld -and (Test-Path -LiteralPath $archive)) { Write-DurableJson (Join-Path $archive 'last-error.json') ([ordered]@{ AtUtc=[datetime]::UtcNow.ToString('o'); Action=$Action; ExitCode=$code; Message=$message; RecoveryRequired=($code -eq 32) }) } } catch { }
+    try {
+        if ($diagnosticsReady) {
+            Write-DurableJson (Join-Path $archive 'last-error.json') ([ordered]@{ AtUtc=[datetime]::UtcNow.ToString('o'); Action=$Action; ExitCode=$code; Message=$message; RecoveryRequired=($code -eq 32) })
+        }
+    } catch { Write-Warning 'Could not write an installation diagnostic to the selected directory.' }
     Write-Error -Message $message -ErrorAction Continue
 } finally {
     if ($machine) { $machine.Dispose() }

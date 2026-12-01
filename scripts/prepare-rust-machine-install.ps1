@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Stages the disposable-guest machine acceptance input. The fault fixture is a
 # test-only rebuild of the exact Software payload with one throw after program
-# replacement; it is never published and never used as a product installer.
+# and registry replacement. It is never used as a product installer.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$SoftwareDirectory,
@@ -41,9 +41,9 @@ $fault = Join-Path $OutputDirectory 'fault-content'
 Copy-Item -LiteralPath $content -Destination $fault -Recurse
 $script = Join-Path $fault 'machine-install.ps1'
 $text = Get-Content -LiteralPath $script -Raw
-$anchor = "        Write-DurableJson (Join-Path `$resources 'installation.json')"
-$line = @($text -split "`r?`n" | Where-Object { $_.StartsWith($anchor) })
-if ($line.Count -ne 1) { throw 'Expected exactly one installation receipt write to inject after.' }
+$anchor = '        if ((Get-FileHash -LiteralPath $exe).Hash -ne $package.ExecutableSHA256)'
+$line = @($text -split '\r?\n' | Where-Object { $_.StartsWith($anchor) })
+if ($line.Count -ne 1) { throw 'Expected exactly one final program verification to inject after.' }
 $updated = $text.Replace($line[0], $line[0] + "`r`n        throw 'Injected post-replacement fault for machine recovery acceptance.'")
 [IO.File]::WriteAllText($script, $updated, [Text.UTF8Encoding]::new($false))
 $sums = @(Get-ChildItem -LiteralPath $fault -File -Recurse | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object FullName | ForEach-Object {
@@ -72,7 +72,7 @@ $files = @(Get-ChildItem -LiteralPath $OutputDirectory -File | Where-Object Name
     GoExeSHA256 = $GoExecutableSHA256.ToUpperInvariant()
     ExecutableHashes = [ordered]@{ software = $renderers['software'].ExecutableSHA256; femtovg = $renderers['femtovg'].ExecutableSHA256 }
     InstallerHashes = [ordered]@{ software = $renderers['software'].InstallerSHA256; femtovg = $renderers['femtovg'].InstallerSHA256 }
-    FaultFixture = [ordered]@{ BaseRenderer = 'software'; InjectedAfter = 'installation-receipt-write'; Published = $false }
+    FaultFixture = [ordered]@{ BaseRenderer = 'software'; InjectedAfter = 'program-and-registration-replacement'; Published = $false }
     Files = $files
     SeedFiles = $seedFiles
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'machine-test-input.json') -Encoding utf8NoBOM
