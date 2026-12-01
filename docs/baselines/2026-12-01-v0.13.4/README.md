@@ -17,6 +17,12 @@ Software 免安装候选在含中文和空格的目录通过首次创建 `data`�
 
 正式发包要求在批准提交上重新运行完整验证并核对当前源码输入，实际安装包、免安装 ZIP、EXE 和构建提交由 `release-manifest.json` 与 `SHA256SUMS.txt` 绑定。
 
+## 正式发行
+
+正式来源为 `59ae72f3d54b4acbaa8b8baff97b9f6e27ce3a1c`。在该干净提交上重新运行双渲染器完整桌面验证并使用锁定 NSIS 生成发行包，[正式桌面回执](desktop-release.json)独立记录本轮 EXE 与源码身份。正式免安装 ZIP 通过启动、重复启动转交及目录搬移检查，见[正式免安装回执](portable-release.json)。
+
+[main CI](https://github.com/HBLADEH/velo-launcher/actions/runs/46670755769)与[标签发布工作流](https://github.com/HBLADEH/velo-launcher/actions/runs/46675664652)通过。带注释的 `v0.13.4` 绑定预上传校验清单，发布任务核验同一批本机验收产物后公开。[GitHub Release](https://github.com/HBLADEH/velo-launcher/releases/tag/v0.13.4)的七项公开附件已实际下载，与本地发行包和 GitHub 返回的 SHA-256 逐项一致，最新版入口指向本版。 [正式发行与附件回执](published-release.json)
+
 ## 许可
 
 `audit-rust-licenses.ps1 -Product` 复核 Software 322 项、FemtoVG 324 项已解析依赖，未知许可拒绝检查、嵌套许可和原生源码范围检查通过。Cargo 锁文件仅改变 Velo 自身版本，未新增依赖。Slint 保留 Royalty-free 2.0 与设置页原生致谢，正式发行继续附带完整许可文本。 [许可摘要](license-review.json)
