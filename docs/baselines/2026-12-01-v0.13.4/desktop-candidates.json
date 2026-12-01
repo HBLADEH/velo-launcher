@@ -1,0 +1,48 @@
+[
+  {
+    "Renderer": "software",
+    "SourceCommit": "4f559ec3222766028ecf142d154cc31ef82cc7da",
+    "WorkspaceDirty": false,
+    "InputCount": 257,
+    "ExecutableSHA256": "DB0E958CE0A29C38448463C5E8DA9892B69C4AD7D7CAF19D21314CBC0DEB1EC3",
+    "Rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "MSVC": "14.50.35717",
+    "SDK": "10.0.26100.0",
+    "PassedTests": 145,
+    "IgnoredTests": 1,
+    "Verification": {
+      "RecordedAtUtc": "2026-12-01T14:41:37.1257054Z",
+      "Renderer": "software",
+      "ProductIdentity": true,
+      "ChecksPassed": true,
+      "SmokeTestPassed": true,
+      "VerificationScope": "desktop",
+      "ExecutableSHA256": "DB0E958CE0A29C38448463C5E8DA9892B69C4AD7D7CAF19D21314CBC0DEB1EC3",
+      "BuildIdentitySHA256": "106B754F6335D3BF42E2B17B99B94007C205BC08C3F31BCA8B14EF3F6FCAE35D",
+      "CargoMetadataSHA256": "CA1B966D0EE7624CB657C7AAD64CC87C4293FA08604420392B3FB27FFCD4CAC4"
+    }
+  },
+  {
+    "Renderer": "femtovg",
+    "SourceCommit": "4f559ec3222766028ecf142d154cc31ef82cc7da",
+    "WorkspaceDirty": false,
+    "InputCount": 257,
+    "ExecutableSHA256": "E8F16AA9ED26F5B279B97A277C5C72341CF917FAE1373AC2108FD789202775E6",
+    "Rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "MSVC": "14.50.35717",
+    "SDK": "10.0.26100.0",
+    "PassedTests": 145,
+    "IgnoredTests": 1,
+    "Verification": {
+      "RecordedAtUtc": "2026-12-01T14:28:23.5077558Z",
+      "Renderer": "femtovg",
+      "ProductIdentity": true,
+      "ChecksPassed": true,
+      "SmokeTestPassed": true,
+      "VerificationScope": "desktop",
+      "ExecutableSHA256": "E8F16AA9ED26F5B279B97A277C5C72341CF917FAE1373AC2108FD789202775E6",
+      "BuildIdentitySHA256": "611EBD95A397369556EA525020678C02FB2E7EA8851E1617BA86E82F1DB7DB48",
+      "CargoMetadataSHA256": "57A1FE0A8AD9504F960FC40AF4E4F9BF1534FCB83EFD52856C4F8BFC40617B74"
+    }
+  }
+]

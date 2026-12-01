@@ -2,7 +2,24 @@
 
 2026-12-01（北京时间）。所有者选择以新补丁版 v0.13.4 发布，保留已公开的 v0.13.3。
 
-已实现安装目录预检查、按目录独立登记与快捷方式、缺失程序目录的重装恢复，以及正在运行副本的更新定位。双渲染器完整桌面验证进行中，旧版本结果保持各自构建身份。
+已实现安装目录预检查、按目录独立登记与快捷方式、缺失程序目录的重装恢复，以及正在运行副本的更新定位。旧版本结果保持各自构建身份。
+
+## 桌面与免安装候选
+
+Windows 11 x64、系统构建 26340，使用 Rust 1.99.1、Slint 1.18.1、MSVC 14.50.35717 和 Windows SDK 10.0.26100.0。在干净提交 `4f559ec3222766028ecf142d154cc31ef82cc7da` 运行 `verify-rust.ps1 -Product -SmokeTest`，限制 Cargo 同时编译两个任务。Software 与 FemtoVG 各绑定 257 项输入，各通过 145 项 Rust 测试，1 项 Everything 实际端点测试默认跳过。格式、Clippy、固化数据契约、NTFS 拒绝写入、原生集成、Release、PE 元数据、窗口、输入、业务、页面与重启检查均通过。 [候选回执](desktop-candidates.json) · [代码提交的双渲染器托管 CI](https://github.com/HBLADEH/velo-launcher/actions/runs/46662480912)
+
+- Software EXE SHA-256：`DB0E958CE0A29C38448463C5E8DA9892B69C4AD7D7CAF19D21314CBC0DEB1EC3`。
+- FemtoVG EXE SHA-256：`E8F16AA9ED26F5B279B97A277C5C72341CF917FAE1373AC2108FD789202775E6`。
+
+首次在准备提交上运行时，FemtoVG 的功能检查通过，但写入验收文档改变了工作区状态，完整入口因此拒绝生成成功回执。随后在上述干净提交上完整重跑通过，保留[首次尝试的身份与失败原因](desktop-first-attempt.json)，不将其记为完整通过。
+
+Software 免安装候选在含中文和空格的目录通过首次创建 `data`、第二次启动转交、移动整个目录后保留配置原文，以及隔离 AppData 和登录启动登记不变的检查。此回执绑定候选 ZIP 与 EXE，正式 ZIP 的身份以发行清单为准。 [免安装候选回执](portable-candidate.json)
+
+正式发包要求在批准提交上重新运行完整验证并核对当前源码输入，实际安装包、免安装 ZIP、EXE 和构建提交由 `release-manifest.json` 与 `SHA256SUMS.txt` 绑定。
+
+## 许可
+
+`audit-rust-licenses.ps1 -Product` 复核 Software 322 项、FemtoVG 324 项已解析依赖，未知许可拒绝检查、嵌套许可和原生源码范围检查通过。Cargo 锁文件仅改变 Velo 自身版本，未新增依赖。Slint 保留 Royalty-free 2.0 与设置页原生致谢，正式发行继续附带完整许可文本。 [许可摘要](license-review.json)
 
 ## 隔离安装事务
 

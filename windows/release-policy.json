@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.4 installer coexistence and directory validation fixes are implemented. Desktop checks for both renderers, isolated installer transaction checks and license review are pending for this version. Physical IME, mixed DPI and other machines remain tied to their individual build evidence.",
+  "Scope": "Velo 0.13.4 passed locked-toolchain Windows 11 x64 desktop verification for both renderers, Software portable startup and data relocation, license review, and isolated Windows Server 2025 x64 installer transaction and directory validation checks using synthetic payloads and a separate NTFS volume. Installer wizard screenshots, physical UAC, IME, mixed DPI and other machines are not covered by this round.",
   "Evidence": "docs/baselines/2026-12-01-v0.13.4/README.md",
   "LicenseReview": "docs/baselines/2026-12-01-v0.13.4/README.md",
   "ReleaseTag": "v0.13.4",
-  "G4Passed": false,
+  "G4Passed": true,
   "RedistributionCleared": true,
-  "PublicReleaseApproved": false,
-  "Approval": "Repository owner selected patch release v0.13.4 on 2026-12-01 (Asia/Shanghai). Publication gates remain closed until this version's checks complete.",
+  "PublicReleaseApproved": true,
+  "Approval": "Repository owner explicitly selected publication of patch release v0.13.4 on 2026-12-01 (Asia/Shanghai). Both renderer desktop checks, isolated installer acceptance and license review completed within the documented scope before this approval was recorded.",
   "ReleaseEvidence": "docs/baselines/2026-12-01-v0.13.4/README.md"
 }
