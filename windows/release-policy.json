@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.2 passed Windows 11 x64 desktop regression and smoke tests with both renderers, covering the wider launcher, grid navigation and charcoal theme. Windows 10, physical input, mixed DPI and installer transaction results apply to their recorded builds.",
-  "Evidence": "docs/baselines/2026-11-29-v0.13.2/README.md",
-  "LicenseReview": "docs/baselines/2026-11-29-v0.13.2/README.md",
-  "ReleaseTag": "v0.13.2",
-  "G4Passed": true,
-  "RedistributionCleared": true,
-  "PublicReleaseApproved": true,
-  "Approval": "Repository owner authorized the patch release and tag-triggered publication on 2026-11-29 (Asia/Shanghai).",
-  "ReleaseEvidence": "docs/baselines/2026-11-29-v0.13.2/README.md"
+  "Scope": "Velo 0.13.3 release candidate, pending verification.",
+  "Evidence": "docs/baselines/2026-12-01-v0.13.3/README.md",
+  "LicenseReview": "docs/baselines/2026-12-01-v0.13.3/README.md",
+  "ReleaseTag": "v0.13.3",
+  "G4Passed": false,
+  "RedistributionCleared": false,
+  "PublicReleaseApproved": false,
+  "Approval": "Repository owner authorized a patch release and tag-triggered publication on 2026-12-01 (Asia/Shanghai).",
+  "ReleaseEvidence": "docs/baselines/2026-12-01-v0.13.3/README.md"
 }
