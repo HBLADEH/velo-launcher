@@ -1,7 +1,10 @@
 import { ActionButton, ContentScroll, DashedBorder, LauncherIcon, LauncherItem, SurfaceBackground, Theme } from "components.slint";
 import { SettingField, SettingHint } from "settings-controls.slint";
 
-export struct GroupMemberRow { id: string, name: string, status: string, review: bool }
+export struct GroupMemberRow {
+    id: string, name: string, status: string, review: bool,
+    admin-supported: bool, launch-as-admin: bool,
+}
 
 export component LaunchGroupsPanel inherits FocusScope {
     in property <[LauncherItem]> groups;
@@ -23,6 +26,7 @@ export component LaunchGroupsPanel inherits FocusScope {
     callback close(); callback create(); callback edit(string); callback remove-group(string);
     callback pin-toggled(string);
     callback save(); callback add(string); callback remove(string); callback detect(string);
+    callback admin-launch-changed(string, bool);
     callback viewport-changed();
     callback retry(); callback force(string); callback cancel(); callback drag();
     private property <string> dragging-id;
@@ -120,6 +124,14 @@ export component LaunchGroupsPanel inherits FocusScope {
                         ActionButton { x: parent.width - 35px; y: 0px; width: 32px; height: 26px; text: "×"; flat: true; enabled: root.enabled && !root.busy; activated => { root.remove(member.id); } }
                         Text { x: 4px; y: 28px; width: parent.width - 8px; text: member.status; font-size: 10px; color: Theme.muted; overflow: elide; }
                         ActionButton { x: 4px; y: 44px; width: 100px; height: 23px; text: member.review ? "选择运行程序" : "修改运行检测"; text-size: 10px; flat: true; enabled: root.enabled && !root.busy; activated => { root.detect(member.id); } }
+                        if member.admin-supported || member.launch-as-admin: ActionButton {
+                            x: 110px; y: 44px; width: 106px; height: 23px;
+                            text: "以管理员身份启动"; text-size: 10px;
+                            accessible-label: "以管理员身份启动 " + member.name;
+                            checkable: true; checked: member.launch-as-admin;
+                            enabled: root.enabled && !root.busy && !root.run-busy;
+                            activated => { root.admin-launch-changed(member.id, !member.launch-as-admin); }
+                        }
                     }
                     if root.members.length == 0: SettingHint { x: 6px; y: 5px; width: parent.width - 12px; text: "将左侧应用拖到这里，或点击应用旁的 + 添加。"; }
                 }

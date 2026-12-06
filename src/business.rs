@@ -340,6 +340,9 @@ impl Controller {
                         editor.detection_ready(ticket, result);
                     }
                 }
+                Event::GroupElevationPrompt { name, members } => {
+                    self.confirm_group_elevation(name, members);
+                }
                 Event::GroupRun(report) => {
                     if report.done {
                         app.invoke_launch_finished(report.has_submissions());
@@ -1150,6 +1153,18 @@ impl Controller {
             });
     }
 
+    fn confirm_group_elevation(&self, name: String, members: Vec<String>) {
+        let detail = format!(
+            "Windows 会在需要时为本批应用请求一次授权。普通应用照常启动。\n\n• {}",
+            members.join("\n• ")
+        );
+        let mut confirmation =
+            confirmations::question("以管理员身份启动应用？", detail, "继续授权", "lock");
+        confirmation.subject = name.into();
+        confirmation.cancel_label = "跳过提权".into();
+        self.confirm_launch(confirmation);
+    }
+
     fn confirm_system_action(&self, prompt: SystemPrompt) {
         let mut confirmation = match prompt {
             SystemPrompt::Shutdown => {
@@ -1180,6 +1195,10 @@ impl Controller {
             },
         };
         confirmation.destructive = !confirmation.cancel_label.is_empty();
+        self.confirm_launch(confirmation);
+    }
+
+    fn confirm_launch(&self, confirmation: Confirmation) {
         let runtime = Rc::downgrade(&self.runtime);
         if !self
             .confirmations

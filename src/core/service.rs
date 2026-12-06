@@ -90,6 +90,10 @@ pub enum Event {
         items: Vec<LoadedIcon>,
     },
     SystemPrompt(SystemPrompt),
+    GroupElevationPrompt {
+        name: String,
+        members: Vec<String>,
+    },
     Launched {
         id: String,
         result: std::result::Result<(), launch::Failure>,
@@ -239,6 +243,9 @@ impl Shared {
         &self,
         prompt: SystemPrompt,
     ) -> std::result::Result<bool, launch::Failure> {
+        self.confirm_launch(Event::SystemPrompt(prompt))
+    }
+    fn confirm_launch(&self, event: Event) -> std::result::Result<bool, launch::Failure> {
         let (answer, response) = sync_channel(1);
         {
             let mut pending = self
@@ -250,7 +257,7 @@ impl Shared {
             }
             *pending = Some(answer);
         }
-        self.event(Event::SystemPrompt(prompt));
+        self.event(event);
         let accepted = response.recv().map_err(|_| launch::Failure::Cancelled)?;
         if self.stopping.load(Ordering::Acquire) {
             return Err(launch::Failure::Cancelled);
@@ -1496,6 +1503,14 @@ fn run_group(
         &shared.stopping,
         &shared.group_cancelled,
         |report| shared.event(Event::GroupRun(Box::new(report))),
+        |name, members| {
+            shared
+                .confirm_launch(Event::GroupElevationPrompt {
+                    name: name.into(),
+                    members,
+                })
+                .unwrap_or(false)
+        },
     );
     let history_saved = {
         let mut ids = report.history_ids(full_run).peekable();

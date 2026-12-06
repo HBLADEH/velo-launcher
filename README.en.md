@@ -80,7 +80,7 @@ See the [screenshot directory](docs/images/README.md) for more captures and prom
 **New in 0.11.0**
 
 - **Everything file search**: enable and save in Settings / Search, then press `Tab` to switch modes. Supports names, paths, Everything syntax, opening, revealing, copying paths and pagination. Disabled by default; requires an installed and running default Everything instance. See the [guide](docs/user-guide.md#everything-文件搜索).
-- **Launch groups**: name a group, drag at least two members from the app library with icons, save, then search the group name to open its members. Running apps are skipped, with per-member results and retry actions. See the [guide](docs/user-guide.md#启动组合).
+- **Launch groups**: choose apps from the library, save, then search for the group to open its members. Apps marked to run as administrator can share a single UAC prompt. Velo skips running apps and shows per-member results for retries. See the [guide](docs/user-guide.md#启动组合).
 
 ## Download and install
 

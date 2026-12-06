@@ -1,9 +1,11 @@
 //! On-demand process presence. Compare file identities rather than executable
 //! names, and treat incomplete checks as unknown instead of starting twice.
 
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle as ProcessHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -62,8 +64,8 @@ pub enum Presence {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FileIdentity {
-    volume: u64,
-    index: [u8; 16],
+    pub(super) volume: u64,
+    pub(super) index: [u8; 16],
 }
 
 pub(crate) fn file_identity(path: &Path) -> io::Result<FileIdentity> {
@@ -87,11 +89,23 @@ pub(crate) fn file_identity(path: &Path) -> io::Result<FileIdentity> {
             null_mut(),
         )
     })?;
+    handle_file_identity(file.0)
+}
+
+pub(super) fn protect_launch_image(path: &Path) -> io::Result<(FileIdentity, File)> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?;
+    Ok((handle_file_identity(file.as_raw_handle())?, file))
+}
+
+fn handle_file_identity(file: HANDLE) -> io::Result<FileIdentity> {
     let mut info = FILE_ID_INFO::default();
     // SAFETY: info is writable and file stays alive until after the call.
     if unsafe {
         GetFileInformationByHandleEx(
-            file.0,
+            file,
             FileIdInfo,
             (&mut info as *mut FILE_ID_INFO).cast(),
             size_of::<FILE_ID_INFO>() as u32,

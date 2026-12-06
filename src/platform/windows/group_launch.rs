@@ -2,14 +2,16 @@
 //! the owner HWND until all synchronous Shell calls and workers have returned.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::os::windows::io::OwnedHandle;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{launch, processes, shell};
+use super::{group_elevation, launch, processes, shell};
 use crate::core::group_run::{Entry, Report, State};
-use crate::core::launch_groups::{Group, Member};
+use crate::core::launch_groups::{Group, Member, generic_host, supports_admin_launch};
 use crate::core::library;
 use crate::core::model::{AppItem, identity};
 
@@ -39,27 +41,47 @@ pub(crate) struct Request {
     pub force: Option<String>,
 }
 
+type Outcome = (State, &'static str);
+
 pub(crate) fn run(
     request: Request,
     pending: &Pending,
     stopping: &AtomicBool,
     cancelled: &AtomicBool,
     progress: impl Fn(Report) + Sync,
+    confirm: impl FnOnce(&str, Vec<String>) -> bool,
 ) -> Report {
     if let Ok(mut locks) = pending.lock() {
         locks.retain(|_, dispatch| dispatch.blocks(request.run_id));
     }
-    coordinate(request, stopping, cancelled, progress, |request, index| {
-        let apartment = shell::Apartment::new();
-        if let (Ok(apartment), Some(item)) = (&apartment, &request.items[index]) {
-            let member = &request.group.members[index];
-            execute(
-                member, item, apartment, request, pending, stopping, cancelled,
+    coordinate(
+        request,
+        stopping,
+        cancelled,
+        progress,
+        |request, update| {
+            run_elevated(
+                request,
+                pending,
+                stopping,
+                cancelled,
+                confirm,
+                update,
+                group_elevation::run,
             )
-        } else {
-            (State::Failed, "应用入口不可用，请重新选择应用")
-        }
-    })
+        },
+        |request, index| {
+            let apartment = shell::Apartment::new();
+            if let (Ok(apartment), Some(item)) = (&apartment, &request.items[index]) {
+                let member = &request.group.members[index];
+                execute(
+                    member, item, apartment, request, pending, stopping, cancelled,
+                )
+            } else {
+                (State::Failed, "应用入口不可用，请重新选择应用")
+            }
+        },
+    )
 }
 
 fn coordinate(
@@ -67,7 +89,8 @@ fn coordinate(
     stopping: &AtomicBool,
     cancelled: &AtomicBool,
     progress: impl Fn(Report) + Sync,
-    execute: impl Fn(&Request, usize) -> (State, &'static str) + Sync,
+    execute_elevated: impl FnOnce(&Request, &dyn Fn(usize, Outcome)),
+    execute: impl Fn(&Request, usize) -> Outcome + Sync,
 ) -> Report {
     let report = Mutex::new(Report {
         run_id: request.run_id,
@@ -87,6 +110,10 @@ fn coordinate(
         done: false,
         history_saved: true,
     });
+    // Collect consent while Velo is in front, before normal apps can take focus.
+    execute_elevated(&request, &|index, (state, message)| {
+        update(&report, index, state, message, &progress);
+    });
     let next = AtomicUsize::new(0);
     // All progress carries every member; replacing an older progress message
     // never loses a completed item. Only the coordinator sends the final event.
@@ -103,9 +130,12 @@ fn coordinate(
                 .spawn_scoped(scope, move || {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(_) = request.group.members.get(index) else {
+                        let Some(member) = request.group.members.get(index) else {
                             break;
                         };
+                        if member.launch_as_admin {
+                            continue;
+                        }
                         let outcome = if stopping.load(Ordering::Acquire)
                             || cancelled.load(Ordering::Acquire)
                         {
@@ -158,6 +188,102 @@ fn update(
     }
 }
 
+fn run_elevated(
+    request: &Request,
+    pending: &Pending,
+    stopping: &AtomicBool,
+    cancelled: &AtomicBool,
+    confirm: impl FnOnce(&str, Vec<String>) -> bool,
+    update: &dyn Fn(usize, Outcome),
+    dispatch: impl FnOnce(
+        &shell::Apartment,
+        isize,
+        &[group_elevation::Target],
+    ) -> Result<u32, group_elevation::Failure>,
+) {
+    if !request
+        .group
+        .members
+        .iter()
+        .any(|member| member.launch_as_admin)
+    {
+        return;
+    }
+    let mut entries = Vec::new();
+    let mut targets = Vec::new();
+    let apartment = shell::Apartment::new();
+    for (index, member) in request.group.members.iter().enumerate() {
+        if !member.launch_as_admin {
+            continue;
+        }
+        if stopping.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+            update(index, (State::Cancelled, "尚未启动的成员已取消"));
+            continue;
+        }
+        update(index, (State::Checking, ""));
+        let (Ok(apartment), Some(item)) = (&apartment, &request.items[index]) else {
+            update(index, (State::Failed, "应用入口不可用，请重新选择应用"));
+            continue;
+        };
+        match prepare(
+            member, item, apartment, request, pending, stopping, cancelled,
+        ) {
+            Ok(Prepared {
+                key,
+                target: Some((target, image)),
+            }) => {
+                entries.push((index, key, image));
+                targets.push(target);
+            }
+            Err(outcome) => update(index, outcome),
+            Ok(Prepared { key, target: None }) => {
+                complete(pending, key, request.run_id, false, None);
+                update(index, (State::Failed, "管理员启动目标不可用"));
+            }
+        }
+    }
+    let Ok(apartment) = apartment else { return };
+    if targets.is_empty() {
+        return;
+    }
+    let names = entries
+        .iter()
+        .zip(&targets)
+        .map(|((index, _, _), target)| {
+            format!(
+                "{} · {}",
+                request.group.members[*index].display_name,
+                target.path.display()
+            )
+        })
+        .collect();
+    let cancelled_now = || stopping.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire);
+    let result = if !cancelled_now() && confirm(&request.group.name, names) && !cancelled_now() {
+        dispatch(&apartment, request.owner, &targets)
+    } else {
+        Err(group_elevation::Failure::Cancelled)
+    };
+    use group_elevation::Failure;
+    for (slot, (index, key, _image)) in entries.into_iter().enumerate() {
+        let outcome = match result {
+            Ok(mask) if mask & (1 << slot) != 0 => (State::Submitted, "已使用管理员权限启动"),
+            Ok(_) => (
+                State::Failed,
+                "无法以管理员身份启动此应用，请检查目标路径和权限",
+            ),
+            Err(Failure::Cancelled) => (State::Cancelled, "已跳过管理员授权"),
+            Err(Failure::InvalidRequest) => (State::Failed, "管理员启动请求超出限制或入口无效"),
+            Err(Failure::Shell) => (State::Failed, "Windows 无法启动管理员权限助手"),
+            Err(Failure::Broker) => (State::NeedsReview, "管理员启动结果未确认，请重新检查"),
+        };
+        // An interrupted broker may already have dispatched some of its jobs.
+        // Keep those candidates within the normal duplicate protection window.
+        let keep = matches!(outcome.0, State::Submitted | State::NeedsReview);
+        complete(pending, key, request.run_id, keep, None);
+        update(index, outcome);
+    }
+}
+
 fn execute(
     member: &Member,
     item: &AppItem,
@@ -166,12 +292,126 @@ fn execute(
     pending: &Pending,
     stopping: &AtomicBool,
     cancelled: &AtomicBool,
-) -> (State, &'static str) {
+) -> Outcome {
+    let prepared = match prepare(
+        member, item, apartment, request, pending, stopping, cancelled,
+    ) {
+        Ok(prepared) => prepared,
+        Err(outcome) => return outcome,
+    };
+    let key = prepared.key;
+    match launch::execute_group(apartment, request.owner, item) {
+        Ok(process) => {
+            // An indirect launch may return a handle to a bootstrapper. Only
+            // the monitored executable's exit can end its grace period early.
+            let process = process.filter(|process| processes::has_image(process, key));
+            complete(pending, key, request.run_id, true, process);
+            (State::Submitted, "")
+        }
+        Err(error) => {
+            complete(pending, key, request.run_id, false, None);
+            (State::Failed, error.message())
+        }
+    }
+}
+
+struct Prepared {
+    key: processes::FileIdentity,
+    target: Option<(group_elevation::Target, File)>,
+}
+
+fn elevation_target(
+    item: &AppItem,
+    resolved: &AppItem,
+    arguments: &str,
+) -> Result<(group_elevation::Target, File), Outcome> {
+    if !supports_admin_launch(item) || !supports_admin_launch(resolved) {
+        return Err((State::NeedsConfiguration, "管理员启动需要本地可执行程序"));
+    }
+    let path = Path::new(&resolved.exec_path).canonicalize().map_err(|_| {
+        (
+            State::NeedsConfiguration,
+            "管理员启动目标不可读取，请重新选择",
+        )
+    })?;
+    if generic_host(&path.to_string_lossy()) {
+        return Err((State::NeedsConfiguration, "此程序入口不支持组合管理员启动"));
+    }
+    // Keep the checked image open through consent and dispatch, denying writes
+    // and deletion. The broker independently verifies the image at its path.
+    let (identity, image) = processes::protect_launch_image(&path).map_err(|_| {
+        (
+            State::NeedsConfiguration,
+            "管理员启动目标不可读取，请重新选择",
+        )
+    })?;
+    let configured_directory = if crate::core::indexer::extension(&item.path, "lnk") {
+        &resolved.working_directory
+    } else {
+        &item.working_directory
+    };
+    let directory = if configured_directory.is_empty() {
+        path.parent()
+            .filter(|directory| directory.is_dir())
+            .map(Path::to_path_buf)
+    } else if Path::new(configured_directory).is_absolute() {
+        Path::new(configured_directory)
+            .canonicalize()
+            .ok()
+            .filter(|directory| directory.is_dir())
+    } else {
+        None
+    }
+    .ok_or((State::NeedsConfiguration, "管理员启动的工作目录不可用"))?;
+    let target = group_elevation::Target {
+        path,
+        arguments: arguments.into(),
+        directory,
+        identity,
+    };
+    if !group_elevation::valid_target(&target) {
+        return Err((State::NeedsConfiguration, "管理员启动的路径或参数无效"));
+    }
+    Ok((target, image))
+}
+
+fn complete(
+    pending: &Pending,
+    key: processes::FileIdentity,
+    run_id: u64,
+    keep: bool,
+    process: Option<OwnedHandle>,
+) {
+    if let Ok(mut locks) = pending.lock() {
+        if keep {
+            locks.insert(
+                key,
+                Dispatch {
+                    run_id,
+                    since: Instant::now(),
+                    process,
+                },
+            );
+        } else {
+            locks.remove(&key);
+        }
+    }
+}
+
+fn prepare(
+    member: &Member,
+    item: &AppItem,
+    apartment: &shell::Apartment,
+    request: &Request,
+    pending: &Pending,
+    stopping: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> Result<Prepared, Outcome> {
     let Ok(resolved) = library::item(
         std::path::Path::new(&item.path),
         &mut shell::ShortcutResolver(apartment),
     ) else {
-        return (State::Failed, "应用已移动或无法读取，请重新选择");
+        return Err((State::Failed, "应用已移动或无法读取，请重新选择"));
     };
     // A shortcut can change after indexing. Do not check one program and then
     // execute a newly retargeted shortcut without an explicit user repair.
@@ -186,23 +426,28 @@ fn execute(
         &item.arguments
     };
     if identity(&resolved.exec_path, resolved_arguments) != identity(target, &item.arguments) {
-        return (
+        return Err((
             State::NeedsConfiguration,
             "快捷方式目标已变化，请重新选择应用",
-        );
+        ));
     }
     let Some(program) = member.running_program(item) else {
-        return (State::NeedsConfiguration, "请选择实际运行的主程序");
+        return Err((State::NeedsConfiguration, "请选择实际运行的主程序"));
     };
     let Ok(key) = processes::file_identity(&program) else {
-        return (State::NeedsConfiguration, "运行程序不可读取，请重新选择");
+        return Err((State::NeedsConfiguration, "运行程序不可读取，请重新选择"));
     };
     let presence = processes::Snapshot::capture()
         .map_or(processes::Presence::Unknown, |snapshot| {
             snapshot.presence(&program)
         });
+    let target = if member.launch_as_admin && presence != processes::Presence::Running {
+        Some(elevation_target(item, &resolved, resolved_arguments)?)
+    } else {
+        None
+    };
     let Ok(mut locks) = pending.lock() else {
-        return (State::NeedsReview, "启动状态不可用，请重启 Velo 后重试");
+        return Err((State::NeedsReview, "启动状态不可用，请重启 Velo 后重试"));
     };
     if presence == processes::Presence::Running {
         if locks
@@ -211,23 +456,23 @@ fn execute(
         {
             locks.remove(&key);
         }
-        return (State::AlreadyRunning, "");
+        return Err((State::AlreadyRunning, ""));
     }
     if locks
         .get(&key)
         .is_some_and(|dispatch| dispatch.blocks(request.run_id))
     {
-        return (State::Pending, "请稍候，避免重复启动");
+        return Err((State::Pending, "请稍候，避免重复启动"));
     }
     if presence == processes::Presence::Unknown && request.force.as_deref() != Some(&member.app_id)
     {
-        return (State::NeedsReview, "无法确认运行状态，可重新检查或仍然打开");
+        return Err((State::NeedsReview, "无法确认运行状态，可重新检查或仍然打开"));
     }
     if stopping.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
-        return (State::Cancelled, "尚未启动的成员已取消");
+        return Err((State::Cancelled, "尚未启动的成员已取消"));
     }
     if !locks.contains_key(&key) && locks.len() >= 1024 {
-        return (State::NeedsReview, "待确认启动记录过多，请重启 Velo 后重试");
+        return Err((State::NeedsReview, "待确认启动记录过多，请重启 Velo 后重试"));
     }
     locks.insert(
         key,
@@ -237,31 +482,7 @@ fn execute(
             process: None,
         },
     );
-    drop(locks);
-    match launch::execute_group(apartment, request.owner, item) {
-        Ok(process) => {
-            // An indirect launch may return a handle to a bootstrapper. Only
-            // the monitored executable's exit can end its grace period early.
-            let process = process.filter(|process| processes::has_image(process, key));
-            if let Ok(mut locks) = pending.lock() {
-                locks.insert(
-                    key,
-                    Dispatch {
-                        run_id: request.run_id,
-                        since: Instant::now(),
-                        process,
-                    },
-                );
-            }
-            (State::Submitted, "")
-        }
-        Err(error) => {
-            if let Ok(mut locks) = pending.lock() {
-                locks.remove(&key);
-            }
-            (State::Failed, error.message())
-        }
-    }
+    Ok(Prepared { key, target })
 }
 
 #[cfg(test)]
@@ -301,6 +522,7 @@ mod tests {
             &AtomicBool::new(false),
             &AtomicBool::new(false),
             |report| events.lock().unwrap().push(report),
+            |_, _| {},
             |_, index| {
                 let current = active.fetch_add(1, Ordering::AcqRel) + 1;
                 peak.fetch_max(current, Ordering::Relaxed);
@@ -354,6 +576,7 @@ mod tests {
             &AtomicBool::new(false),
             &cancelled,
             |_| {},
+            |_, _| {},
             |_, _| {
                 cancelled.store(true, Ordering::Release);
                 (State::Submitted, "")
@@ -378,6 +601,7 @@ mod tests {
             &AtomicBool::new(true),
             &AtomicBool::new(false),
             |_| {},
+            |_, _| {},
             |_, _| panic!("stopping must never dispatch"),
         );
         assert!(
@@ -386,6 +610,89 @@ mod tests {
                 .iter()
                 .all(|entry| entry.state == State::Cancelled)
         );
+    }
+
+    fn elevation_request(directory: &Path) -> Request {
+        let apartment = shell::Apartment::new().unwrap();
+        let mut request = request(3);
+        let mut resolver = shell::ShortcutResolver(&apartment);
+        for (index, name) in ["first-admin.exe", "second-admin.exe"]
+            .into_iter()
+            .enumerate()
+        {
+            let path = directory.join(name);
+            std::fs::write(&path, b"synthetic; must never be executed").unwrap();
+            let item = library::item(&path, &mut resolver).unwrap();
+            request.group.members[index] = Member::from_app(&item).unwrap();
+            request.group.members[index].launch_as_admin = true;
+            request.items[index] = Some(item);
+        }
+        let running = library::item(&std::env::current_exe().unwrap(), &mut resolver).unwrap();
+        request.group.members[2] = Member::from_app(&running).unwrap();
+        request.items[2] = Some(running);
+        request
+    }
+
+    #[test]
+    fn declining_the_single_elevation_prompt_skips_only_its_members() {
+        let directory = tempfile::tempdir().unwrap();
+        let request = elevation_request(directory.path());
+        let pending = Mutex::new(BTreeMap::new());
+        let stopped = AtomicBool::new(false);
+        let mut prompted = false;
+        let report = run(
+            request,
+            &pending,
+            &stopped,
+            &stopped,
+            |_| {},
+            |name, members| {
+                assert_eq!(name, "合成组合");
+                assert_eq!(members.len(), 2);
+                assert!(members[0].ends_with("first-admin.exe"));
+                assert!(members[1].ends_with("second-admin.exe"));
+                prompted = true;
+                false
+            },
+        );
+        assert!(prompted);
+        assert_eq!(report.entries[0].state, State::Cancelled);
+        assert_eq!(report.entries[1].state, State::Cancelled);
+        assert_eq!(report.entries[2].state, State::AlreadyRunning);
+        assert!(pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_approved_dispatch_maps_results_to_their_group_members() {
+        let directory = tempfile::tempdir().unwrap();
+        let request = elevation_request(directory.path());
+        let pending = Mutex::new(BTreeMap::new());
+        let stopped = AtomicBool::new(false);
+        let outcomes = Mutex::new([State::Queued; 3]);
+        run_elevated(
+            &request,
+            &pending,
+            &stopped,
+            &stopped,
+            |_, members| members.len() == 2,
+            &|index, (state, _)| outcomes.lock().unwrap()[index] = state,
+            |_, _, targets| {
+                assert!(targets[0].path.ends_with("first-admin.exe"));
+                assert!(targets[1].path.ends_with("second-admin.exe"));
+                assert!(
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&targets[0].path)
+                        .is_err()
+                );
+                Ok(0b10)
+            },
+        );
+        assert_eq!(
+            outcomes.into_inner().unwrap(),
+            [State::Failed, State::Submitted, State::Queued]
+        );
+        assert_eq!(pending.lock().unwrap().len(), 1);
     }
 
     #[test]

@@ -75,6 +75,7 @@ export component AppWindow inherits Window {
     callback groups-requested(); callback group-new(); callback group-edit(string);
     callback group-delete(string); callback group-save(); callback group-close();
     callback group-add(string); callback group-remove(string); callback group-detect(string);
+    callback group-admin-launch-changed(string, bool);
     callback group-detection-selected(string); callback group-picker-cancelled();
     callback group-retry(); callback group-force(string); callback group-cancel();
     callback group-filter-changed(); callback group-draft-changed();
@@ -679,6 +680,7 @@ export component AppWindow inherits Window {
                 close => { root.group-close(); } create => { root.group-new(); } edit(id) => { root.group-edit(id); } remove-group(id) => { root.group-delete(id); }
                 save => { root.group-save(); } add(id) => { root.group-add(id); } remove(id) => { root.group-remove(id); }
                 detect(id) => { root.group-detect(id); }
+                admin-launch-changed(id, enabled) => { root.group-admin-launch-changed(id, enabled); }
                 viewport-changed => { root.icon-viewport-changed(); }
                 retry => { root.group-retry(); } force(id) => { root.group-force(id); } cancel => { root.group-cancel(); }
                 drag => { root.drag-requested(); }

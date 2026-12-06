@@ -164,8 +164,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.invoke_group_add(app.get_group_sources().row_data(0).unwrap().id);
                     assert_eq!(app.get_group_members().row_count(), 1);
                     use slint::platform::{PointerEventButton, WindowEvent};
+                    let half_width = app.get_viewport_width() / 2.0;
                     let start = slint::LogicalPosition::new(60.0, 316.0);
-                    let end = slint::LogicalPosition::new(450.0, 316.0);
+                    let end = slint::LogicalPosition::new(half_width + 24.0, 316.0);
                     app.window().dispatch_event(WindowEvent::PointerPressed {
                         position: start,
                         button: PointerEventButton::Left,
@@ -181,20 +182,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         2,
                         "dragging a source row into members must add exactly one item"
                     );
-                    let plus = slint::LogicalPosition::new(286.0, 361.0);
-                    app.window().dispatch_event(WindowEvent::PointerPressed {
-                        position: plus,
-                        button: PointerEventButton::Left,
-                    });
-                    app.window().dispatch_event(WindowEvent::PointerReleased {
-                        position: plus,
-                        button: PointerEventButton::Left,
-                    });
+                    let click = |x, y| {
+                        let position = slint::LogicalPosition::new(x, y);
+                        app.window().dispatch_event(WindowEvent::PointerPressed {
+                            position,
+                            button: PointerEventButton::Left,
+                        });
+                        app.window().dispatch_event(WindowEvent::PointerReleased {
+                            position,
+                            button: PointerEventButton::Left,
+                        });
+                    };
+                    click(half_width - 34.0, 361.0);
                     assert_eq!(
                         app.get_group_members().row_count(),
                         3,
                         "the centered add icon must remain clickable"
                     );
+                    let members = app.get_group_members();
+                    let first = members.row_data(0).unwrap();
+                    assert!(first.admin_supported && !first.launch_as_admin);
+                    click(half_width + 178.0, 309.0);
+                    assert!(members.row_data(0).unwrap().launch_as_admin);
                     app.invoke_group_save();
                     let commands = step_commands.borrow();
                     let Some(group_editor::Command::Save(group)) = commands.last() else {
@@ -202,6 +211,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     assert_eq!(group.name, "开黑");
                     assert_eq!(group.members.len(), 3);
+                    assert!(group.members[0].launch_as_admin);
+                    assert!(!group.members[1].launch_as_admin);
                     app.set_group_notice("已从应用库添加三个应用 · 相同应用只保留一份".into());
                 }
                 1 | 3 => {
@@ -272,7 +283,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 6 => app.set_group_mode(0),
                 7 => {
                     use slint::platform::{PointerEventButton, WindowEvent};
-                    let position = slint::LogicalPosition::new(463.0, 195.0);
+                    let position =
+                        slint::LogicalPosition::new(app.get_viewport_width() - 176.0, 195.0);
                     for event in [
                         WindowEvent::PointerPressed {
                             position,

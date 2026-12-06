@@ -55,6 +55,10 @@ struct Probe {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if let Some(code) = platform::windows::group_elevation::child_exit_code(std::env::args_os()) {
+        std::process::exit(code);
+    }
+
     let started = Instant::now();
     let mut diagnostics = false;
     let mut smoke_test = false;

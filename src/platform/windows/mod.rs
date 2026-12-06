@@ -1,6 +1,7 @@
 pub mod desktop;
 pub mod everything;
 pub mod geometry;
+pub mod group_elevation;
 pub(crate) mod group_launch;
 pub mod hotkey;
 pub mod http;

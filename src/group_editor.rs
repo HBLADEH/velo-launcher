@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slint::{ComponentHandle, VecModel};
+use slint::{ComponentHandle, Model, VecModel};
 use velo_slint::core::group_run::{Report, State};
-use velo_slint::core::launch_groups::{Detection, Draft, DraftTicket, Group, Member, RunningRule};
+use velo_slint::core::launch_groups::{
+    Detection, Draft, DraftTicket, Group, Member, RunningRule, supports_admin_launch,
+};
 use velo_slint::core::service::Snapshot;
 
 use crate::{AppWindow, Confirmation, GroupMemberRow, LauncherItem, confirmations};
@@ -93,6 +95,12 @@ impl Controller {
             if let Some(this) = weak.upgrade() {
                 this.draft.borrow_mut().remove(&id);
                 this.members();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        app.on_group_admin_launch_changed(move |id, enabled| {
+            if let Some(this) = weak.upgrade() {
+                this.set_admin_launch(&id, enabled);
             }
         });
         let weak = Rc::downgrade(&this);
@@ -343,12 +351,39 @@ impl Controller {
                             name: member.display_name.as_str().into(),
                             status: status.into(),
                             review: item.is_some_and(|item| member.running_program(item).is_none()),
+                            admin_supported: item.is_some_and(supports_admin_launch),
+                            launch_as_admin: member.launch_as_admin,
                         }
                     })
                     .collect()
             })
             .unwrap_or_default();
         app.set_group_members(Rc::new(VecModel::from(rows)).into());
+    }
+
+    fn set_admin_launch(&self, id: &str, enabled: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if app.get_group_mode() != 1 || app.get_group_busy() || app.get_group_run_busy() {
+            return;
+        }
+        let rows = app.get_group_members();
+        let Some((index, mut row)) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.id.as_str() == id)
+        else {
+            return;
+        };
+        if enabled && !row.admin_supported {
+            return;
+        }
+        if self.draft.borrow_mut().set_launch_as_admin(id, enabled) {
+            row.launch_as_admin = enabled;
+            rows.set_row_data(index, row);
+            self.notice("启动权限已修改，保存组合后生效");
+        }
     }
 
     fn add(&self, id: &str) {
@@ -561,6 +596,7 @@ impl Controller {
                             )
                             .into(),
                             review: entry.state == State::NeedsReview,
+                            ..GroupMemberRow::default()
                         })
                         .collect::<Vec<_>>(),
                 ))

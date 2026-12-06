@@ -103,6 +103,10 @@ impl Report {
             count(State::NeedsReview) + count(State::NeedsConfiguration) + count(State::Pending),
             count(State::Failed)
         );
+        let cancelled = count(State::Cancelled);
+        if cancelled != 0 {
+            text.push_str(&format!(" · 已取消 {cancelled}"));
+        }
         if !self.done {
             text.push_str(" · 进行中");
         }

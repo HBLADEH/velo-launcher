@@ -40,6 +40,8 @@ pub struct Member {
     pub app_id: String,
     pub display_name: String,
     pub running_rule: RunningRule,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub launch_as_admin: bool,
     #[serde(flatten)]
     pub unknown: UnknownFields,
 }
@@ -99,7 +101,7 @@ fn executable_path(path: &str) -> bool {
     Path::new(path).is_absolute() && indexer::extension(path, "exe") && !path.contains('\0')
 }
 
-fn generic_host(path: &str) -> bool {
+pub(crate) fn generic_host(path: &str) -> bool {
     Path::new(path).file_name().is_some_and(|name| {
         [
             "explorer.exe",
@@ -114,6 +116,12 @@ fn generic_host(path: &str) -> bool {
         .iter()
         .any(|host| name.to_string_lossy().eq_ignore_ascii_case(host))
     })
+}
+
+pub fn supports_admin_launch(item: &AppItem) -> bool {
+    (indexer::extension(&item.path, "exe") || indexer::extension(&item.path, "lnk"))
+        && validate_entry(item).is_ok()
+        && !generic_host(target(item))
 }
 
 fn validate_entry(item: &AppItem) -> Result<()> {
@@ -409,6 +417,20 @@ impl Draft {
         }
     }
 
+    pub fn set_launch_as_admin(&mut self, app_id: &str, enabled: bool) -> bool {
+        let Some(member) = self.group.as_mut().and_then(|group| {
+            group
+                .members
+                .iter_mut()
+                .find(|member| member.app_id == app_id)
+        }) else {
+            return false;
+        };
+        let changed = member.launch_as_admin != enabled;
+        member.launch_as_admin = enabled;
+        changed
+    }
+
     /// Call only with the group returned by a successful durable commit.
     pub fn committed(&mut self, saved: &Group) {
         if self.group.as_ref() == Some(saved) {
@@ -493,6 +515,55 @@ mod tests {
         assert!(!draft.dirty());
         assert_eq!(draft.group().unwrap().id, initial.id);
         assert_eq!(draft.group().unwrap().unknown, initial.unknown);
+    }
+
+    #[test]
+    fn admin_launch_is_opt_in_and_preserves_the_running_rule() {
+        let mut original = group();
+        original.members[0].running_rule = RunningRule {
+            kind: Detection::Executable,
+            path: app("ActualGame").path,
+            ..RunningRule::default()
+        };
+        let original_json = serde_json::to_value(&original).unwrap();
+        assert!(original_json["members"][0].get("launch_as_admin").is_none());
+        let original: Group = serde_json::from_value(original_json).unwrap();
+        assert!(!original.members[0].launch_as_admin);
+
+        let mut draft = Draft::default();
+        draft.open(original.clone());
+        assert!(draft.set_launch_as_admin(&original.members[0].app_id, true));
+        assert!(draft.dirty());
+        let saved = serde_json::to_vec(draft.group().unwrap()).unwrap();
+        let saved: Group = serde_json::from_slice(&saved).unwrap();
+        assert!(saved.members[0].launch_as_admin);
+        assert_eq!(
+            saved.members[0].running_rule,
+            original.members[0].running_rule
+        );
+        assert_eq!(saved.members[1], original.members[1]);
+    }
+
+    #[test]
+    fn admin_launch_requires_an_executable_target() {
+        let executable = app("Game");
+        assert!(supports_admin_launch(&executable));
+        let mut shortcut = AppItem {
+            path: r"C:\SyntheticApps\Game.lnk".into(),
+            arguments: "--profile test".into(),
+            ..executable
+        };
+        assert!(supports_admin_launch(&shortcut));
+        shortcut.exec_path.clone_from(&shortcut.path);
+        assert!(!supports_admin_launch(&shortcut));
+
+        let mut internet_shortcut = app("Game");
+        internet_shortcut.path = r"C:\SyntheticApps\Game.url".into();
+        internet_shortcut
+            .exec_path
+            .clone_from(&internet_shortcut.path);
+        assert!(Member::from_app(&internet_shortcut).is_ok());
+        assert!(!supports_admin_launch(&internet_shortcut));
     }
 
     #[test]
