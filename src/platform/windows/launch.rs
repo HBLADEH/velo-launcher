@@ -1,4 +1,5 @@
 use std::io::{self, ErrorKind};
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
@@ -6,8 +7,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHParseDisplayName, ShellExecuteExW,
-    ShellExecuteW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    SHParseDisplayName, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -44,6 +45,24 @@ pub fn execute(
     if action == Action::Launch && item.path.starts_with("velo-action:") {
         return super::system_tools::action(owner, item, |_| Err(Failure::Cancelled));
     }
+    execute_shell(apartment, owner, item, action, false).map(drop)
+}
+
+pub(super) fn execute_group(
+    apartment: &Apartment,
+    owner: isize,
+    item: &AppItem,
+) -> Result<Option<OwnedHandle>, Failure> {
+    execute_shell(apartment, owner, item, Action::Launch, true)
+}
+
+fn execute_shell(
+    apartment: &Apartment,
+    owner: isize,
+    item: &AppItem,
+    action: Action,
+    track_process: bool,
+) -> Result<Option<OwnedHandle>, Failure> {
     let windows = std::env::var_os("WINDIR").ok_or(Failure::Unavailable)?;
     let command = launch::command(item, action, Path::new(&windows), |path| {
         std::fs::metadata(path).map(|metadata| metadata.is_dir())
@@ -64,7 +83,13 @@ pub fn execute(
     let verb = wide(command.verb).map_err(|_| Failure::Unavailable)?;
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_NOASYNC
+            | SEE_MASK_FLAG_NO_UI
+            | if track_process {
+                SEE_MASK_NOCLOSEPROCESS
+            } else {
+                0
+            },
         hwnd: owner as HWND,
         lpVerb: if command.verb.is_empty() {
             null()
@@ -96,7 +121,9 @@ pub fn execute(
             _ => Failure::Shell,
         });
     }
-    Ok(())
+    // SAFETY: NOCLOSEPROCESS transfers ownership of a non-null result handle.
+    Ok((track_process && !info.hProcess.is_null())
+        .then(|| unsafe { OwnedHandle::from_raw_handle(info.hProcess) }))
 }
 
 fn missing_file_target(apartment: &Apartment, path: &str) -> bool {

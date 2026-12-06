@@ -2,18 +2,34 @@
 //! the owner HWND until all synchronous Shell calls and workers have returned.
 
 use std::collections::BTreeMap;
+use std::os::windows::io::OwnedHandle;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{launch, processes, shell};
 use crate::core::group_run::{Entry, Report, State};
-use crate::core::launch::Action;
 use crate::core::launch_groups::{Group, Member};
 use crate::core::library;
 use crate::core::model::{AppItem, identity};
 
-pub(crate) type Pending = Mutex<BTreeMap<processes::FileIdentity, Instant>>;
+const STARTUP_GRACE: Duration = Duration::from_secs(15);
+
+pub(crate) type Pending = Mutex<BTreeMap<processes::FileIdentity, Dispatch>>;
+
+pub(crate) struct Dispatch {
+    run_id: u64,
+    since: Instant,
+    process: Option<OwnedHandle>,
+}
+
+impl Dispatch {
+    fn blocks(&self, run_id: u64) -> bool {
+        self.run_id == run_id
+            || (self.since.elapsed() < STARTUP_GRACE
+                && !self.process.as_ref().is_some_and(processes::has_exited))
+    }
+}
 
 pub(crate) struct Request {
     pub group: Group,
@@ -30,19 +46,15 @@ pub(crate) fn run(
     cancelled: &AtomicBool,
     progress: impl Fn(Report) + Sync,
 ) -> Report {
+    if let Ok(mut locks) = pending.lock() {
+        locks.retain(|_, dispatch| dispatch.blocks(request.run_id));
+    }
     coordinate(request, stopping, cancelled, progress, |request, index| {
         let apartment = shell::Apartment::new();
         if let (Ok(apartment), Some(item)) = (&apartment, &request.items[index]) {
             let member = &request.group.members[index];
             execute(
-                member,
-                item,
-                apartment,
-                request.owner,
-                request.force.as_deref() == Some(&member.app_id),
-                pending,
-                stopping,
-                cancelled,
+                member, item, apartment, request, pending, stopping, cancelled,
             )
         } else {
             (State::Failed, "应用入口不可用，请重新选择应用")
@@ -146,13 +158,11 @@ fn update(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute(
     member: &Member,
     item: &AppItem,
     apartment: &shell::Apartment,
-    owner: isize,
-    force: bool,
+    request: &Request,
     pending: &Pending,
     stopping: &AtomicBool,
     cancelled: &AtomicBool,
@@ -195,18 +205,22 @@ fn execute(
         return (State::NeedsReview, "启动状态不可用，请重启 Velo 后重试");
     };
     if presence == processes::Presence::Running {
-        locks.remove(&key);
+        if locks
+            .get(&key)
+            .is_some_and(|dispatch| dispatch.run_id != request.run_id)
+        {
+            locks.remove(&key);
+        }
         return (State::AlreadyRunning, "");
     }
-    if let Some(started) = locks.get(&key) {
-        if started.elapsed() < Duration::from_secs(15) {
-            return (State::Pending, "请稍候，避免重复启动");
-        }
-        if !force {
-            return (State::NeedsReview, "启动结果未确认，可重新检查或仍然打开");
-        }
+    if locks
+        .get(&key)
+        .is_some_and(|dispatch| dispatch.blocks(request.run_id))
+    {
+        return (State::Pending, "请稍候，避免重复启动");
     }
-    if presence == processes::Presence::Unknown && !force {
+    if presence == processes::Presence::Unknown && request.force.as_deref() != Some(&member.app_id)
+    {
         return (State::NeedsReview, "无法确认运行状态，可重新检查或仍然打开");
     }
     if stopping.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
@@ -215,10 +229,32 @@ fn execute(
     if !locks.contains_key(&key) && locks.len() >= 1024 {
         return (State::NeedsReview, "待确认启动记录过多，请重启 Velo 后重试");
     }
-    locks.insert(key, Instant::now());
+    locks.insert(
+        key,
+        Dispatch {
+            run_id: request.run_id,
+            since: Instant::now(),
+            process: None,
+        },
+    );
     drop(locks);
-    match launch::execute(apartment, owner, item, Action::Launch) {
-        Ok(()) => (State::Submitted, ""),
+    match launch::execute_group(apartment, request.owner, item) {
+        Ok(process) => {
+            // An indirect launch may return a handle to a bootstrapper. Only
+            // the monitored executable's exit can end its grace period early.
+            let process = process.filter(|process| processes::has_image(process, key));
+            if let Ok(mut locks) = pending.lock() {
+                locks.insert(
+                    key,
+                    Dispatch {
+                        run_id: request.run_id,
+                        since: Instant::now(),
+                        process,
+                    },
+                );
+            }
+            (State::Submitted, "")
+        }
         Err(error) => {
             if let Ok(mut locks) = pending.lock() {
                 locks.remove(&key);
@@ -353,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_dispatch_does_not_reopen_a_program_even_after_observation_timeout() {
+    fn only_the_current_batch_or_recent_dispatch_blocks_a_confirmed_absence() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("synthetic-not-executable.exe");
         std::fs::write(&path, b"never execute this synthetic file").unwrap();
@@ -361,25 +397,39 @@ mod tests {
         let item = library::item(&path, &mut shell::ShortcutResolver(&apartment)).unwrap();
         let member = Member::from_app(&item).unwrap();
         let key = processes::file_identity(&path).unwrap();
-        let pending = Mutex::new(BTreeMap::from([(key, Instant::now())]));
+        let request = request(0);
+        let pending = Mutex::new(BTreeMap::from([(
+            key,
+            Dispatch {
+                run_id: request.run_id - 1,
+                since: Instant::now(),
+                process: None,
+            },
+        )]));
         let stopped = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(true);
         assert_eq!(
             execute(
-                &member, &item, &apartment, 0, false, &pending, &stopped, &stopped
+                &member, &item, &apartment, &request, &pending, &stopped, &cancelled
             )
             .0,
             State::Pending
         );
-        pending
-            .lock()
-            .unwrap()
-            .insert(key, Instant::now() - Duration::from_secs(20));
+        pending.lock().unwrap().get_mut(&key).unwrap().since = Instant::now() - STARTUP_GRACE;
         assert_eq!(
             execute(
-                &member, &item, &apartment, 0, false, &pending, &stopped, &stopped
+                &member, &item, &apartment, &request, &pending, &stopped, &cancelled
             )
             .0,
-            State::NeedsReview
+            State::Cancelled
+        );
+        pending.lock().unwrap().get_mut(&key).unwrap().run_id = request.run_id;
+        assert_eq!(
+            execute(
+                &member, &item, &apartment, &request, &pending, &stopped, &cancelled
+            )
+            .0,
+            State::Pending
         );
     }
 
@@ -392,11 +442,12 @@ mod tests {
         item.arguments = "--synthetic-profile".into();
         item.id = identity(&item.exec_path, &item.arguments);
         let mut member = Member::from_app(&item).unwrap();
+        let request = request(0);
         let pending = Mutex::new(BTreeMap::new());
         let stopped = AtomicBool::new(false);
         assert_eq!(
             execute(
-                &member, &item, &apartment, 0, false, &pending, &stopped, &stopped
+                &member, &item, &apartment, &request, &pending, &stopped, &stopped
             )
             .0,
             State::NeedsConfiguration
@@ -408,7 +459,7 @@ mod tests {
         };
         assert_eq!(
             execute(
-                &member, &item, &apartment, 0, false, &pending, &stopped, &stopped
+                &member, &item, &apartment, &request, &pending, &stopped, &stopped
             )
             .0,
             State::AlreadyRunning

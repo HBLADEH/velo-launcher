@@ -4,13 +4,14 @@
 use std::io;
 use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, OwnedHandle as ProcessHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use crate::core::workspace::config::AppKey;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
     GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
@@ -28,6 +29,7 @@ use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess,
     OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    WaitForSingleObject,
 };
 
 const PROCESS_LIMIT: usize = 8192;
@@ -170,6 +172,15 @@ fn user(process: HANDLE) -> io::Result<Vec<u8>> {
 
 fn image(process: HANDLE) -> io::Result<FileIdentity> {
     file_identity(&image_path(process)?)
+}
+
+pub(super) fn has_image(process: &ProcessHandle, expected: FileIdentity) -> bool {
+    image(process.as_raw_handle()).is_ok_and(|actual| actual == expected)
+}
+
+pub(super) fn has_exited(process: &ProcessHandle) -> bool {
+    // SAFETY: process is a live owned handle. A zero timeout never blocks.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
 }
 
 fn image_path(process: HANDLE) -> io::Result<PathBuf> {

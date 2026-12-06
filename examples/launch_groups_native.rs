@@ -12,7 +12,7 @@ use velo_slint::core::{
     service::{Event, Manage, Runtime},
     storage,
 };
-use velo_slint::platform::windows::shell;
+use velo_slint::platform::windows::{processes, shell};
 
 fn wait<T>(
     runtime: &Runtime,
@@ -41,6 +41,38 @@ fn marker(path: &Path) -> usize {
     std::fs::read_to_string(path.with_extension("started")).map_or(0, |text| text.lines().count())
 }
 
+fn save(runtime: &Runtime, group: &Group) -> Result<(), Box<dyn std::error::Error>> {
+    assert!(runtime.manage(Manage::SaveGroup(group.clone())));
+    wait(runtime, |event| match event {
+        Event::Managed {
+            kind: "group_save",
+            result,
+        } => Some(result),
+        _ => None,
+    })??;
+    Ok(())
+}
+
+fn wait_for_helpers_to_exit(
+    paths: &[PathBuf],
+    launches: usize,
+    deadline: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    while Instant::now() < deadline {
+        if paths.iter().all(|path| marker(path) >= launches) {
+            let snapshot = processes::Snapshot::capture()?;
+            if paths
+                .iter()
+                .all(|path| snapshot.presence(path) == processes::Presence::NotRunning)
+            {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    Err("private helpers did not launch and exit before the deadline".into())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let helper = PathBuf::from(args.next().ok_or("provide the private helper executable")?);
@@ -61,16 +93,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Config::default()
     };
     storage::write(&data.join("config.json"), &config)?;
-    let paths: Vec<_> = ["game", "voice", "accelerator"]
-        .map(|name| {
-            directory.join(format!(
-                "velo-group-native-{}-{name}.exe",
-                std::process::id()
-            ))
-        })
-        .into();
-    for path in &paths {
+    let helper_path = |name| {
+        directory.join(format!(
+            "velo-group-native-{}-{name}.exe",
+            std::process::id()
+        ))
+    };
+    let paths = ["game", "voice", "accelerator"].map(helper_path);
+    let relaunch_paths = ["short-game", "short-voice"].map(helper_path);
+    for path in paths.iter().chain(&relaunch_paths) {
         std::fs::copy(&helper, path)?;
+    }
+    for path in &relaunch_paths {
+        std::fs::write(path.with_extension("wait-for-release"), b"")?;
     }
     let mut voice = std::process::Command::new(&paths[1]).spawn()?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -81,12 +116,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let apartment = shell::Apartment::new()?;
     let applications: Vec<_> = paths
         .iter()
+        .chain(&relaunch_paths)
         .map(|path| library::item(path, &mut shell::ShortcutResolver(&apartment)))
         .collect::<Result<_, _>>()?;
-    let members = applications
+    let mut members = applications
         .iter()
         .map(Member::from_app)
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    let relaunch_group = Group {
+        id: "group:native-relaunch".into(),
+        name: "合成再次启动".into(),
+        members: members.split_off(paths.len()),
+        ..Group::default()
+    };
     storage::write(
         &data.join("application-library.json"),
         &ApplicationLibrary {
@@ -105,15 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Event::Snapshot(snapshot) => Some(snapshot),
         _ => None,
     })?;
-    assert!(runtime.manage(Manage::SaveGroup(group.clone())));
-    let saved = wait(&runtime, |event| match event {
-        Event::Managed {
-            kind: "group_save",
-            result,
-        } => Some(result),
-        _ => None,
-    })?;
-    saved?;
+    save(&runtime, &group)?;
     assert!(runtime.launch_group(group.id.clone(), Vec::new(), None, 0));
     assert!(
         !runtime.launch_group(group.id.clone(), Vec::new(), None, 0),
@@ -172,24 +206,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_ref()
             .is_none_or(|queries| queries.is_empty())
     }));
-    runtime.stop();
+    // These helpers exit themselves. Verify only their isolated executable copies.
     voice.wait()?;
-    // The other two helpers exit themselves. Await that finite lifetime before
-    // reporting cleanup; do not kill unrelated or installed applications.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let snapshot = velo_slint::platform::windows::processes::Snapshot::capture()?;
-        if paths.iter().all(|path| {
-            snapshot.presence(path)
-                == velo_slint::platform::windows::processes::Presence::NotRunning
-        }) {
-            break;
-        }
-        if Instant::now() > deadline {
-            return Err("private helpers did not exit".into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    wait_for_helpers_to_exit(&paths, 1, Instant::now() + Duration::from_secs(15))?;
+
+    save(&runtime, &relaunch_group)?;
+    let started = Instant::now();
+    assert!(runtime.launch_group(relaunch_group.id.clone(), Vec::new(), None, 0));
+    assert!(
+        completion(&runtime)?
+            .entries
+            .iter()
+            .all(|entry| entry.state == State::Submitted)
+    );
+    // Release after Shell returns and confirm exit without another runtime check.
+    for path in &relaunch_paths {
+        std::fs::write(path.with_extension("release"), b"")?;
     }
+    wait_for_helpers_to_exit(&relaunch_paths, 1, started + Duration::from_secs(15))?;
+    assert!(runtime.launch_group(relaunch_group.id.clone(), Vec::new(), None, 0));
+    let relaunched = completion(&runtime)?;
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(relaunched.history_saved);
+    assert!(
+        relaunched
+            .entries
+            .iter()
+            .all(|entry| entry.state == State::Submitted)
+    );
+    wait_for_helpers_to_exit(&relaunch_paths, 2, Instant::now() + Duration::from_secs(15))?;
+    assert_eq!(relaunch_paths.each_ref().map(|path| marker(path)), [2, 2]);
+    let history = storage::read::<velo_slint::core::data::History>(&history_path)?;
+    assert_eq!(history.0[&relaunch_group.id].launch_count, 2);
+    for member in &relaunch_group.members {
+        assert_eq!(history.0[&member.app_id].launch_count, 2);
+    }
+    runtime.stop();
     let evidence = serde_json::json!({
         "synthetic": true,
         "first_submitted": 2,
@@ -200,6 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "group_history_count": 2,
         "member_retry_counted_as_group": false,
         "query_learning_empty": true,
+        "closed_member_relaunch": [2, 2],
         "helpers_exited": true
     });
     std::fs::write(
@@ -207,7 +260,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_vec_pretty(&evidence)?,
     )?;
     println!(
-        "event=launch_group_native passed=true synthetic=true submitted=2 skipped=1 duplicate_dispatch=0 helpers_exited=true"
+        "event=launch_group_native passed=true synthetic=true submitted=2 skipped=1 duplicate_dispatch=0 closed_member_relaunch=2 helpers_exited=true"
     );
     Ok(())
 }

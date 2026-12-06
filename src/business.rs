@@ -342,7 +342,7 @@ impl Controller {
                 }
                 Event::GroupRun(report) => {
                     if report.done {
-                        app.invoke_launch_finished(report.accepted());
+                        app.invoke_launch_finished(report.has_submissions());
                         app.set_selection_notice(report.summary().into());
                     }
                     if let Some(editor) = self.groups.borrow().as_ref() {
@@ -926,8 +926,7 @@ impl Controller {
         if self.runtime.borrow().launch_group(id, only, force, owner) {
             app.set_group_run_busy(true);
             app.set_group_mode(2);
-            app.invoke_clear_input();
-            app.invoke_launch_started(true);
+            app.invoke_launch_started(false);
             true
         } else {
             app.set_selection_notice("正在处理启动或保存，请稍候".into());

@@ -82,13 +82,10 @@ impl Report {
             .collect()
     }
 
-    pub fn accepted(&self) -> bool {
-        self.entries.iter().any(|entry| {
-            matches!(
-                entry.state,
-                State::Submitted | State::AlreadyRunning | State::Pending
-            )
-        })
+    pub fn has_submissions(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.state == State::Submitted)
     }
 
     pub fn summary(&self) -> String {
@@ -113,5 +110,34 @@ impl Report {
             text.push_str(" · 历史保存失败，请检查数据目录权限");
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_launch_request_counts_as_a_submission() {
+        let mut report = Report {
+            run_id: 1,
+            group_id: "group:synthetic".into(),
+            name: "Synthetic group".into(),
+            entries: [State::AlreadyRunning, State::Pending, State::Failed]
+                .into_iter()
+                .map(|state| Entry {
+                    app_id: String::new(),
+                    name: String::new(),
+                    state,
+                    message: "",
+                })
+                .collect(),
+            done: true,
+            history_saved: true,
+        };
+        assert!(!report.has_submissions());
+
+        report.entries[1].state = State::Submitted;
+        assert!(report.has_submissions());
     }
 }
