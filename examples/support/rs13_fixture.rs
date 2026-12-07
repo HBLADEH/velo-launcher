@@ -1,6 +1,12 @@
-use crate::{AppWindow, LauncherItem, LicenseEntry, PreviewEntry, SettingsDraft};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use crate::{
+    AppWindow, LauncherItem, LicenseEntry, PreviewEntry, SettingsDraft, WorkspaceChoice,
+    WorkspaceDraft, WorkspaceEditorState, WorkspaceTile,
+};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
+use velo_slint::core::workspace::{
+    actions::WorkspaceAction, config::DEFAULT_HOTKEY, directions::Direction, dual::DualConfig,
+};
 
 pub const SCENES: &[&str] = &[
     "home",
@@ -17,6 +23,11 @@ pub const SCENES: &[&str] = &[
     "settings-4",
     "settings-5",
     "settings-6",
+    "settings-7",
+    "workspace-overview-enabled",
+    "workspace-triggers",
+    "workspace-editor",
+    "workspace-gesture",
     "scanning",
     "error",
     "update",
@@ -78,6 +89,108 @@ fn items(range: std::ops::Range<usize>) -> ModelRc<LauncherItem> {
     .into()
 }
 
+fn prepare_workspace(app: &AppWindow, scene: &str) {
+    let editor = app.global::<WorkspaceEditorState>();
+    let enabled = scene != "settings-7";
+    app.set_workspace_enabled(enabled);
+    app.set_settings_tab(7);
+    app.invoke_show_appearance(true);
+    if !matches!(
+        scene,
+        "workspace-triggers" | "workspace-editor" | "workspace-gesture"
+    ) {
+        return;
+    }
+
+    app.invoke_show_workspace_editor(true);
+    editor.set_draft(WorkspaceDraft {
+        enabled: true,
+        hotkey: DEFAULT_HOTKEY.into(),
+        mouse: 2,
+        ..Default::default()
+    });
+    editor.set_draft_open(true);
+    if scene == "workspace-triggers" {
+        editor.set_section(0);
+        return;
+    }
+    let gesture = scene == "workspace-gesture";
+    editor.set_section(if gesture { 2 } else { 1 });
+    editor.set_profile(0);
+    editor.set_columns(0);
+    editor.set_selected(if gesture { 1 } else { 0 });
+    let profiles = if gesture {
+        vec!["默认手势".into(), "文件资源管理器".into()]
+    } else {
+        vec![
+            "全局动作".into(),
+            "默认工作台".into(),
+            "文件资源管理器".into(),
+        ]
+    };
+    editor.set_profiles(ModelRc::new(VecModel::from(profiles)));
+
+    use WorkspaceAction::{Calculator, Documents, Explorer, Launcher};
+    let assignments: Vec<_> = if gesture {
+        vec![
+            None,
+            Some(Explorer),
+            None,
+            Some(Documents),
+            Some(Launcher),
+            None,
+            Some(Calculator),
+            None,
+        ]
+    } else {
+        DualConfig::initial()
+            .global
+            .visible()
+            .iter()
+            .map(|slot| slot.as_deref().and_then(DualConfig::builtin))
+            .collect()
+    };
+    let tiles = assignments
+        .iter()
+        .enumerate()
+        .map(|(index, action)| WorkspaceTile {
+            label: action.map_or("", WorkspaceAction::label).into(),
+            glyph: action.map_or("", WorkspaceAction::glyph).into(),
+            direction: if gesture {
+                Direction::GRID[index].icon_path().into()
+            } else {
+                SharedString::default()
+            },
+            enabled: action.is_some(),
+        })
+        .collect::<Vec<_>>();
+    editor.set_tiles(ModelRc::new(VecModel::from(tiles)));
+    let slots = assignments
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            let label = action.map_or("空槽", WorkspaceAction::label);
+            if gesture {
+                format!("{} · {label}", Direction::GRID[index].label()).into()
+            } else {
+                format!("{} · {label}", index + 1).into()
+            }
+        })
+        .collect::<Vec<SharedString>>();
+    editor.set_slots(ModelRc::new(VecModel::from(slots)));
+    let choices = WorkspaceAction::ALL
+        .into_iter()
+        .filter(|action| action.template().is_none())
+        .enumerate()
+        .map(|(index, action)| WorkspaceChoice {
+            id: index as i32,
+            label: action.label().into(),
+            glyph: action.glyph().into(),
+        })
+        .collect::<Vec<_>>();
+    editor.set_choices(ModelRc::new(VecModel::from(choices)));
+}
+
 pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
     app.set_product_version(env!("CARGO_PKG_VERSION").into());
     app.on_hotkey_parts(|text| {
@@ -88,6 +201,7 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
         ))
         .into()
     });
+    app.invoke_show_workspace_editor(false);
     app.invoke_show_appearance(false);
     app.invoke_show_import(false);
     app.set_dark_theme(dark);
@@ -100,6 +214,9 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
     app.set_input_text("".into());
     app.set_scanning(false);
     app.set_hotkey_recording(false);
+    app.set_workspace_enabled(false);
+    app.set_workspace_notice("".into());
+    app.global::<WorkspaceEditorState>().set_draft_open(false);
     app.set_home_scroll_y(0.0);
     app.set_result_scroll_y(0.0);
     app.set_import_scroll_y(0.0);
@@ -269,6 +386,13 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
                 _ => app.set_update_message("发现新版本 v0.11.1".into()),
             }
         }
+        "settings-7"
+        | "workspace-overview-enabled"
+        | "workspace-triggers"
+        | "workspace-editor"
+        | "workspace-gesture" => {
+            prepare_workspace(app, scene);
+        }
         _ => {
             if let Some(tab) = scene.strip_prefix("settings-") {
                 app.invoke_show_appearance(true);
@@ -291,8 +415,7 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
 // event-loop pass. Apply bottom states afterwards, before the later capture.
 pub fn settle(app: &AppWindow, scene: &str) {
     match scene {
-        "settings-4-bottom" => app.set_settings_scroll_y(-69.0),
-        "settings-5-bottom" => app.set_settings_scroll_y(-29.0),
+        "settings-4-bottom" | "settings-5-bottom" => app.set_settings_scroll_y(-1000.0),
         "update" => app.set_settings_scroll_y(-220.0),
         "settings-6-bottom" => {
             app.invoke_show_licenses(true);

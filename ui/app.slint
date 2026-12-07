@@ -120,6 +120,10 @@ export component AppWindow inherits Window {
     in property <[LauncherItem]> custom-items;
     in-out property <SettingsDraft> settings-draft;
     in-out property <int> settings-tab: 0;
+    private property <SettingsDraft> initial-settings-draft;
+    private property <string> initial-hotkey-draft;
+    in property <bool> workspace-enabled;
+    out property <bool> workspace-editor-open: false;
     in property <int> workspace-action-ticket;
     in property <bool> workspace-recording;
     callback workspace-recorded-chord(string);
@@ -273,7 +277,7 @@ export component AppWindow inherits Window {
     public function settings-geometry() -> [ControlBounds] { return settings.control-bounds(); }
     public function show-licenses(open: bool) { settings.show-licenses(open); }
     public function workspace-save-shortcut(repeat: bool) -> bool {
-        if !root.presented || !root.appearance-open || root.settings-tab != 7
+        if !root.presented || !root.appearance-open || !root.workspace-editor-open
             || root.native-dialog-active || root.native-composing || root.has-preedit {
             return false;
         }
@@ -281,10 +285,30 @@ export component AppWindow inherits Window {
         return true;
     }
     public function show-appearance(open: bool) {
-        if open && !root.appearance-open && root.business-enabled { root.settings-requested(); }
+        if open && !root.appearance-open && root.business-enabled {
+            root.settings-requested();
+            root.initial-settings-draft = root.settings-draft;
+            root.initial-hotkey-draft = root.hotkey-draft;
+        }
         if open { root.import-open = false; root.groups-open = false; }
         root.appearance-open = open;
         if open { if root.business-enabled { settings.focus-panel(); } else { appearance-focus.focus(); } } else { input.focus(); }
+    }
+    public function show-workspace-editor(open: bool) {
+        if open {
+            if !root.appearance-open { root.show-appearance(true); }
+            root.settings-tab = 7;
+            root.workspace-editor-open = true;
+            WorkspaceEditorState.open();
+        } else if root.workspace-editor-open {
+            root.workspace-editor-open = false;
+            WorkspaceEditorState.close();
+        }
+        settings.focus-panel();
+    }
+    public function go-back-settings() {
+        if root.management-busy || WorkspaceEditorState.busy { return; }
+        if root.workspace-editor-open { root.show-workspace-editor(false); } else { root.show-appearance(false); }
     }
     public function show-import(open: bool) {
         if open { root.appearance-open = false; root.groups-open = false; root.hotkey-record(false); }
@@ -345,11 +369,15 @@ export component AppWindow inherits Window {
     changed all-system-tools => { root.system-expansion-changed(); }
     changed input-has-focus => { root.input-focus-changed(root.input-has-focus); }
     changed appearance-open => {
-        if !root.appearance-open { root.hotkey-record(false); WorkspaceEditorState.close(); }
-        else if root.settings-tab == 7 { WorkspaceEditorState.open(); }
+        if !root.appearance-open {
+            root.hotkey-record(false);
+            if root.workspace-editor-open {
+                root.workspace-editor-open = false;
+                WorkspaceEditorState.close();
+            }
+        }
         root.layout-changed(); root.icon-viewport-changed();
     }
-    changed settings-tab => { if root.appearance-open && root.settings-tab == 7 { WorkspaceEditorState.open(); } }
     changed native-dialog-active => { root.workspace-input-suspended(root.native-dialog-active || root.hotkey-recording || root.workspace-recording); }
     changed confirmation-minimum-height => { root.layout-changed(); }
     changed hotkey-recording => { root.workspace-input-suspended(root.native-dialog-active || root.hotkey-recording || root.workspace-recording); }
@@ -745,6 +773,9 @@ export component AppWindow inherits Window {
                 }
             }
         }
+        if root.business-enabled && root.appearance-open && root.presented: SurfaceBackground {
+            width: parent.width; height: parent.height;
+        }
         PageTransition {
             open: root.business-enabled && root.appearance-open;
             presented: root.presented;
@@ -753,16 +784,19 @@ export component AppWindow inherits Window {
             x: 0px; y: 0px;
             enabled: root.presented && root.appearance-open && !root.native-dialog-active;
             width: parent.width; height: parent.height;
-            draft <=> root.settings-draft; hotkey <=> root.hotkey-draft; tab <=> root.settings-tab;
-            current-hotkey: root.hotkey-current; hotkey-keys: root.hotkey-parts(root.hotkey-draft); hotkey-error: root.hotkey-error; recording: root.hotkey-recording;
+            draft <=> root.settings-draft; tab <=> root.settings-tab;
+            hotkey-keys: root.hotkey-parts(root.hotkey-draft); hotkey-error: root.hotkey-error; recording: root.hotkey-recording;
+            workspace-editing: root.workspace-editor-open; workspace-enabled: root.workspace-enabled;
+            dirty: root.settings-draft != root.initial-settings-draft || root.hotkey-draft != root.initial-hotkey-draft;
             busy: root.management-busy; notice: root.settings-notice; workspace-notice: root.workspace-notice;
-            backup-path: root.backup-path; data-directory: root.data-directory; count: root.item-count;
+            backup-path: root.backup-path; count: root.item-count;
             portable-distribution: root.portable-distribution;
-            scanning: root.scanning; scan-status: root.business-status; renderer: root.renderer-label; product-version: root.product-version; licenses: root.third-party-licenses;
+            scan-status: root.business-status; product-version: root.product-version; licenses: root.third-party-licenses;
             update-message: root.update-message; update-notes: root.update-notes; update-release-label: root.update-release-label;
             update-available: root.update-available; update-busy: root.update-busy;
             update-progress: root.update-progress; update-progress-visible: root.update-progress-visible; update-progress-detail: root.update-progress-detail;
-            close => { if !root.management-busy { root.show-appearance(false); } }
+            close => { root.go-back-settings(); }
+            edit-workspace => { root.show-workspace-editor(true); }
             save => { root.settings-save(); }
             choose-everything => { root.file-browse-requested(); }
             record(enabled) => { root.hotkey-record(enabled); }

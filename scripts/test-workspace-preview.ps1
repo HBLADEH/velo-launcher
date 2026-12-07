@@ -137,20 +137,19 @@ public static class VeloWorkspaceProbe {
         if (!GetWindowRect(window, out Rect rect)) throw new InvalidOperationException("GetWindowRect");
         return rect;
     }
-    public static Rect TrayExitBounds(IntPtr popup) {
+    public static Rect TrayItemBounds(IntPtr popup, uint command) {
         const int popupMenu = -4;
-        const uint exitCommand = 3;
         var info = new MenuBarInfo { Size = (uint)Marshal.SizeOf<MenuBarInfo>() };
         if (!GetMenuBarInfo(popup, popupMenu, 0, ref info) || info.Menu == IntPtr.Zero) {
             throw new InvalidOperationException("No native popup menu for the tray window.");
         }
         var count = GetMenuItemCount(info.Menu);
         for (var index = 0; index < count; index++) {
-            if (GetMenuItemID(info.Menu, index) != exitCommand) continue;
+            if (GetMenuItemID(info.Menu, index) != command) continue;
             if (GetMenuItemRect(IntPtr.Zero, info.Menu, (uint)index, out var bounds)) return bounds;
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         }
-        throw new InvalidOperationException("The native tray menu has no exit command.");
+        throw new InvalidOperationException($"The native tray menu has no command {command}.");
     }
     public static void Press(byte[] keys) {
         foreach (byte key in keys) keybd_event(key, 0, 0, UIntPtr.Zero);
@@ -281,6 +280,69 @@ function Click-TestPoint([int]$X, [int]$Y, [IntPtr]$Expected) {
     [VeloWorkspaceProbe]::Click($X, $Y)
 }
 
+function Invoke-TrayCommand([uint32]$Command) {
+    $tray = [VeloWorkspaceProbe]::Find($process.Id, 'VeloSlintDesktopService')
+    [void][VeloWorkspaceProbe]::AllowSetForegroundWindow($process.Id)
+    [void][VeloWorkspaceProbe]::SetCursorPos($centerX, $centerY)
+    [void][VeloWorkspaceProbe]::PostMessage($tray, 0x8014, [IntPtr]::Zero, [IntPtr]0x7B)
+    Wait-Desktop 'owned tray menu' {
+        $menu = [VeloWorkspaceProbe]::Find($process.Id, '#32768')
+        $owner = [uint32]0
+        [void][VeloWorkspaceProbe]::GetWindowThreadProcessId([VeloWorkspaceProbe]::GetForegroundWindow(), [ref]$owner)
+        $owner -eq $process.Id -and [VeloWorkspaceProbe]::IsWindowVisible($menu)
+    } 3500
+    $menu = [VeloWorkspaceProbe]::Find($process.Id, '#32768')
+    $item = [VeloWorkspaceProbe]::TrayItemBounds($menu, $Command)
+    $itemX = [int](($item.Left + $item.Right) / 2)
+    $itemY = [int](($item.Top + $item.Bottom) / 2)
+    [VeloWorkspaceProbe]::Move($itemX, $itemY)
+    Start-Sleep -Milliseconds 200
+    Click-TestPoint $itemX $itemY $menu
+}
+
+function Get-EditorEventCount([ValidateSet('opened', 'closed')][string]$Event) {
+    [regex]::Matches((Read-Events), "(?m)^event=workspace_editor_${Event} ").Count
+}
+
+function Open-WorkspaceEditorFromPanel($Panel) {
+    $opened = Get-EditorEventCount 'opened'
+    $scale = [VeloWorkspaceProbe]::GetDpiForWindow($Panel.Handle) / 96
+    Click-TestPoint ($Panel.Rect.Right - [int](29 * $scale)) ($Panel.Rect.Top + [int](170 * $scale)) $Panel.Handle
+    Wait-Desktop 'Workspace panel opens the dedicated editor' {
+        (Get-EditorEventCount 'opened') -gt $opened -and [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow
+    }
+    $surface = if ($Theme -eq 'dark') { 0x272727 } else { 0xffffff }
+    Wait-Desktop 'dedicated editor finishes its entrance' {
+        $bounds = [VeloWorkspaceProbe]::Bounds($launcherWindow)
+        $launcherScale = [VeloWorkspaceProbe]::GetDpiForWindow($launcherWindow) / 96
+        [VeloWorkspaceProbe]::Pixel(
+            ($bounds.Left + [int](40 * $launcherScale)),
+            ($bounds.Top + [int](100 * $launcherScale))) -eq $surface
+    }
+    @{ Handle = $launcherWindow; Rect = [VeloWorkspaceProbe]::Bounds($launcherWindow) }
+}
+
+function Click-SettingsPoint($Settings, [int]$X, [int]$Y) {
+    $rect = [VeloWorkspaceProbe]::Bounds($Settings.Handle)
+    $scale = [VeloWorkspaceProbe]::GetDpiForWindow($Settings.Handle) / 96
+    $left = if ($X -lt 0) { $rect.Right } else { $rect.Left }
+    Click-TestPoint ($left + [int]($X * $scale)) ($rect.Top + [int]($Y * $scale)) $Settings.Handle
+}
+
+function Open-WorkspaceEditorFromOverview($Settings) {
+    $opened = Get-EditorEventCount 'opened'
+    Click-SettingsPoint $Settings -95 205
+    Wait-Desktop 'Workspace overview opens the dedicated editor' { (Get-EditorEventCount 'opened') -gt $opened }
+}
+
+function Close-WorkspaceEditor($Settings) {
+    $closed = Get-EditorEventCount 'closed'
+    [VeloWorkspaceProbe]::Press($escapeKey)
+    Wait-Desktop 'editor discards the draft and returns to the overview' {
+        (Get-EditorEventCount 'closed') -gt $closed -and [VeloWorkspaceProbe]::GetForegroundWindow() -eq $Settings.Handle
+    }
+}
+
 function Save-Panel($Panel, [string]$Name = $Mode) {
     [void][VeloWorkspaceProbe]::DwmFlush()
     Start-Sleep -Milliseconds 120
@@ -381,14 +443,7 @@ function Test-DualInput {
         [VeloWorkspaceProbe]::Side($false, $side)
         $panel = Wait-SidePanel
         Start-Sleep -Milliseconds 80
-        $rect = $panel.Rect
-        Click-TestPoint ($rect.Right - [int](29 * $scale)) ($rect.Top + [int](170 * $scale)) $window
-        Wait-Desktop 'settings owns the Launcher window' { [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow }
-        $settings = @{ Handle = $launcherWindow; Rect = [VeloWorkspaceProbe]::Bounds($launcherWindow) }
-        Wait-Desktop 'settings surface painted' {
-            $pixel = [VeloWorkspaceProbe]::Pixel(($settings.Rect.Left + [int](27 * $scale)), ($settings.Rect.Top + [int](151 * $scale)))
-            $pixel -notin 0, 0x675342, [uint32]::MaxValue
-        }
+        $settings = Open-WorkspaceEditorFromPanel $panel
         Save-Panel $settings "$Theme-gesture-settings"
         [VeloWorkspaceProbe]::PressEditor([byte[]]@(0x11, 0x53))
         Wait-WorkspaceSave 1
@@ -397,9 +452,13 @@ function Test-DualInput {
             $saved.dual.gesture_profiles[0].directions.slots[6] -eq 'launcher' -and
             $saved.dual.panel_profiles[0].matrix.slots[3] -eq 'action:text') 'save retains both layouts and the live preview binding'
         Save-Panel $settings "$Theme-gesture-settings-saved"
+        Close-WorkspaceEditor $settings
+        $previousSearchFocus = [regex]::Matches((Read-Events), '(?m)^event=input_focus .*focused=true').Count
         [VeloWorkspaceProbe]::Press($escapeKey)
-        Start-Sleep -Milliseconds 160
-        Close-Panel $settings $escapeKey $false
+        Wait-Desktop 'Workspace overview returns to Launcher' {
+            [regex]::Matches((Read-Events), '(?m)^event=input_focus .*focused=true').Count -gt $previousSearchFocus
+        }
+        Close-Panel $settings $launcherKeys $false
         $panel = Open-Panel $workspaceClass $workspaceKeys $centerX $centerY
         Close-Panel $panel $escapeKey $true
     } finally {
@@ -568,14 +627,7 @@ function Test-WorkspaceUpgrade {
     }
 
     $panel = Open-Panel $workspaceClass $workspaceKeys $centerX $centerY
-    $scale = [VeloWorkspaceProbe]::GetDpiForWindow($panel.Handle) / 96
-    Click-TestPoint ($panel.Rect.Right - [int](29 * $scale)) ($panel.Rect.Top + [int](170 * $scale)) $panel.Handle
-    Wait-Desktop 'upgraded Workspace settings' { [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow }
-    $settings = @{ Handle = $launcherWindow; Rect = [VeloWorkspaceProbe]::Bounds($launcherWindow) }
-    Wait-Desktop 'upgraded Workspace settings paint' {
-        $pixel = [VeloWorkspaceProbe]::Pixel(($settings.Rect.Left + [int](27 * $scale)), ($settings.Rect.Top + [int](151 * $scale)))
-        $pixel -notin 0, 0x675342, [uint32]::MaxValue
-    }
+    $settings = Open-WorkspaceEditorFromPanel $panel
     Save-Panel $settings 'legacy-gesture-settings'
     [VeloWorkspaceProbe]::PressEditor([byte[]]@(0x11, 0x53))
     Wait-WorkspaceSave 1
@@ -588,17 +640,47 @@ function Test-WorkspaceUpgrade {
     $backups = @(Get-ChildItem -LiteralPath (Join-Path $OutputDirectory 'data/backups') -File)
     Assert-Probe ($backups.Count -eq 1 -and (Get-FileHash -LiteralPath $backups[0].FullName).Hash -eq $originalHash) 'first save backs up the original configuration bytes'
 
-    $scale = [VeloWorkspaceProbe]::GetDpiForWindow($launcherWindow) / 96
-    Click-TestPoint ($settings.Rect.Left + [int](91 * $scale)) ($settings.Rect.Top + [int](205 * $scale)) $launcherWindow
-    Click-TestPoint ($settings.Rect.Left + [int](33 * $scale)) ($settings.Rect.Top + [int](265 * $scale)) $launcherWindow
+    Close-WorkspaceEditor $settings
+    Open-WorkspaceEditorFromOverview $settings
+    Click-SettingsPoint $settings -65 182
+
+    # Hold the existing file open without delete sharing to deny atomic replacement.
+    $savedHash = (Get-FileHash -LiteralPath $configPath).Hash
+    $lockedConfig = [IO.File]::Open($configPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        [VeloWorkspaceProbe]::PressEditor([byte[]]@(0x11, 0x53))
+        Wait-WorkspaceSave 2 $false
+    } finally {
+        $lockedConfig.Dispose()
+    }
+    Assert-Probe ((Get-FileHash -LiteralPath $configPath).Hash -eq $savedHash) 'save failure leaves the committed configuration unchanged'
+    Assert-Probe (![VeloWorkspaceProbe]::Free(3, $workspaceKeys[-1])) 'save failure leaves the committed Workspace hotkey registered'
+    Save-Panel $settings 'legacy-workspace-save-failed'
+
     [VeloWorkspaceProbe]::PressEditor([byte[]]@(0x11, 0x53))
-    Wait-WorkspaceSave 2
+    Wait-WorkspaceSave 3
     $saved = (Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json).workspace
-    Assert-Probe (!$saved.enabled) 'the only Workspace can still be disabled in Settings'
-    [VeloWorkspaceProbe]::Press($escapeKey)
-    Start-Sleep -Milliseconds 160
-    Close-Panel $settings $escapeKey $false
+    Assert-Probe (!$saved.enabled -and $saved.dual.global.slots[7] -eq 'pictures') 'retry saves the disable draft and keeps the Workspace layout'
+    Close-WorkspaceEditor $settings
+    Close-Panel $settings $launcherKeys $false
     Test-WorkspaceDormant
+}
+
+function Test-WorkspaceOverview {
+    Invoke-TrayCommand 2
+    Wait-Desktop 'Settings open through the tray' {
+        (Read-Events) -match '(?m)^event=lifecycle_shown .*reason=tray_settings .*appearance_open=true' -and
+            [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow
+    }
+    $settings = @{ Handle = $launcherWindow; Rect = [VeloWorkspaceProbe]::Bounds($launcherWindow) }
+    Click-SettingsPoint $settings 65 394
+    Save-Panel $settings "$Theme-workspace-overview"
+    Assert-Probe ((Get-EditorEventCount 'opened') -eq 0) 'Workspace overview does not load an editor draft'
+    Open-WorkspaceEditorFromOverview $settings
+    Save-Panel $settings "$Theme-workspace-editor"
+    Close-WorkspaceEditor $settings
+    Close-Panel $settings $launcherKeys $false
+    Assert-Probe ((Get-FileHash -LiteralPath $configPath).Hash -eq $originalHash) 'visiting Workspace settings leaves the disabled configuration untouched'
 }
 
 function Test-MonitorCrossing {
@@ -634,14 +716,15 @@ function Test-MonitorCrossing {
     }
 }
 
-function Wait-WorkspaceSave([int]$Attempt) {
+function Wait-WorkspaceSave([int]$Attempt, [bool]$Saved = $true) {
     # Reading config.json during MoveFileEx can block its atomic replacement.
     $pattern = '(?m)^event=workspace_settings_finished .*saved=(true|false)'
     Wait-Desktop "Workspace save $Attempt to finish" {
         [regex]::Matches((Read-Events), $pattern).Count -ge $Attempt
     }
     $result = [regex]::Matches((Read-Events), $pattern)[$Attempt - 1]
-    Assert-Probe ($result.Groups[1].Value -eq 'true') "Workspace settings commit $Attempt"
+    $committed = $result.Groups[1].Value -eq 'true'
+    Assert-Probe ($committed -eq $Saved) "Workspace settings attempt $Attempt committed: $committed"
 }
 
 function Test-WorkspaceDormant {
@@ -819,6 +902,7 @@ try {
         $panel.Milliseconds
     })
     Assert-Probe $true "launcher responds to $launcherChord and Escape"
+    $launcherWindow = [VeloWorkspaceProbe]::Find($process.Id, $launcherClass)
     $workspaceTimes = @()
     $resourceStates = @()
     $sideMeasurements = @()
@@ -829,7 +913,6 @@ try {
     $paintSamples = [Collections.Generic.List[uint32]]::new()
     if ($Mode -in 'dual', 'legacy') {
         $panelWidth = if ($Mode -eq 'legacy') { 394 } else { 320 }
-        $launcherWindow = [VeloWorkspaceProbe]::Find($process.Id, $launcherClass)
         $panel = Open-Panel $workspaceClass $workspaceKeys $centerX $centerY
         $workspaceTimes += $panel.Milliseconds
         if ($MeasureResources) { $resourceStates += Get-WorkspaceResources 'visible' }
@@ -847,6 +930,7 @@ try {
         if ($MeasureResources) { $resourceStates += Get-WorkspaceResources 'used-hidden' }
     } elseif ($Mode -eq 'disabled') {
         Assert-Probe ((Read-Events) -notmatch 'event=workspace_(hotkey_ready|mouse_ready|shown) ') 'fresh config never starts Workspace'
+        Test-WorkspaceOverview
         Test-WorkspaceDormant
     } else {
         Assert-Probe ((Read-Events) -notmatch 'event=workspace_hotkey_ready ') 'a conflict keeps the conflicting Workspace chord inactive'
@@ -889,25 +973,9 @@ try {
 } finally {
     if ($process) {
         if (-not $process.HasExited) {
-            $tray = [VeloWorkspaceProbe]::Find($process.Id, 'VeloSlintDesktopService')
             try {
                 # Use the disposable instance's menu and verify ownership before clicking Exit.
-                [void][VeloWorkspaceProbe]::AllowSetForegroundWindow($process.Id)
-                [void][VeloWorkspaceProbe]::SetCursorPos($centerX, $centerY)
-                [void][VeloWorkspaceProbe]::PostMessage($tray, 0x8014, [IntPtr]::Zero, [IntPtr]0x7B)
-                Wait-Desktop 'owned tray menu' {
-                    $menu = [VeloWorkspaceProbe]::Find($process.Id, '#32768')
-                    $owner = [uint32]0
-                    [void][VeloWorkspaceProbe]::GetWindowThreadProcessId([VeloWorkspaceProbe]::GetForegroundWindow(), [ref]$owner)
-                    $owner -eq $process.Id -and [VeloWorkspaceProbe]::IsWindowVisible($menu)
-                } 3500
-                $menu = [VeloWorkspaceProbe]::Find($process.Id, '#32768')
-                $item = [VeloWorkspaceProbe]::TrayExitBounds($menu)
-                $itemX = [int](($item.Left + $item.Right) / 2)
-                $itemY = [int](($item.Top + $item.Bottom) / 2)
-                [VeloWorkspaceProbe]::Move($itemX, $itemY)
-                Start-Sleep -Milliseconds 200
-                Click-TestPoint $itemX $itemY $menu
+                Invoke-TrayCommand 3
                 Wait-Desktop 'native tray quit received' { (Read-Events) -match '(?m)^event=desktop_event .*action=3\b' }
                 if (!$process.WaitForExit(8000)) { throw 'Tray exit timed out after native quit.' }
                 Write-Output "exit via tray; code=$($process.ExitCode)"

@@ -3,7 +3,7 @@
 use image::ImageEncoder;
 use serde::Serialize;
 use slint::platform::{PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition};
+use slint::{ComponentHandle, LogicalPosition, Model};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -18,6 +18,8 @@ const CLIPS: &[&str] = &[
     "home-entry",
     "settings-enter",
     "settings-exit",
+    "settings-tab-switch",
+    "workspace-editor-enter",
     "custom-enter",
     "custom-exit",
     "tile-hover",
@@ -80,7 +82,8 @@ fn setup(app: &AppWindow, clip: &str) {
         app,
         match clip {
             "home-entry" => "home-two-rows",
-            "settings-exit" => "settings-0",
+            "settings-exit" | "settings-tab-switch" => "settings-0",
+            "workspace-editor-enter" => "settings-7",
             "custom-exit" => "custom",
             "scanning" | "reduced-scanning" | "hidden-scanning" => "scanning",
             "recording" => "recording",
@@ -111,7 +114,12 @@ fn trigger(app: &AppWindow, clip: &str, actions: &Actions) -> Result<(), &'stati
                 return Err("settings must take focus immediately, during its transition");
             }
             let previous = actions.save.get();
-            click(app, 560.0, 626.0);
+            let save = app
+                .invoke_settings_geometry()
+                .iter()
+                .find(|bounds| bounds.name == "save")
+                .ok_or("missing settings save button geometry")?;
+            click(app, save.x + save.width / 2.0, save.y + save.height / 2.0);
             if actions.save.get() != previous + 1 {
                 return Err("settings cannot receive a click during its first transition frame");
             }
@@ -122,10 +130,29 @@ fn trigger(app: &AppWindow, clip: &str, actions: &Actions) -> Result<(), &'stati
                 return Err("closing settings must restore search focus immediately");
             }
             let previous = actions.refresh.get();
-            click(app, 612.0, 638.0);
+            click(app, app.get_viewport_width() - 28.0, 638.0);
             if actions.refresh.get() != previous + 1 {
                 return Err("outgoing settings intercepts a click on the launcher");
             }
+        }
+        "settings-tab-switch" => {
+            click(app, 70.0, 189.0);
+            if app.get_settings_tab() != 2 {
+                return Err("settings navigation did not select appearance");
+            }
+        }
+        "workspace-editor-enter" => {
+            click(app, app.get_viewport_width() - 100.0, 205.0);
+            if !app.get_workspace_editor_open() {
+                return Err("workspace overview did not open the editor");
+            }
+            let editor = app.global::<WorkspaceEditorState>();
+            editor.set_section(0);
+            editor.set_draft(WorkspaceDraft {
+                hotkey: velo_slint::core::workspace::config::DEFAULT_HOTKEY.into(),
+                ..Default::default()
+            });
+            editor.set_draft_open(true);
         }
         "custom-enter" => {
             app.invoke_show_import(true);
@@ -133,7 +160,7 @@ fn trigger(app: &AppWindow, clip: &str, actions: &Actions) -> Result<(), &'stati
                 return Err("import must take focus immediately, during its transition");
             }
             let previous = actions.browse.get();
-            click(app, 562.0, 158.0);
+            click(app, app.get_viewport_width() - 78.0, 158.0);
             if actions.browse.get() != previous + 1 {
                 return Err("import cannot receive a click during its first transition frame");
             }
@@ -145,7 +172,7 @@ fn trigger(app: &AppWindow, clip: &str, actions: &Actions) -> Result<(), &'stati
             }
             let previous = actions.refresh.get();
             let old_browse = actions.browse.get();
-            click(app, 612.0, 638.0);
+            click(app, app.get_viewport_width() - 28.0, 638.0);
             if actions.refresh.get() != previous + 1 || actions.browse.get() != old_browse {
                 return Err("outgoing import intercepts a click on the launcher");
             }
@@ -155,7 +182,7 @@ fn trigger(app: &AppWindow, clip: &str, actions: &Actions) -> Result<(), &'stati
             position: LogicalPosition::new(70.0, 230.0),
             button: PointerEventButton::Left,
         }),
-        "gear-hover" => pointer(app, 603.0, 40.0),
+        "gear-hover" => pointer(app, app.get_viewport_width() - 37.0, 40.0),
         _ => {}
     }
     app.invoke_suspend_input();
@@ -202,9 +229,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .spawn(move || -> std::io::Result<()> {
             for (name, width, height, bytes) in receiver {
                 let file = std::fs::File::create(image_directory.join(name))?;
-                image::codecs::png::PngEncoder::new(std::io::BufWriter::new(file))
-                    .write_image(&bytes, width, height, image::ExtendedColorType::Rgba8)
-                    .map_err(std::io::Error::other)?;
+                use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+                PngEncoder::new_with_quality(
+                    std::io::BufWriter::new(file),
+                    CompressionType::Fast,
+                    FilterType::Sub,
+                )
+                .write_image(&bytes, width, height, image::ExtendedColorType::Rgba8)
+                .map_err(std::io::Error::other)?;
             }
             Ok(())
         })?;

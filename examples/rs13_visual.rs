@@ -18,9 +18,18 @@ use fixture::{SCENES, prepare};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args_os().skip(1);
     let directory = PathBuf::from(arguments.next().ok_or("provide a fresh output directory")?);
-    if arguments.next().is_some() {
-        return Err("expected only an output directory".into());
-    }
+    let width = match arguments.next() {
+        None => None,
+        Some(flag) if flag == "--width" => {
+            let value = arguments.next().ok_or("missing logical width")?;
+            let width: u16 = value.to_str().ok_or("invalid logical width")?.parse()?;
+            if width == 0 || arguments.next().is_some() {
+                return Err("expected a positive logical width after --width".into());
+            }
+            Some(f32::from(width))
+        }
+        Some(_) => return Err("expected an output directory and optional --width value".into()),
+    };
     std::fs::create_dir(&directory)?;
     std::fs::write(
         directory.join("scenes.json"),
@@ -36,6 +45,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name(renderer.into())
         .select()?;
     let app = AppWindow::new()?;
+    if let Some(width) = width {
+        app.set_viewport_width(width);
+    }
     app.set_renderer_label(format!("Slint 1.18.1 · winit · {renderer}").into());
     app.set_presented(true);
     app.on_quit_requested(|| {
@@ -45,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = slint::quit_event_loop();
     });
     app.show()?;
+    let geometry_directory = directory.clone();
     let (sender, receiver) = sync_channel::<(String, u32, u32, Vec<u8>)>(2);
     let writer = std::thread::Builder::new()
         .name("velo-visual-output".into())
@@ -60,10 +73,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stage = Rc::new(Cell::new(0usize));
     let geometries = Rc::new(RefCell::new(Vec::new()));
     let geometry_output = geometries.clone();
-    let geometry_directory = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .ok_or("missing directory")?;
     let step = stage.clone();
     let weak = app.as_weak();
     let timer = slint::Timer::default();
@@ -93,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = slint::quit_event_loop();
                     return;
                 }
-                if scene.starts_with("settings-") {
+                if scene.starts_with("settings-") || scene.starts_with("workspace-") {
                     use slint::Model;
                     geometry_output.borrow_mut().push(serde_json::json!({
                         "scene": format!("{}-{scene}", if dark { "dark" } else { "light" }),

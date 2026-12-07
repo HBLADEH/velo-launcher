@@ -50,7 +50,7 @@ cargo build --release --locked --no-default-features --features renderer-softwar
 
 ### Workspace 双模式预览
 
-从仓库根目录构建并运行隔离实例。备用快捷键打开短按工作台，实体前进侧键可用于短按或划向已绑定的方向。初次打开时可在 **设置 → 工作台 → 长按快捷盘** 分配方向。
+从仓库根目录构建并运行隔离实例。备用快捷键打开短按工作台，实体前进侧键可用于短按或划向已绑定的方向。可在 **设置 → 工作台 → 配置工作台 → 手势布局** 分配方向。
 
 ```powershell
 ./scripts/verify-rust.ps1 -SmokeTest

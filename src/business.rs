@@ -353,6 +353,7 @@ impl Controller {
                     }
                 }
                 Event::Snapshot(snapshot) => {
+                    app.set_workspace_enabled(snapshot.enabled_workspace.is_some());
                     if let Some(editor) = self.groups.borrow().as_ref() {
                         editor.snapshot(snapshot.clone());
                     }

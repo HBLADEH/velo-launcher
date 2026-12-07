@@ -1,5 +1,5 @@
 import { ActionButton, ContentScroll, Glyph, Theme } from "components.slint";
-import { SettingCheck, SettingField, SettingHeading, SettingHint, SettingLabel, SettingSelect } from "settings-controls.slint";
+import { SettingCheck, SettingField, SettingHeading, SettingHint, SettingLabel, SettingRow, SettingSelect, SettingSwitch } from "settings-controls.slint";
 import { WorkspaceTile, WorkspaceTileFace } from "workspace-dual.slint";
 
 export struct WorkspaceDraft {
@@ -56,10 +56,10 @@ export component SlotSelect inherits FocusScope {
             y: 1px; width: 28px; height: parent.height - 2px;
             border-radius: 5px;
             background: arrow.has-hover ? Theme.hover : transparent;
-            Glyph {
-                width: 13px; height: 13px; icon-key: "chevron";
-                transform-rotation: step < 0 ? 90deg : -90deg;
-                colorize: arrow.enabled ? Theme.fg : Theme.muted;
+            Path {
+                width: 6px; height: 10px;
+                stroke: arrow.enabled ? Theme.fg : Theme.muted; stroke-width: 1px;
+                commands: step < 0 ? "M 5 1 L 1 5 L 5 9" : "M 1 1 L 5 5 L 1 9";
             }
             arrow := TouchArea {
                 enabled: root.enabled && root.current-index + step >= 0 && root.current-index + step < root.options.length;
@@ -142,62 +142,95 @@ export component WorkspaceSettings inherits Rectangle {
     callback command(string, int);
     command(name, value) => { WorkspaceEditorState.command(name, value); }
 
-    SettingHeading { x: 24px; y: 20px; text: "工作台"; }
-    for name[index] in ["通用", "短按工作台", "长按快捷盘", "动作库"]: ActionButton {
-        x: 24px + index * (parent.width - 48px) / 4;
-        y: 56px; width: (parent.width - 48px) / 4 - 5px; height: 34px;
-        text: name; text-size: 13px; flat: true; checked: root.section == index; enabled: root.editable;
-        activated => { WorkspaceEditorState.section = index; }
+    Rectangle {
+        x: 24px; y: 16px; width: parent.width - 48px; height: 39px;
+        border-radius: 8px; border-width: 1px; border-color: Theme.border; background: Theme.surface;
+        Rectangle {
+            x: 3px + root.section * ((parent.width - 6px) / 4); y: 3px;
+            width: (parent.width - 6px) / 4; height: parent.height - 6px;
+            border-radius: 6px; background: Theme.selected;
+            animate x { duration: Theme.reduce-motion || !Theme.presented ? 0ms : 195ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        }
+        for name[index] in ["触发方式", "短按布局", "手势布局", "动作库"]: Rectangle {
+            x: 3px + index * ((parent.width - 6px) / 4); y: 3px;
+            width: (parent.width - 6px) / 4; height: parent.height - 6px;
+            ActionButton {
+                width: parent.width; height: parent.height;
+                text: name; show-text: false; flat: true; focus-ring: true; enabled: root.editable;
+                checkable: true; accessible-checked: root.section == index;
+                activated => { WorkspaceEditorState.section = index; }
+            }
+            Text {
+                width: parent.width; height: parent.height; text: name; font-size: 13px;
+                color: root.section == index ? Theme.accent : Theme.muted; font-weight: root.section == index ? 600 : 400;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
     }
-    Rectangle { x: 24px; y: 101px; width: parent.width - 48px; height: 1px; background: Theme.border; }
 
     if root.section == 0: Rectangle {
-        x: 24px; y: 124px; width: parent.width - 48px; height: 350px;
-        SettingCheck { x: 0px; y: 0px; width: 176px; text: "启用工作台"; checked <=> root.draft.enabled; enabled: root.editable; }
-        SettingLabel { x: 0px; y: 44px; text: "鼠标侧键"; }
-        SettingLabel { x: 218px; y: 44px; text: "备用快捷键"; }
-        SettingSelect { x: 0px; y: 68px; width: 200px; label: "鼠标侧键"; options: ["不触发", "前进侧键", "后退侧键"]; current-index <=> root.draft.mouse; enabled: root.editable; }
-        SettingField { x: 218px; y: 71px; width: 198px; label: "备用快捷键"; text <=> root.draft.hotkey; enabled: root.editable; }
-        SettingHint { x: 0px; y: 124px; width: parent.width; text: "短按打开工作台。按住侧键后向一个方向划动，再松开执行。备用快捷键打开短按工作台。"; }
-        SettingLabel { x: 0px; y: 197px; text: "排除应用"; }
+        x: 24px; y: 76px; width: parent.width - 48px; height: 382px;
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: 210px;
+            border-width: 1px; border-color: Theme.border; border-radius: 10px; background: Theme.surface;
+            SettingRow {
+                x: 1px; y: 0px; width: parent.width - 2px; height: 69px;
+                title: "启用工作台"; detail: "保存后生效。关闭时，布局和动作配置仍会保留。";
+                SettingSwitch { label: "启用工作台"; checked <=> root.draft.enabled; enabled: root.editable; }
+            }
+            Rectangle { x: 1px; y: 69px; width: parent.width - 2px; height: 1px; background: Theme.border; }
+            SettingRow {
+                x: 1px; y: 70px; width: parent.width - 2px; height: 69px;
+                title: "鼠标侧键"; detail: "短按打开面板，按住后划动使用方向动作。"; control-width: min(174px, self.width * 0.36); control-height: 40px;
+                SettingSelect { width: parent.control-width; height: parent.control-height; label: "鼠标侧键"; options: ["不触发", "前进侧键", "后退侧键"]; current-index <=> root.draft.mouse; enabled: root.editable; }
+            }
+            Rectangle { x: 1px; y: 139px; width: parent.width - 2px; height: 1px; background: Theme.border; }
+            SettingRow {
+                x: 1px; y: 140px; width: parent.width - 2px; height: 69px;
+                title: "备用快捷键"; detail: "可直接打开短按面板。"; control-width: min(174px, self.width * 0.36); control-height: 37px;
+                SettingField { width: parent.control-width; label: "备用快捷键"; text <=> root.draft.hotkey; enabled: root.editable; }
+            }
+        }
+        SettingHeading { x: 0px; y: 234px; text: "排除应用"; }
+        SettingHint { x: 0px; y: 264px; width: parent.width; text: "在指定应用中保留侧键原来的用途。"; }
         SettingField {
-            x: 0px; y: 222px; width: parent.width - 84px;
+            x: 0px; y: 296px; width: parent.width - 94px;
             label: "应用完整路径或包标识"; placeholder: "应用完整路径或包标识";
             text <=> root.draft.application; enabled: root.editable;
         }
-        ActionButton { x: parent.width - 76px; y: 225px; width: 76px; text: "选择应用"; enabled: root.editable; activated => { root.command("browse-app", 0); } }
-        ActionButton { x: 0px; y: 271px; width: 126px; text: root.excluded ? "恢复此应用的工作台" : "保留此应用原侧键"; enabled: root.editable; activated => { root.command("exclude", 0); } }
+        ActionButton { x: parent.width - 84px; y: 296px; width: 84px; height: 37px; text: "选择应用"; text-size: 13px; enabled: root.editable; activated => { root.command("browse-app", 0); } }
+        ActionButton { x: 0px; y: 344px; width: 132px; text: root.excluded ? "移出排除名单" : "加入排除名单"; text-size: 13px; enabled: root.editable; activated => { root.command("exclude", 0); } }
     }
 
     if root.section == 1 || root.section == 2: layout-editor := Rectangle {
-        x: 24px; y: 120px; width: parent.width - 48px; height: 514px;
+        x: 24px; y: 77px; width: parent.width - 48px; height: 514px;
         private property <bool> panel: root.section == 1;
         private property <int> cols: self.panel ? root.columns + 3 : 3;
         private property <length> board-width: self.width - 181px;
-        SettingLabel { x: 0px; y: 0px; text: layout-editor.panel ? "矩阵配置" : "方向配置"; }
+        SettingHeading { x: 0px; y: 0px; text: layout-editor.panel ? "短按面板" : "方向手势"; }
         SlotSelect {
-            x: 0px; y: 24px; width: 221px; label: "当前动作组";
+            x: 0px; y: 31px; width: min(221px, max(116px, parent.width - 265px)); label: "当前动作组";
             options: WorkspaceEditorState.profiles; current-index <=> root.profile; enabled: root.editable;
         }
         if layout-editor.panel: SettingSelect {
-            x: 233px; y: 20px; width: 88px; label: "矩阵列数";
+            x: min(233px, max(128px, parent.width - 253px)); y: 28px; width: 82px; height: 42px; label: "矩阵列数";
             options: ["3 列", "4 列", "5 列"]; current-index <=> root.columns; enabled: root.editable;
         }
-        ActionButton { x: parent.width - 161px; y: 26px; width: 76px; text: "恢复默认"; enabled: root.editable; activated => { root.command("reset", 0); } }
-        ActionButton { x: parent.width - 76px; y: 26px; width: 76px; text: "移除配置"; enabled: root.editable && (root.section == 1 ? root.profile >= 2 : root.profile >= 1); activated => { root.command("remove", 0); } }
+        ActionButton { x: parent.width - 161px; y: 33px; width: 76px; text: "恢复默认"; enabled: root.editable; activated => { root.command("reset", 0); } }
+        ActionButton { x: parent.width - 76px; y: 33px; width: 76px; text: "移除配置"; enabled: root.editable && (root.section == 1 ? root.profile >= 2 : root.profile >= 1); activated => { root.command("remove", 0); } }
         SettingField {
-            x: 0px; y: board.y + board.height + 62px; width: parent.width - 178px;
+            x: 0px; y: board.y + board.height + 86px; width: parent.width - 178px;
             label: "应用完整路径或包标识"; placeholder: "应用完整路径或包标识";
             text <=> root.draft.application; enabled: root.editable;
         }
-        ActionButton { x: parent.width - 168px; y: board.y + board.height + 65px; width: 76px; text: "选择应用"; enabled: root.editable; activated => { root.command("browse-app", 0); } }
-        ActionButton { x: parent.width - 84px; y: board.y + board.height + 65px; width: 84px; text: "新建应用组"; enabled: root.editable; activated => { root.command("profile", 0); } }
+        ActionButton { x: parent.width - 168px; y: board.y + board.height + 89px; width: 76px; text: "选择应用"; enabled: root.editable; activated => { root.command("browse-app", 0); } }
+        ActionButton { x: parent.width - 84px; y: board.y + board.height + 89px; width: 84px; text: "新建应用组"; enabled: root.editable; activated => { root.command("profile", 0); } }
         SettingSelect {
-            x: 0px; y: board.y + board.height + 111px; width: 185px; label: "预设应用模板";
+            x: 0px; y: board.y + board.height + 135px; width: 185px; label: "预设应用模板";
             current-index <=> root.draft.template; options: [root.section == 1 ? "默认矩阵" : "空手势组", "文件资源管理器", "VS Code", "Microsoft Edge"];
             enabled: root.editable;
         }
-        ActionButton { x: 196px; y: board.y + board.height + 117px; width: 109px; text: "复制到此应用"; enabled: root.editable; activated => { root.command("copy-profile", 0); } }
+        ActionButton { x: 196px; y: board.y + board.height + 141px; width: 109px; text: "复制到此应用"; enabled: root.editable; activated => { root.command("copy-profile", 0); } }
         SettingLabel { x: 0px; y: 81px; text: parent.panel ? "矩阵槽位" : "八方向绑定"; }
         SettingLabel { x: parent.board-width + 12px; y: 81px; text: "可分配动作"; }
         board := Rectangle {
@@ -224,7 +257,7 @@ export component WorkspaceSettings inherits Rectangle {
             }
         }
         palette := ContentScroll {
-            x: board.width + 12px; y: board.y; width: parent.width - self.x; height: board.height;
+            x: board.width + 12px; y: board.y; width: parent.width - self.x; height: board.panel ? 104px : 174px;
             content-height: WorkspaceEditorState.choices.length * 35px;
             enabled: root.editable;
             Rectangle {
@@ -268,22 +301,24 @@ export component WorkspaceSettings inherits Rectangle {
             background: Theme.selected; border-radius: 6px; border-width: 1px; border-color: Theme.accent;
             Glyph { width: 14px; height: 14px; icon-key: "plus"; }
         }
+        SettingLabel { x: 0px; y: board.y + board.height + 12px; text: "当前槽位"; }
+        SettingLabel { x: 253px; y: board.y + board.height + 12px; text: "交换目标"; }
         SlotSelect {
-            x: 0px; y: board.y + board.height + 10px; width: 163px;
+            x: 0px; y: board.y + board.height + 34px; width: 163px;
             label: "当前槽位"; options: WorkspaceEditorState.slots; current-index <=> root.selected; enabled: root.editable;
         }
-        ActionButton { x: 172px; y: board.y + board.height + 12px; width: 69px; text: "清空槽位"; enabled: root.editable; activated => { root.command("clear", 0); } }
+        ActionButton { x: 172px; y: board.y + board.height + 36px; width: 69px; text: "清空槽位"; enabled: root.editable; activated => { root.command("clear", 0); } }
         SlotSelect {
-            x: 253px; y: board.y + board.height + 10px; width: 143px;
+            x: 253px; y: board.y + board.height + 34px; width: 143px;
             label: "交换目标"; options: WorkspaceEditorState.slots; current-index <=> root.destination; enabled: root.editable;
             confirm => { root.command("move", root.destination); }
         }
-        ActionButton { x: 404px; y: board.y + board.height + 12px; width: 70px; text: "交换槽位"; enabled: root.editable; activated => { root.command("move", root.destination); } }
+        ActionButton { x: 404px; y: board.y + board.height + 36px; width: 70px; text: "交换槽位"; enabled: root.editable; activated => { root.command("move", root.destination); } }
     }
 
     if root.section == 3: Rectangle {
-        x: 24px; y: 120px; width: parent.width - 48px; height: 622px;
-        SettingLabel { x: 0px; y: 0px; text: "自定义动作"; }
+        x: 24px; y: 77px; width: parent.width - 48px; height: 622px;
+        SettingHeading { x: 0px; y: 0px; text: "自定义动作"; }
         SlotSelect {
             x: 0px; y: 24px; width: parent.width - 209px; label: "选择动作";
             options: WorkspaceEditorState.library; current-index <=> root.library-index; enabled: root.editable;

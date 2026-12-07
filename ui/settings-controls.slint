@@ -32,6 +32,62 @@ export component SettingHeading inherits Text {
     font-size: 17px; font-weight: 700; color: Theme.fg; height: 22px;
 }
 
+export component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <length> control-width: 48px;
+    in property <length> control-height: 36px;
+    out property <length> control-x: controls.x;
+    out property <length> control-y: controls.y;
+    height: max(63px, max(copy.height, root.control-height) + 24px);
+
+    copy := VerticalLayout {
+        x: 16px; y: (parent.height - self.height) / 2;
+        width: max(1px, controls.x - 30px); height: self.preferred-height;
+        spacing: 4px;
+        Text { text: root.title; font-size: 14px; font-weight: 600; color: Theme.fg; wrap: word-wrap; }
+        if root.detail != "": SettingHint { text: root.detail; line-height-factor: 1.4; }
+    }
+    controls := Rectangle {
+        x: parent.width - root.control-width - 16px; y: (parent.height - self.height) / 2;
+        width: root.control-width; height: root.control-height;
+        @children
+    }
+}
+
+export component SettingSwitch inherits FocusScope {
+    in-out property <bool> checked;
+    in property <string> label;
+    width: 48px; height: 36px;
+    opacity: root.enabled ? 1 : 0.55;
+
+    Rectangle {
+        width: 40px; height: 22px; border-radius: 11px;
+        border-width: 1px;
+        border-color: root.has-focus || touch.has-hover ? Theme.accent : root.checked ? Theme.primary : Theme.muted;
+        background: root.checked ? Theme.primary : Theme.field;
+        animate background, border-color { duration: Theme.reduce-motion ? 0ms : 140ms; }
+
+        Rectangle {
+            width: 14px; height: 14px; y: 4px;
+            x: root.checked ? 22px : 4px;
+            border-radius: 7px; background: root.checked ? Theme.primary-ink : Theme.muted;
+            animate x { duration: Theme.reduce-motion ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        }
+    }
+    if root.has-focus: Rectangle {
+        width: 46px; height: 28px; border-radius: 14px; border-width: 1px; border-color: Theme.accent;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.focus(); root.toggle(); } }
+    function toggle() { if root.enabled { root.checked = !root.checked; } }
+    key-pressed(event) => {
+        if event.text == " " || event.text == "\n" { root.toggle(); return accept; }
+        return reject;
+    }
+    accessible-role: checkbox; accessible-label: root.label; accessible-checked: root.checked;
+    accessible-action-default => { root.toggle(); }
+}
+
 // Explicit bounds keep the compact settings layout independent of widget
 // minimum sizes. TextInput owns native text editing and IME composition.
 export component SettingField inherits FocusScope {
@@ -175,7 +231,6 @@ export component ThemePreview inherits Rectangle {
             background: index == 0 ? (root.dark ? Theme.dark-palette.primary : Theme.light-palette.primary) : root.dark ? Theme.dark-palette.hover : #e5ecfa;
         }
     }
-    Text { x: 219px; y: 51px; text: root.dark ? "炭灰深色" : "Windows 蓝"; font-size: 16px; font-weight: 700; color: Theme.fg; }
-    Text { x: 219px; y: 81px; text: root.dark ? "炭灰底色，银灰强调。" : "轻盈层次，流畅随行。"; font-size: 12px; color: Theme.muted; }
-    Text { x: 219px; y: 109px; text: "动效跟随系统的减少动画偏好"; font-size: 10px; color: Theme.muted; }
+    Text { x: 219px; y: 55px; text: root.dark ? "炭灰深色" : "Windows 蓝"; font-size: 16px; font-weight: 700; color: Theme.fg; }
+    SettingHint { x: 219px; y: 89px; width: max(1px, parent.width - 237px); text: "动效跟随 Windows 动画设置"; line-height-factor: 1.4; }
 }

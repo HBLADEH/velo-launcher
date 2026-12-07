@@ -702,7 +702,7 @@ impl Controller {
                     .map(|(window, app)| (window, app, scene.foreground.focus)),
             );
             self.hide("dual_edit", false);
-            app.set_settings_tab(7);
+            app.invoke_show_workspace_editor(true);
             app.invoke_desktop_event(
                 velo_slint::platform::windows::desktop::Event::Settings as i32,
             );

@@ -197,7 +197,7 @@ pub fn connect_commands(
             Command::SwitchFileMode => app.set_file_mode(!app.get_file_mode()),
             Command::ReturnToApps => app.set_file_mode(false),
             Command::FileMenu => app.invoke_file_context_menu(app.get_selected_id()),
-            Command::CloseAppearance => app.invoke_show_appearance(false),
+            Command::CloseAppearance => app.invoke_go_back_settings(),
             Command::CloseImport => {
                 if app.get_groups_open() {
                     app.invoke_group_close();
