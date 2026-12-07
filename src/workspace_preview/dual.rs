@@ -672,14 +672,19 @@ impl Controller {
     ) -> bool {
         let ticket = app.get_workspace_action_ticket().wrapping_add(1);
         app.set_workspace_action_ticket(ticket);
-        business.workspace_user_action(WorkspaceUserRequest {
+        let epoch = self.execution_epoch.borrow().clone().unwrap_or_default();
+        let submitted = business.workspace_user_action(WorkspaceUserRequest {
             action: action.clone(),
             target,
             owner,
-            generation: self.execution_epoch.load(Ordering::Acquire),
-            epoch: self.execution_epoch.clone(),
+            generation: epoch.load(Ordering::Acquire),
+            epoch: epoch.clone(),
             ticket,
-        })
+        });
+        if submitted {
+            self.execution_epoch.replace(Some(epoch));
+        }
+        submitted
     }
 
     fn open_dual_settings(&self, index: i32, scene: &Scene) {

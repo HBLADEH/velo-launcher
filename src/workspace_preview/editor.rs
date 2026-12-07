@@ -182,6 +182,9 @@ impl Controller {
         self.editor.updating.set(false);
         self.refresh_exclusion(app);
         self.refresh_editor(app, first_open);
+        if first_open {
+            self.log("workspace_editor_opened", "");
+        }
     }
 
     fn save_editor(&self, app: &AppWindow) {
@@ -298,7 +301,7 @@ impl Controller {
     }
 
     fn close_editor(&self, app: &AppWindow) {
-        self.editor.draft.borrow_mut().take();
+        let had_draft = self.editor.draft.borrow_mut().take().is_some();
         self.stop_action_recording(app);
         let model = app.global::<WorkspaceEditorState>();
         model.set_draft_open(false);
@@ -310,10 +313,21 @@ impl Controller {
         model.set_profiles(Default::default());
         model.set_slots(Default::default());
         model.set_action_references("".into());
-        self.editor.choices.borrow_mut().clear();
+        self.editor.choices.take();
         self.editor.set_test_target(None);
         self.editor.confirm_delete.borrow_mut().take();
         self.editor.form.replace(WorkspaceActionDraft::default());
+        if had_draft {
+            let bindings = self.bindings.borrow();
+            if bindings.keyboard.is_none()
+                && bindings.mouse.is_none()
+                && self.enabled_config().is_none()
+            {
+                self.cancel_execution();
+                self.execution_epoch.take();
+            }
+            self.log("workspace_editor_closed", "");
+        }
     }
 
     fn dual_selection(&self) {

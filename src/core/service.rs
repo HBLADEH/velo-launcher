@@ -354,6 +354,11 @@ pub struct WorkspaceUserRequest {
     pub ticket: i32,
 }
 
+struct WorkspaceWorker {
+    ticket: i32,
+    thread: JoinHandle<()>,
+}
+
 pub struct Runtime {
     shared: Arc<Shared>,
     refresh: Option<SyncSender<()>>,
@@ -364,7 +369,7 @@ pub struct Runtime {
     file_search_enabled: bool,
     update_busy: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
-    workspace_user_worker: Option<JoinHandle<()>>,
+    workspace_user_worker: Mutex<Option<WorkspaceWorker>>,
 }
 
 impl Runtime {
@@ -414,7 +419,7 @@ impl Runtime {
             file_search_enabled: false,
             update_busy: Arc::new(AtomicBool::new(false)),
             workers: Vec::new(),
-            workspace_user_worker: None,
+            workspace_user_worker: Mutex::default(),
         };
         let scan_state = shared.clone();
         runtime.workers.push(
@@ -667,6 +672,13 @@ impl Runtime {
         };
         events.0 = false;
         let drained: Vec<_> = events.1.drain(..).collect();
+        drop(events);
+        if let Some(ticket) = drained.iter().rev().find_map(|event| match event {
+            Event::WorkspaceUserActionFinished { ticket, .. } => Some(*ticket),
+            _ => None,
+        }) {
+            self.reap_workspace_action(ticket);
+        }
         if drained.iter().any(|event| {
             matches!(
                 event,
@@ -753,41 +765,65 @@ impl Runtime {
     }
 
     pub fn workspace_user(&mut self, request: WorkspaceUserRequest) -> bool {
+        let slot = self
+            .workspace_user_worker
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.shared.stopping.load(Ordering::Acquire)
             || self.update_busy.load(Ordering::Acquire)
-            || self
-                .workspace_user_worker
+            || slot
                 .as_ref()
-                .is_some_and(|worker| !worker.is_finished())
+                .is_some_and(|worker| !worker.thread.is_finished())
         {
             return false;
         }
-        if let Some(worker) = self.workspace_user_worker.take() {
-            let _ = worker.join();
+        if let Some(worker) = slot.take() {
+            let _ = worker.thread.join();
         }
         // A long batch or shortcut sequence cannot block the Launcher action
         // queue. Permit one in-flight action and release the thread on completion.
         let shared = self.shared.clone();
-        self.workspace_user_worker = std::thread::Builder::new()
+        let ticket = request.ticket;
+        *slot = std::thread::Builder::new()
             .name("velo-workspace-action".into())
             .spawn(move || {
-                let result = workspace_actions::execute_user(
-                    &request.action,
-                    request.target,
-                    request.owner,
-                    || {
-                        shared.stopping.load(Ordering::Acquire)
-                            || request.epoch.load(Ordering::Acquire) != request.generation
-                    },
-                );
+                let WorkspaceUserRequest {
+                    action,
+                    target,
+                    owner,
+                    epoch,
+                    generation,
+                    ..
+                } = request;
+                let kind = action.action.kind();
+                let result = workspace_actions::execute_user(&action, target, owner, || {
+                    shared.stopping.load(Ordering::Acquire)
+                        || epoch.load(Ordering::Acquire) != generation
+                });
+                drop(action);
+                drop(epoch);
                 shared.event(Event::WorkspaceUserActionFinished {
-                    kind: request.action.action.kind(),
-                    ticket: request.ticket,
+                    kind,
+                    ticket,
                     result,
                 });
             })
-            .ok();
-        self.workspace_user_worker.is_some()
+            .ok()
+            .map(|thread| WorkspaceWorker { ticket, thread });
+        slot.is_some()
+    }
+
+    fn reap_workspace_action(&self, ticket: i32) {
+        let mut slot = self
+            .workspace_user_worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The action has already released its request and target. Drop the
+        // handle without joining the worker while it finishes its notification.
+        // An older completion can be queued when the next action starts.
+        if slot.as_ref().is_some_and(|worker| worker.ticket == ticket) {
+            slot.take();
+        }
     }
     pub fn launch_group(
         &self,
@@ -877,8 +913,13 @@ impl Runtime {
     }
     pub fn stop(&mut self) {
         self.shared.stopping.store(true, Ordering::Release);
-        if let Some(worker) = self.workspace_user_worker.take() {
-            let _ = worker.join();
+        if let Some(worker) = self
+            .workspace_user_worker
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let _ = worker.thread.join();
         }
         // Dropping the reply wakes a launch even if its prompt never reached the UI.
         if let Ok(mut pending) = self.shared.system_answer.lock() {
@@ -2215,6 +2256,57 @@ mod tests {
         dual.enabled = false;
         manage(&shared, Manage::SaveWorkspace(Box::new(dual))).unwrap();
         assert_eq!(fs::read_dir(backups).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn workspace_action_completion_releases_its_worker_and_request() {
+        use crate::core::workspace::user_actions::{Action, UserAction};
+
+        let directory = tempfile::tempdir().unwrap();
+        let (notify, ready) = std::sync::mpsc::channel();
+        let mut runtime = Runtime::start(directory.path(), move || {
+            let _ = notify.send(());
+        })
+        .unwrap();
+        let epoch = Arc::new(AtomicU64::new(1));
+        assert!(runtime.workspace_user(WorkspaceUserRequest {
+            action: UserAction {
+                label: "cancelled".into(),
+                description: String::new(),
+                icon: String::new(),
+                action: Action::InsertText {
+                    text: "text".into(),
+                },
+                unknown: Default::default(),
+            },
+            target: None,
+            owner: 0,
+            epoch: epoch.clone(),
+            generation: 0,
+            ticket: 1,
+        }));
+        runtime.reap_workspace_action(0);
+        assert!(runtime.workspace_user_worker.lock().unwrap().is_some());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if runtime.drain().iter().any(|event| {
+                matches!(
+                    event,
+                    Event::WorkspaceUserActionFinished {
+                        ticket: 1,
+                        result: Err(workspace_action::Failure::Cancelled),
+                        ..
+                    }
+                )
+            }) {
+                break;
+            }
+            ready
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+        }
+        assert_eq!(Arc::strong_count(&epoch), 1);
+        assert!(runtime.workspace_user_worker.lock().unwrap().is_none());
     }
 
     #[test]

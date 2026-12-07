@@ -96,7 +96,7 @@ pub struct Controller {
     pending: RefCell<Option<Prepared>>,
     editor: Editor,
     dual: dual::Dual,
-    execution_epoch: Arc<AtomicU64>,
+    execution_epoch: RefCell<Option<Arc<AtomicU64>>>,
     launcher: slint::Weak<AppWindow>,
     business: Weak<crate::business::Controller>,
     window: RefCell<Option<WorkspaceWindow>>,
@@ -122,7 +122,7 @@ impl Controller {
             pending: RefCell::new(None),
             editor: Editor::default(),
             dual: dual::Dual::default(),
-            execution_epoch: Arc::default(),
+            execution_epoch: RefCell::default(),
             launcher: launcher.as_weak(),
             business,
             window: RefCell::new(None),
@@ -249,7 +249,7 @@ impl Controller {
     }
 
     fn apply_bindings(&self, prepared: Prepared) {
-        self.execution_epoch.fetch_add(1, Ordering::AcqRel);
+        self.cancel_execution();
         let enabled = prepared.enabled;
         self.hide("settings_changed", true);
         let old = self.bindings.borrow_mut().commit(prepared);
@@ -260,6 +260,8 @@ impl Controller {
                 || app.get_workspace_recording()
         }));
         if !enabled {
+            self.execution_epoch.take();
+            self.editor.set_test_target(None);
             self.window.borrow_mut().take();
             self.native.set(None);
             self.region.set(None);
@@ -295,7 +297,7 @@ impl Controller {
             .bindings
             .borrow()
             .prepare(&config, self.launcher.clone())?;
-        self.execution_epoch.fetch_add(1, Ordering::AcqRel);
+        self.cancel_execution();
         if self
             .business
             .upgrade()
@@ -323,6 +325,12 @@ impl Controller {
         self.log("workspace_hotkey_error", &format!("error={error}"));
         if !self.diagnostics {
             eprintln!("{message}");
+        }
+    }
+
+    fn cancel_execution(&self) {
+        if let Some(epoch) = self.execution_epoch.borrow().as_ref() {
+            epoch.fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -433,14 +441,22 @@ impl Controller {
         let view = window.as_weak();
         let weak = Rc::downgrade(self);
         slint::spawn_local(async move {
-            let Some(view) = view.upgrade() else { return };
-            let native = view
-                .window()
-                .winit_window()
-                .await
-                .as_deref()
-                .ok()
-                .and_then(native_window);
+            if !weak
+                .upgrade()
+                .is_some_and(|controller| controller.state.borrow().is_opening(generation))
+            {
+                return;
+            }
+            let native = {
+                let Some(window) = view.upgrade() else { return };
+                window
+                    .window()
+                    .winit_window()
+                    .await
+                    .as_deref()
+                    .ok()
+                    .and_then(native_window)
+            };
             // Winit can still be registering the new HWND when this future resolves.
             Timer::single_shot(Duration::ZERO, move || {
                 let Some(controller) = weak.upgrade() else {
@@ -449,6 +465,7 @@ impl Controller {
                 if !controller.state.borrow().is_opening(generation) {
                     return;
                 }
+                let Some(view) = view.upgrade() else { return };
                 if let Err(error) = controller.reveal(&view, native, layout, trigger, cold) {
                     controller.hide("reveal_error", false);
                     controller.log(
@@ -681,7 +698,7 @@ impl Controller {
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        self.execution_epoch.fetch_add(1, Ordering::AcqRel);
+        self.cancel_execution();
     }
 }
 
