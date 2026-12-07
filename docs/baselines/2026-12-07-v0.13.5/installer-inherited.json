@@ -1,0 +1,12 @@
+{
+  "ClonedFrom": "v0.13.4",
+  "InheritedAtUtc": "2026-12-07T14:15:00Z",
+  "MachineInstallerSHA256": "818D5F24F5A80CEA7AF37A404F30268936BDF43AF91A9960577278005FA3EC80",
+  "InstallerDefinitionSHA256": "8C639352CA73CF99572D3E2C5B863F3A5C06CCDAD1F60BA68478ABD5CF9517A4",
+  "NSISVersion": "3.13",
+  "PriorAcceptanceCommit": "375ae5fdeb7ae298940d4f2e198638efb373e183",
+  "PriorEvidence": "docs/baselines/2026-12-01-v0.13.4/README.md",
+  "PriorAcceptancePassed": true,
+  "CurrentRoundMachineAcceptanceExecuted": false,
+  "Scope": "The embedded installer script and NSIS definition are byte-identical to the previously accepted v0.13.4 sources. No new isolated-guest transaction was run for v0.13.5. Physical UAC, IME, mixed DPI and other machines are not claimed by inheritance."
+}

@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.5 candidate for the settings redesign, Workspace lifecycle changes and launch group elevation. Release acceptance and license review are pending.",
-  "Evidence": "",
-  "LicenseReview": "",
+  "Scope": "Velo 0.13.5 passed locked-toolchain Windows 11 x64 desktop verification for both renderers, Software portable startup and directory relocation, license review and Workspace-disabled resource checks. The installer script and NSIS definition are byte-identical to the previously accepted v0.13.4 sources; no new isolated-guest transaction is claimed for v0.13.5. Physical UAC, IME, mixed DPI and other machines remain outside this round.",
+  "Evidence": "docs/baselines/2026-12-07-v0.13.5/README.md",
+  "LicenseReview": "docs/baselines/2026-12-07-v0.13.5/README.md",
   "ReleaseTag": "v0.13.5",
-  "G4Passed": false,
-  "RedistributionCleared": false,
-  "PublicReleaseApproved": false,
-  "Approval": "Public distribution approval for v0.13.5 is pending.",
-  "ReleaseEvidence": ""
+  "G4Passed": true,
+  "RedistributionCleared": true,
+  "PublicReleaseApproved": true,
+  "Approval": "Repository owner explicitly requested publication of v0.13.5 on 2026-12-07 (Asia/Shanghai). Both renderer desktop checks, portable candidate checks, Workspace-disabled checks and license review completed before this approval was recorded.",
+  "ReleaseEvidence": "docs/baselines/2026-12-07-v0.13.5/README.md"
 }
