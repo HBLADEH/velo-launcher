@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.4 passed locked-toolchain Windows 11 x64 desktop verification for both renderers, Software portable startup and data relocation, license review, and isolated Windows Server 2025 x64 installer transaction and directory validation checks using synthetic payloads and a separate NTFS volume. Installer wizard screenshots, physical UAC, IME, mixed DPI and other machines are not covered by this round.",
-  "Evidence": "docs/baselines/2026-12-01-v0.13.4/README.md",
-  "LicenseReview": "docs/baselines/2026-12-01-v0.13.4/README.md",
-  "ReleaseTag": "v0.13.4",
-  "G4Passed": true,
-  "RedistributionCleared": true,
-  "PublicReleaseApproved": true,
-  "Approval": "Repository owner explicitly selected publication of patch release v0.13.4 on 2026-12-01 (Asia/Shanghai). Both renderer desktop checks, isolated installer acceptance and license review completed within the documented scope before this approval was recorded.",
-  "ReleaseEvidence": "docs/baselines/2026-12-01-v0.13.4/README.md"
+  "Scope": "Velo 0.13.5 candidate for the settings redesign, Workspace lifecycle changes and launch group elevation. Release acceptance and license review are pending.",
+  "Evidence": "",
+  "LicenseReview": "",
+  "ReleaseTag": "v0.13.5",
+  "G4Passed": false,
+  "RedistributionCleared": false,
+  "PublicReleaseApproved": false,
+  "Approval": "Public distribution approval for v0.13.5 is pending.",
+  "ReleaseEvidence": ""
 }
