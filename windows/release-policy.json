@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.6 passed locked-toolchain Windows 11 x64 desktop verification, native pin drag and focus-loss regression checks for both renderers, and dependency license review. Installer and NSIS inputs are unchanged and retain the v0.13.4 guest acceptance scope.",
-  "Evidence": "docs/baselines/2026-12-09-v0.13.6/README.md",
+  "Scope": "Velo 0.13.7 release candidate pending verification.",
+  "Evidence": "docs/baselines/2026-12-10-v0.13.7/README.md",
   "LicenseReview": "docs/baselines/2026-12-09-v0.13.6/README.md",
-  "ReleaseTag": "v0.13.6",
-  "G4Passed": true,
+  "ReleaseTag": "v0.13.7",
+  "G4Passed": false,
   "RedistributionCleared": true,
   "PublicReleaseApproved": true,
-  "Approval": "Repository owner explicitly selected public publication of v0.13.6 on 2026-12-09 (Asia/Shanghai).",
-  "ReleaseEvidence": "docs/baselines/2026-12-09-v0.13.6/README.md"
+  "Approval": "Repository owner requested pushing the next release tag on 2026-12-10 (Asia/Shanghai).",
+  "ReleaseEvidence": "docs/baselines/2026-12-10-v0.13.7/README.md"
 }
