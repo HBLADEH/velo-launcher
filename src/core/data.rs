@@ -22,6 +22,9 @@ pub struct ApplicationLibrary {
     /// Order of home pins by ID, including pins owned by the launch group store.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pin_order: Vec<String>,
+    /// Launch counts at the time items were dismissed from the home recommendations.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub frequent_dismissals: BTreeMap<String, i64>,
     #[serde(flatten)]
     pub unknown: UnknownFields,
 }

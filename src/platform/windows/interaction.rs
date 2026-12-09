@@ -28,6 +28,7 @@ pub const BROWSE_FOLDER: i32 = 9;
 pub const BROWSE_BATCH: i32 = 10;
 pub const FILE_PIN_FOLDER: i32 = 4;
 pub const FILE_UNPIN_FOLDER: i32 = 5;
+pub const APPLICATION_DISMISS_FREQUENT: i32 = 5;
 
 pub fn new_group_id() -> Option<String> {
     let mut id = windows_sys::core::GUID::from_u128(0);
@@ -266,7 +267,7 @@ unsafe fn menu(owner: HWND) -> Completion {
 
 /// Only an existing catalog item can reach this worker. Return a command; no
 /// menu selection performs disk writes or launches before the UI accepts it.
-pub fn application_menu(owner: isize, item: &AppItem) -> i32 {
+pub fn application_menu(owner: isize, item: &AppItem, can_dismiss_frequent: bool) -> i32 {
     let owner = owner as HWND;
     // SAFETY: UI retains owner and suppresses hide/quit for this interaction.
     // All Win32 objects are created/destroyed on this temporary worker thread.
@@ -338,6 +339,15 @@ pub fn application_menu(owner: isize, item: &AppItem) -> i32 {
                 MF_STRING | if enabled { 0 } else { MF_GRAYED },
                 id,
                 wide(label).as_ptr(),
+            );
+        }
+        if can_dismiss_frequent {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                APPLICATION_DISMISS_FREQUENT as usize,
+                wide("移出常用").as_ptr(),
             );
         }
         let mut point = POINT::default();

@@ -152,6 +152,7 @@ pub enum Manage {
     SaveWorkspace(Box<WorkspaceConfig>),
     Pin(String, bool),
     MovePin { id: String, target: String },
+    DismissFrequent(String),
     SetFolderPinned(PathBuf, bool),
     Import(Vec<PathBuf>),
     Delete(String),
@@ -552,6 +553,7 @@ impl Runtime {
                                     }
                                     Manage::Pin(..) | Manage::SetFolderPinned(..) => "pin",
                                     Manage::MovePin { .. } => "reorder_pin",
+                                    Manage::DismissFrequent(_) => "dismiss_frequent",
                                     Manage::Backup => "backup",
                                     Manage::OpenBackups(_) => "open_backups",
                                 };
@@ -1087,6 +1089,23 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 Ok(next)
             })?;
             "已保存固定顺序".into()
+        }
+        Manage::DismissFrequent(id) => {
+            if snapshot.catalog.item(&id).is_none() {
+                return Err(DataError::new(
+                    "dismiss frequent item",
+                    "item no longer available",
+                ));
+            }
+            let launch_count = snapshot.history.launch_count(&id);
+            store.library.update(|library| {
+                let mut next = library.clone();
+                next.frequent_dismissals
+                    .retain(|id, count| *count == snapshot.history.launch_count(id));
+                next.frequent_dismissals.insert(id, launch_count);
+                Ok(next)
+            })?;
+            "已移出常用项目。再次打开后可重新参与排序".into()
         }
         Manage::SetFolderPinned(path, pinned) => {
             let id = library::folder_id(&path)?;
@@ -2016,6 +2035,56 @@ mod tests {
             pin_ids(&reopened),
             [app.id.as_str(), folder_id.as_str(), group_id.as_str()]
         );
+    }
+
+    #[test]
+    fn dismissing_a_frequent_item_survives_restart_until_a_successful_launch() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "application";
+        storage::write(&directory.path().join("index.json"), &cache(id)).unwrap();
+        let runtime = shared(directory.path());
+        initialize(&runtime).unwrap();
+        let instant = now();
+        let home = |runtime: &Shared| {
+            let snapshot = runtime.snapshot().unwrap().unwrap();
+            snapshot.catalog.home(&snapshot.history, instant).unwrap()
+        };
+        let is_frequent =
+            |runtime: &Shared| home(runtime).frequent.iter().any(|item| item.id == id);
+        assert!(is_frequent(&runtime));
+        manage(&runtime, Manage::DismissFrequent(id.into())).unwrap();
+        assert!(!is_frequent(&runtime));
+
+        let reopened = shared(directory.path());
+        initialize(&reopened).unwrap();
+        assert!(!is_frequent(&reopened));
+        let snapshot = reopened.snapshot().unwrap().unwrap();
+        assert!(snapshot.history.0.is_empty());
+        assert!(
+            snapshot
+                .catalog
+                .search(id, &snapshot.config, &snapshot.history, instant)
+                .unwrap()
+                .iter()
+                .any(|result| result.item.id == id)
+        );
+
+        manage(&reopened, Manage::Pin(id.into(), true)).unwrap();
+        assert_eq!(home(&reopened).pinned[0].id, id);
+        manage(&reopened, Manage::Pin(id.into(), false)).unwrap();
+        assert!(!is_frequent(&reopened));
+
+        let store = reopened.store.get().unwrap();
+        store
+            .history
+            .record_success(id, id, instant.fixed_offset())
+            .unwrap();
+        reopened.publish(snapshot.cache.clone()).unwrap();
+        assert!(is_frequent(&reopened));
+        let learned = store.history.snapshot().unwrap();
+        manage(&reopened, Manage::DismissFrequent(id.into())).unwrap();
+        assert!(!is_frequent(&reopened));
+        assert_eq!(store.history.snapshot().unwrap(), learned);
     }
 
     #[test]

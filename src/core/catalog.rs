@@ -27,6 +27,7 @@ pub struct Catalog {
     application_count: usize,
     tools: Vec<Arc<AppItem>>,
     pinned: Vec<Arc<AppItem>>,
+    frequent_dismissals: BTreeMap<String, i64>,
 }
 
 impl Catalog {
@@ -117,6 +118,7 @@ impl Catalog {
             items,
             tools,
             pinned,
+            frequent_dismissals: library.frequent_dismissals.clone(),
         }
     }
 
@@ -254,17 +256,18 @@ impl Catalog {
         frequent.extend(
             self.group_index
                 .items()
-                .filter(|item| {
-                    history
-                        .0
-                        .get(&item.id)
-                        .is_some_and(|entry| entry.launch_count > 0)
-                })
+                .filter(|item| history.launch_count(&item.id) > 0)
                 .cloned(),
         );
         // Personal history precedes cold-start priority, independently of the
         // search history setting; stable ties retain the search baseline order.
-        frequent.retain(|item| !ids.contains(item.id.as_str()));
+        frequent.retain(|item| {
+            !ids.contains(item.id.as_str())
+                && !self
+                    .frequent_dismissals
+                    .get(&item.id)
+                    .is_some_and(|&count| count == history.launch_count(&item.id))
+        });
         frequent.sort_by(|a, b| weight(&b.id).total_cmp(&weight(&a.id)));
         frequent.truncate(frequent_limit);
         let mut tools: Vec<_> = self

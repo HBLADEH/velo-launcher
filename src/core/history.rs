@@ -10,6 +10,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 impl History {
+    pub(super) fn launch_count(&self, id: &str) -> i64 {
+        self.0.get(id).map_or(0, |entry| entry.launch_count)
+    }
+
     pub fn record(&self, id: &str, query: &str, now: DateTime<FixedOffset>) -> Result<Self> {
         self.record_batch([id], query, now)
     }

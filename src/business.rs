@@ -680,6 +680,7 @@ impl Controller {
                                 "import entries" => "每次最多导入 100 个项目，请减少预览后重试",
                                 "add home pin" => "首页最多固定 200 项，请取消一项固定后重试",
                                 "reorder home pins" => "固定项目已变化，请重新拖动排序",
+                                "dismiss frequent item" => "该项目已不可用，请刷新后重试",
                                 "pin launch group" => "启动组合已不可用，请返回列表后重试",
                                 "pin folder path" | "read pinned folder" => {
                                     "无法固定文件夹，请检查路径或访问权限后重试"
@@ -1255,6 +1256,10 @@ impl Controller {
         let Some(owner) = owner(&app) else {
             return;
         };
+        let can_dismiss_frequent = app.get_file_active()
+            && app.get_is_home()
+            && !app.get_file_mode()
+            && app.get_frequent_items().iter().any(|item| item.id == id);
         app.set_native_dialog_active(true);
         app.invoke_suspend_input();
         let weak = app.as_weak();
@@ -1263,7 +1268,7 @@ impl Controller {
         let started = std::thread::Builder::new()
             .name("velo-item-interaction".into())
             .spawn(move || {
-                let result = interaction::application_menu(owner, &item);
+                let result = interaction::application_menu(owner, &item, can_dismiss_frequent);
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     app.invoke_application_menu_completed(id.into(), result)
                 });
@@ -1283,6 +1288,9 @@ impl Controller {
             2 => self.choose(id, Action::OpenDirectory),
             3 => self.choose(id, Action::RunAsAdmin),
             4 => self.toggle_pin(id),
+            interaction::APPLICATION_DISMISS_FREQUENT => {
+                self.manage(Manage::DismissFrequent(id.into()))
+            }
             -1 => app.set_selection_notice("无法打开菜单，请重试".into()),
             _ => {}
         }
