@@ -24,7 +24,7 @@ Velo is an application launcher for **Windows 10 / 11 x64**, built with **Rust +
 
 The native UI and application logic run in a single process. Settings, the app index and usage history stay on your computer. Choose a list or icon grid and a light or dark theme. This page accompanies the [primary Chinese documentation](README.md).
 
-> **v0.13.5** redesigns Settings, moves Workspace editing to a dedicated page, and releases background resources when Workspace is disabled. Launch groups can share a single elevation prompt. Installers are currently unsigned. [v0.13.5 release notes (Chinese)](docs/releases/0.13.5.md)
+> **v0.13.6** lets you drag pinned items on home to reorder them and adds a setting to keep Velo open on focus loss. The setting is off by default. Installers are currently unsigned. [v0.13.6 release notes (Chinese)](docs/releases/0.13.6.md)
 
 ## Screenshots
 
