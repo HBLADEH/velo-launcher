@@ -1,10 +1,10 @@
 //! Opt-in component integration checks; synthetic events are not native IME proof.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use slint::platform::{Key, PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, Model};
+use slint::{ComponentHandle, LogicalPosition, Model, VecModel};
 
 use crate::{AppWindow, confirmations};
 
@@ -215,6 +215,83 @@ pub fn run(app: &AppWindow, confirmations: &confirmations::Controller) -> Result
         "unicode_query_normalization",
     )?;
     check_confirmation(app, confirmations)?;
+    app.invoke_clear_input();
+    check_pinned_drag(app)?;
+    Ok(())
+}
+
+fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
+    let pinned = app.get_pinned_items();
+    let columns = app.get_grid_columns();
+    let entries = (0..=columns).map(|index| crate::LauncherItem {
+        id: format!("pin-{index}").into(),
+        name: format!("Pin {index}").into(),
+        pinned: true,
+        ..Default::default()
+    });
+    app.set_pinned_items(Rc::new(VecModel::from(entries.collect::<Vec<_>>())).into());
+    app.set_home_scroll_y(0.0);
+    app.set_business_enabled(true);
+
+    let chosen = Rc::new(Cell::new(0));
+    let click_count = chosen.clone();
+    app.on_item_chosen(move |_| click_count.set(click_count.get() + 1));
+    let moved = Rc::new(RefCell::new(None));
+    let move_result = moved.clone();
+    app.on_pinned_item_moved(move |id, target| {
+        *move_result.borrow_mut() = Some((id, target));
+        true
+    });
+
+    let source = LogicalPosition::new(70.0, 240.0);
+    let destination = LogicalPosition::new(source.x, source.y + 96.0);
+    let start_drag = || {
+        app.window().dispatch_event(WindowEvent::PointerPressed {
+            position: source,
+            button: PointerEventButton::Left,
+        });
+        move_pointer(app, destination.x, destination.y);
+    };
+    let release = |position| {
+        app.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+
+    start_drag();
+    press(app, Key::Escape);
+    move_pointer(app, source.x, source.y);
+    release(source);
+    check(
+        moved.borrow().is_none() && chosen.get() == 0,
+        "escape_cancels_pin_drag_without_opening_tile",
+    )?;
+
+    start_drag();
+    let outside = LogicalPosition::new(source.x, 167.0);
+    move_pointer(app, outside.x, outside.y);
+    release(outside);
+    check(
+        moved.borrow().is_none() && chosen.get() == 0,
+        "pin_drag_outside_grid_is_cancelled",
+    )?;
+
+    start_drag();
+    release(destination);
+    check(
+        moved
+            .borrow()
+            .as_ref()
+            .is_some_and(|(from, to)| from == "pin-0" && to == &format!("pin-{columns}"))
+            && chosen.get() == 0,
+        "pin_drag_reorders_across_rows_without_opening_tile",
+    )?;
+    app.invoke_finish_pin_reorder();
+    click(app, source.x, source.y);
+    check(chosen.get() == 1, "pinned_tile_still_opens_on_click")?;
+    app.set_business_enabled(false);
+    app.set_pinned_items(pinned);
     app.invoke_clear_input();
     Ok(())
 }

@@ -274,6 +274,9 @@ export component ContentScroll inherits Rectangle {
     in-out property <length> content-y <=> flick.content-y;
     out property <length> visible-width: root.width - (root.reserve-scrollbar && root.maximum > 0px ? 15px : 0px);
     private property <length> maximum: max(0px, root.content-height - root.height);
+    public function scroll-by(delta: length) {
+        root.content-y = max(-root.maximum, min(0px, root.content-y + delta));
+    }
     public function ensure-visible(top: length, item-height: length) {
         if top < -root.content-y {
             root.content-y = max(-root.maximum, min(0px, -top));
@@ -295,10 +298,10 @@ export component ContentScroll inherits Rectangle {
         TouchArea {
             enabled: root.enabled;
             clicked => {
-                root.content-y = max(-root.maximum, min(0px, root.content-y + (self.mouse-y < thumb.y ? root.height * 0.85 : -root.height * 0.85)));
+                root.scroll-by(self.mouse-y < thumb.y ? root.height * 0.85 : -root.height * 0.85);
             }
             scroll-event(event) => {
-                root.content-y = max(-root.maximum, min(0px, root.content-y + event.delta-y));
+                root.scroll-by(event.delta-y);
                 return accept;
             }
         }
@@ -350,16 +353,23 @@ export component AppTile inherits Rectangle {
     in property <int> order;
     in property <bool> animate-entry: true;
     in property <bool> grid: false;
+    in property <bool> reorderable: false;
+    in property <bool> drag-preview: false;
+    in property <bool> drag-source: false;
     callback hovered(string);
     callback chosen(string);
     callback context-menu(string);
     callback pin-toggled(string);
+    callback drag-started(length, length);
+    callback drag-moved(length, length);
+    callback drag-released(length, length);
+    callback drag-cancelled();
     private property <float> entry: root.entered ? 1 : 0;
-    private property <length> lift: !Theme.reduce-motion && touch.has-hover ? -2px : 0px;
+    private property <length> lift: Theme.reduce-motion ? 0px : root.drag-preview ? -3px : touch.has-hover ? -2px : 0px;
     private property <length> base-icon-size: root.grid ? Theme.grid-icon-size : Theme.app-icon-size;
     // Bitmaps are prepared at their physical display size to keep small edges crisp.
     private property <length> icon-size: root.item.icon.width == 0 && !Theme.reduce-motion && touch.has-hover ? root.base-icon-size * 1.08 : root.base-icon-size;
-    private property <float> press-scale: !Theme.reduce-motion && touch.pressed ? 0.96 : 1;
+    private property <float> press-scale: Theme.reduce-motion ? 1 : root.drag-preview ? 1.04 : touch.pressed ? 0.96 : 1;
     animate entry {
         duration: Theme.reduce-motion || !root.animate-entry ? 0ms : 360ms;
         delay: Theme.reduce-motion || !root.animate-entry || !root.entered ? 0ms : root.order * 24ms;
@@ -368,7 +378,7 @@ export component AppTile inherits Rectangle {
     animate lift, press-scale { duration: Theme.reduce-motion ? 0ms : 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     animate icon-size { duration: Theme.reduce-motion ? 0ms : 280ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     height: root.grid ? 100px : 89px;
-    opacity: Theme.reduce-motion ? 1 : root.entry;
+    opacity: root.drag-source ? 0 : Theme.reduce-motion ? 1 : root.entry;
     background: transparent;
     Rectangle {
         x: (parent.width - self.width) / 2;
@@ -379,7 +389,9 @@ export component AppTile inherits Rectangle {
         border-width: 1px;
         border-color: root.selected ? Theme.accent-line : transparent;
         background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
-        drop-shadow-blur: root.selected ? 12px : 0px; drop-shadow-offset-y: root.selected ? 3px : 0px; drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: root.drag-preview ? 20px : root.selected ? 12px : 0px;
+        drop-shadow-offset-y: root.drag-preview ? 5px : root.selected ? 3px : 0px;
+        drop-shadow-color: Theme.shadow;
         animate background, border-color { duration: Theme.reduce-motion ? 0ms : 180ms; }
         LauncherIcon {
             width: Theme.reduce-motion ? root.base-icon-size : root.icon-size;
@@ -398,10 +410,37 @@ export component AppTile inherits Rectangle {
             vertical-alignment: top;
         }
     }
-    touch := ResultTouchArea {
-        hovered => { root.hovered(root.item.id); }
-        clicked => { root.chosen(root.item.id); }
-        context-menu => { root.context-menu(root.item.id); }
+    touch := TouchArea {
+        enabled: !root.drag-preview;
+        mouse-cursor: self.dragged ? grabbing : root.reorderable ? grab : pointer;
+        // Keep suppressing the source click if Escape or a page change cancels the drag.
+        private property <bool> dragged;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.dragged = false;
+            } else if event.kind == PointerEventKind.move && self.has-hover && !self.dragged {
+                root.hovered(root.item.id);
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right && !self.dragged {
+                root.context-menu(root.item.id);
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.dragged {
+                self.dragged = false;
+                root.drag-released(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            } else if event.kind == PointerEventKind.cancel && self.dragged {
+                self.dragged = false;
+                root.drag-cancelled();
+            }
+        }
+        moved => {
+            if !root.reorderable || !self.pressed { return; }
+            if !self.dragged && max(abs(self.mouse-x - self.pressed-x), abs(self.mouse-y - self.pressed-y)) >= 6px {
+                self.dragged = true;
+                root.drag-started(self.pressed-x, self.pressed-y);
+            }
+            if self.dragged {
+                root.drag-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => { if !self.dragged { root.chosen(root.item.id); } }
         // The pin target stays inside the tile's hover area while taking its own clicks.
         if root.pinnable: Rectangle {
             visible: root.item.pinned || root.selected || touch.has-hover;
@@ -429,18 +468,67 @@ export component HomeSection inherits Rectangle {
     in property <bool> expandable: false;
     in property <bool> expanded: false;
     in property <int> total-count: root.items.length;
+    in property <bool> reorder-enabled: false;
+    in property <length> viewport-top;
+    in property <length> viewport-bottom;
     callback expansion-toggled();
     callback hovered(string);
     callback chosen(string);
     callback context-menu(string);
     callback pin-toggled(string);
+    callback reordered(string, string) -> bool;
     out property <length> tile-height: 89px;
     private property <length> tile-gap: 7px;
-    public pure function tile-top(index: int) -> length {
-        return 26px + Math.floor(index / root.columns) * (root.tile-height + root.tile-gap);
+    private property <length> grid-top: 26px;
+    private property <length> tile-width: (root.width - (root.columns - 1) * root.tile-gap) / root.columns;
+    private property <int> drag-source: -1;
+    private property <int> pending-target: -1;
+    out property <bool> dragging: root.drag-source >= 0 && root.pending-target < 0;
+    private property <length> pointer-x;
+    private property <length> pointer-y;
+    private property <length> grab-x;
+    private property <length> grab-y;
+    private property <length> grid-x: root.pointer-x - root.absolute-position.x;
+    private property <length> grid-y: root.pointer-y - root.absolute-position.y;
+    private property <bool> pointer-in-viewport: root.grid-x >= 0px && root.grid-x < root.width
+        && root.pointer-y >= root.viewport-top && root.pointer-y < root.viewport-bottom;
+    private property <int> drop-target: root.dragging && root.pointer-in-viewport ? root.slot-at(root.grid-x, root.grid-y) : -1;
+    private property <int> preview-target: root.pending-target >= 0 ? root.pending-target
+        : root.drop-target >= 0 ? root.drop-target : root.drag-source;
+    out property <length> drag-scroll: !root.dragging || !root.pointer-in-viewport ? 0px
+        : root.pointer-y < root.viewport-top + 28px ? max(0px, min(12px, root.viewport-top - root.absolute-position.y - root.grid-top))
+        : root.pointer-y > root.viewport-bottom - 28px ? min(0px, max(-12px, root.viewport-bottom - root.absolute-position.y - root.height))
+        : 0px;
+
+    changed items => { root.reset-reorder(); }
+    changed columns => { root.cancel-drag(); }
+    changed reorder-enabled => { if !root.reorder-enabled { root.cancel-drag(); } }
+
+    public function reset-reorder() {
+        root.drag-source = -1;
+        root.pending-target = -1;
     }
+    public function cancel-drag() { if root.dragging { root.reset-reorder(); } }
+    pure function tile-left(index: int) -> length {
+        return Math.mod(index, root.columns) * (root.tile-width + root.tile-gap);
+    }
+    public pure function tile-top(index: int) -> length {
+        return root.grid-top + Math.floor(index / root.columns) * (root.tile-height + root.tile-gap);
+    }
+    pure function slot-at(x: length, y: length) -> int {
+        if y < root.grid-top || y >= root.height { return -1; }
+        let column = Math.floor((x + root.tile-gap / 2) / (root.tile-width + root.tile-gap));
+        let row = Math.floor((y - root.grid-top + root.tile-gap / 2) / (root.tile-height + root.tile-gap));
+        return min(root.items.length - 1, row * root.columns + column);
+    }
+    pure function preview-slot(index: int) -> int {
+        if root.drag-source < index && index <= root.preview-target { return index - 1; }
+        if root.preview-target <= index && index < root.drag-source { return index + 1; }
+        return index;
+    }
+
     height: !root.visible ? 0px
-        : 26px + (root.items.length == 0 && root.empty-message != "" ? 51px
+        : root.grid-top + (root.items.length == 0 && root.empty-message != "" ? 51px
         : Math.ceil(root.items.length / root.columns) * (root.tile-height + root.tile-gap) - root.tile-gap);
     background: transparent;
     Rectangle { x: 2px; y: 3px; width: 3px; height: 11px; border-radius: 2px; background: Theme.accent; }
@@ -458,19 +546,62 @@ export component HomeSection inherits Rectangle {
         border-radius: 8px; border-width: 1px; border-color: Theme.accent-line; background: Theme.surface;
         Text { x: 16px; y: 15px; width: parent.width - 32px; height: 20px; text: root.empty-message; font-size: 11px; color: Theme.muted; }
     }
+    if root.dragging: Rectangle {
+        x: root.tile-left(root.preview-target); y: root.tile-top(root.preview-target);
+        width: root.tile-width; height: root.tile-height;
+        border-radius: 12px; border-width: 1px; border-color: Theme.accent-line;
+        background: Theme.hover;
+    }
     for item[index] in root.items: AppTile {
-        width: (parent.width - (root.columns - 1) * root.tile-gap) / root.columns;
-        x: self.order * (self.width + root.tile-gap);
-        y: root.tile-top(index);
+        private property <int> slot: root.preview-slot(index);
+        width: root.tile-width;
+        x: root.tile-left(self.slot); y: root.tile-top(self.slot);
+        animate x, y { duration: Theme.reduce-motion || !root.reorder-enabled ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         height: root.tile-height;
         item: item;
         selected: root.selected-id == item.id;
         entered: root.entered;
         order: Math.mod(index, root.columns);
+        reorderable: root.reorder-enabled && root.items.length > 1;
+        // The captured tile keeps its original hit area while a copy follows the pointer.
+        drag-source: index == root.drag-source;
+        drag-started(x, y) => {
+            root.drag-source = index;
+            root.grab-x = x;
+            root.grab-y = y;
+            root.hovered(item.id);
+        }
+        drag-moved(x, y) => {
+            if index == root.drag-source && root.dragging {
+                root.pointer-x = x;
+                root.pointer-y = y;
+            }
+        }
+        drag-released(x, y) => {
+            if index != root.drag-source || !root.dragging { return; }
+            root.pointer-x = x;
+            root.pointer-y = y;
+            let target = root.drop-target;
+            if root.reorder-enabled && target >= 0 && target != index {
+                root.pending-target = target;
+                if root.reordered(item.id, root.items[target].id) { return; }
+            }
+            root.reset-reorder();
+        }
+        drag-cancelled => { if index == root.drag-source { root.cancel-drag(); } }
         hovered(id) => { root.hovered(id); }
         chosen(id) => { root.chosen(id); }
         context-menu(id) => { root.context-menu(id); }
         pin-toggled(id) => { root.pin-toggled(id); }
+    }
+    if root.drag-source >= 0 && root.drag-source < root.items.length: AppTile {
+        x: root.dragging ? root.grid-x - root.grab-x : root.tile-left(root.pending-target);
+        y: root.dragging ? root.grid-y - root.grab-y : root.tile-top(root.pending-target);
+        animate x, y { duration: Theme.reduce-motion || root.dragging ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        width: root.tile-width; height: root.tile-height;
+        item: root.items[root.drag-source];
+        drag-preview: true;
+        selected: true; entered: true; animate-entry: false; pinnable: false;
     }
 }
 

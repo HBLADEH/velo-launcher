@@ -151,6 +151,7 @@ pub enum Manage {
     Save(Config),
     SaveWorkspace(Box<WorkspaceConfig>),
     Pin(String, bool),
+    MovePin { id: String, target: String },
     SetFolderPinned(PathBuf, bool),
     Import(Vec<PathBuf>),
     Delete(String),
@@ -550,6 +551,7 @@ impl Runtime {
                                         "group_pin"
                                     }
                                     Manage::Pin(..) | Manage::SetFolderPinned(..) => "pin",
+                                    Manage::MovePin { .. } => "reorder_pin",
                                     Manage::Backup => "backup",
                                     Manage::OpenBackups(_) => "open_backups",
                                 };
@@ -1076,6 +1078,15 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 "已取消固定"
             }
             .into()
+        }
+        Manage::MovePin { id, target } => {
+            let order = snapshot.catalog.pin_order_after_move(&id, &target)?;
+            store.library.update(|library| {
+                let mut next = library.clone();
+                next.pin_order = order;
+                Ok(next)
+            })?;
+            "已保存固定顺序".into()
         }
         Manage::SetFolderPinned(path, pinned) => {
             let id = library::folder_id(&path)?;
@@ -1931,6 +1942,79 @@ mod tests {
                 .pinned_ids()
                 .count(),
             0
+        );
+    }
+
+    #[test]
+    fn mixed_home_pin_order_survives_restart_and_a_failed_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("application-library.json");
+        let app = cache("application").apps.unwrap().remove(0);
+        storage::write(
+            &path,
+            &ApplicationLibrary::empty().with_new_pin(&app).unwrap(),
+        )
+        .unwrap();
+        let runtime = shared(directory.path());
+        initialize(&runtime).unwrap();
+        let group = Group {
+            id: "group:synthetic".into(),
+            name: "组合".into(),
+            members: ["application", "another"]
+                .map(|id| launch_groups::Member {
+                    app_id: id.into(),
+                    display_name: id.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Group::default()
+        };
+        let group_id = group.id.clone();
+        manage(&runtime, Manage::SaveGroup(group)).unwrap();
+        manage(&runtime, Manage::Pin(group_id.clone(), true)).unwrap();
+        let pin_ids = |runtime: &Shared| {
+            let snapshot = runtime.snapshot().unwrap().unwrap();
+            snapshot
+                .catalog
+                .home(&snapshot.history, now())
+                .unwrap()
+                .pinned
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let move_pin = |id: &str, target: &str| Manage::MovePin {
+            id: id.into(),
+            target: target.into(),
+        };
+        assert_eq!(pin_ids(&runtime), [app.id.as_str(), group_id.as_str()]);
+        manage(&runtime, move_pin(&group_id, &app.id)).unwrap();
+
+        let folder = directory.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let folder_id = library::folder_id(&folder).unwrap();
+        manage(&runtime, Manage::SetFolderPinned(folder, true)).unwrap();
+        let before_move = [group_id.as_str(), app.id.as_str(), folder_id.as_str()];
+        assert_eq!(pin_ids(&runtime), before_move);
+        assert!(manage(&runtime, move_pin(&app.id, "missing")).is_err());
+
+        let before = fs::read(&path).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert!(manage(&runtime, move_pin(&group_id, &folder_id)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(pin_ids(&runtime), before_move);
+        drop(lock);
+        manage(&runtime, move_pin(&group_id, &folder_id)).unwrap();
+
+        let reopened = shared(directory.path());
+        initialize(&reopened).unwrap();
+        assert_eq!(
+            pin_ids(&reopened),
+            [app.id.as_str(), folder_id.as_str(), group_id.as_str()]
         );
     }
 

@@ -103,6 +103,8 @@ The system installation stores data in `%LOCALAPPDATA%\Velo`. Velo saves a snaps
 3. Select a result with the arrow keys and press `Enter`. Use the star button to pin an app to home.
 4. Press `Ctrl+,` to open settings, adjust the hotkey, theme, search preferences or index directories, then save.
 
+Drag cards in the Pinned section on home to reorder them. To keep Velo visible when switching to another window, enable 「失去焦点时保留启动器」 in Settings → General and save.
+
 To add a folder, open “自定义项目” (Custom items) from home, drag the folder into the panel, and import it. Star it for quick access from home. See [Custom items](docs/user-guide.md#自定义项目).
 
 If a custom item cannot be found, Velo offers to remove its library entry and any associated pin. If an item was pinned directly, Velo offers to unpin it.

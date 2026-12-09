@@ -19,6 +19,9 @@ pub struct ApplicationLibrary {
     pub version: i64,
     pub applications: Option<Vec<AppItem>>,
     pub pinned: Option<Vec<AppItem>>,
+    /// Order of home pins by ID, including pins owned by the launch group store.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pin_order: Vec<String>,
     #[serde(flatten)]
     pub unknown: UnknownFields,
 }
@@ -68,10 +71,9 @@ impl ApplicationLibrary {
             items
         });
         Self {
-            version: 1,
             applications: (!applications.is_empty()).then_some(applications),
             pinned,
-            unknown: UnknownFields::new(),
+            ..Self::empty()
         }
     }
 }

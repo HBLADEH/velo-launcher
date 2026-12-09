@@ -99,6 +99,16 @@ impl Catalog {
                 .pinned_ids()
                 .filter_map(|id| group_index.items().find(|item| item.id == id).cloned()),
         );
+        if !library.pin_order.is_empty() {
+            let ranks: BTreeMap<_, _> = library
+                .pin_order
+                .iter()
+                .enumerate()
+                .map(|(rank, id)| (id.as_str(), rank))
+                .collect();
+            // Keep the existing relative order of pins added since the last drag.
+            pinned.sort_by_key(|item| ranks.get(item.id.as_str()).copied().unwrap_or(usize::MAX));
+        }
         Self {
             index: Index::new(items.values().cloned()),
             tool_index: Index::new(tools.iter().cloned()),
@@ -289,6 +299,22 @@ impl Catalog {
             pins.retain(|item| item.id != id);
         }
         Ok(next)
+    }
+
+    pub(super) fn pin_order_after_move(&self, id: &str, target: &str) -> Result<Vec<String>> {
+        let mut order: Vec<_> = self.pinned.iter().map(|item| item.id.clone()).collect();
+        let (Some(from), Some(to)) = (
+            order.iter().position(|pin| pin == id),
+            order.iter().position(|pin| pin == target),
+        ) else {
+            return Err(DataError::new(
+                "reorder home pins",
+                "pin no longer available",
+            ));
+        };
+        let pin = order.remove(from);
+        order.insert(to, pin);
+        Ok(order)
     }
 }
 

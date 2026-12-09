@@ -143,6 +143,10 @@ impl Controller {
                 if self.restart {
                     self.check(app.get_grid_results(), "saved_grid_reloaded")?;
                     self.check(
+                        app.get_keep_open_on_blur(),
+                        "saved_keep_open_on_blur_reloaded",
+                    )?;
+                    self.check(
                         app.get_result_items().row_data(0).is_some_and(|i| i.pinned),
                         "pin_survives_restart",
                     )?;
@@ -179,6 +183,10 @@ impl Controller {
                 )?;
                 app.invoke_show_appearance(true);
                 app.set_settings_tab(0);
+                self.check(
+                    app.get_settings_draft().keep_open_on_blur == app.get_keep_open_on_blur(),
+                    "keep_open_on_blur_draft_matches_saved_setting",
+                )?;
                 app.set_dark_theme(false);
                 self.stage.set(10);
             }
@@ -207,6 +215,7 @@ impl Controller {
                     draft.space = false;
                     draft.updates = false;
                     draft.startup = false;
+                    draft.keep_open_on_blur = true;
                     app.set_settings_draft(draft);
                     app.invoke_settings_save();
                     self.stage.set(24);
@@ -219,6 +228,10 @@ impl Controller {
                 self.check(
                     app.get_hotkey_error().is_empty(),
                     "settings_committed_to_platform_and_store",
+                )?;
+                self.check(
+                    app.get_keep_open_on_blur(),
+                    "keep_open_on_blur_applies_after_save",
                 )?;
                 Self::query(app, "系统");
                 self.stage.set(25);

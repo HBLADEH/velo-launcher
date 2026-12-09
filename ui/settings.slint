@@ -5,7 +5,7 @@ import { WorkspaceEditorState, WorkspaceSettings } from "workspace-settings.slin
 export { LicenseEntry } from "settings-controls.slint";
 
 export struct SettingsDraft {
-    startup: bool, space: bool, maximum: string, fullscreen: bool, everything: bool, everything-executable: string,
+    startup: bool, keep-open-on-blur: bool, space: bool, maximum: string, fullscreen: bool, everything: bool, everything-executable: string,
     theme: int, layout: int, fuzzy: bool, weight: string,
     program-files: bool, noise: bool, directories: string, refresh: string, updates: bool,
 }
@@ -178,13 +178,19 @@ export component SettingsPanel inherits FocusScope {
 
             general := SettingPage {
                 current: root.tab == 0 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
-                PageTitle { width: parent.width; title: "常规"; detail: "选择 Velo 何时启动，以及如何打开搜索结果。"; }
+                PageTitle { width: parent.width; title: "常规"; detail: "设置 Velo 的启动、显示与搜索行为。"; }
                 general-group := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
                     SettingRow {
                         title: "登录 Windows 时启动 Velo";
                         detail: root.portable-distribution ? "免安装版需手动启动。" : "登录后在后台等待呼出快捷键。";
                         SettingSwitch { label: "登录 Windows 时启动 Velo"; checked <=> root.draft.startup; enabled: root.enabled && !root.portable-distribution; }
+                    }
+                    Divider {}
+                    SettingRow {
+                        title: "失去焦点时保留启动器";
+                        detail: "切换到其他窗口时，Velo 仍会保持显示。";
+                        SettingSwitch { label: "失去焦点时保留启动器"; checked <=> root.draft.keep-open-on-blur; enabled: root.enabled; }
                     }
                     Divider {}
                     SettingRow {

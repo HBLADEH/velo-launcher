@@ -174,6 +174,23 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(&controller);
+        app.on_pinned_item_moved(move |id, target| {
+            let Some(controller) = weak.upgrade() else {
+                return false;
+            };
+            let Some(app) = controller.app.upgrade() else {
+                return false;
+            };
+            request_management(
+                &app,
+                &controller.runtime.borrow(),
+                Manage::MovePin {
+                    id: id.to_string(),
+                    target: target.to_string(),
+                },
+            )
+        });
+        let weak = Rc::downgrade(&controller);
         app.on_settings_requested(move || {
             if let Some(controller) = weak.upgrade() {
                 controller.settings();
@@ -395,6 +412,7 @@ impl Controller {
                     self.files.configure(&snapshot.config.everything);
                     app.set_space_launch(snapshot.config.space_launch);
                     app.set_disable_hotkey_fullscreen(snapshot.config.disable_hotkey_fullscreen);
+                    app.set_keep_open_on_blur(snapshot.config.keep_open_on_blur);
                     app.set_custom_items(
                         Rc::new(VecModel::from(
                             snapshot
@@ -615,6 +633,9 @@ impl Controller {
                         }
                         continue;
                     }
+                    if kind == "reorder_pin" {
+                        app.invoke_finish_pin_reorder();
+                    }
                     app.set_management_busy(false);
                     match result {
                         Ok(message) => {
@@ -658,6 +679,7 @@ impl Controller {
                                 }
                                 "import entries" => "每次最多导入 100 个项目，请减少预览后重试",
                                 "add home pin" => "首页最多固定 200 项，请取消一项固定后重试",
+                                "reorder home pins" => "固定项目已变化，请重新拖动排序",
                                 "pin launch group" => "启动组合已不可用，请返回列表后重试",
                                 "pin folder path" | "read pinned folder" => {
                                     "无法固定文件夹，请检查路径或访问权限后重试"
@@ -959,6 +981,7 @@ impl Controller {
         let c = &snapshot.config;
         app.set_settings_draft(SettingsDraft {
             startup: !app.get_portable_distribution() && c.launch_at_startup,
+            keep_open_on_blur: c.keep_open_on_blur,
             space: c.space_launch,
             maximum: c.max_results.to_string().into(),
             fullscreen: c.disable_hotkey_fullscreen,
@@ -1018,6 +1041,7 @@ impl Controller {
         config.refresh_minutes = refresh;
         config.hotkey = app.get_hotkey_draft().to_string();
         config.launch_at_startup = draft.startup;
+        config.keep_open_on_blur = draft.keep_open_on_blur;
         config.space_launch = draft.space;
         config.disable_hotkey_fullscreen = draft.fullscreen;
         config.theme = match draft.theme {
@@ -1387,10 +1411,11 @@ fn download_size(bytes: u64) -> String {
     }
 }
 
-pub(crate) fn request_management(app: &AppWindow, runtime: &Runtime, request: Manage) {
+pub(crate) fn request_management(app: &AppWindow, runtime: &Runtime, request: Manage) -> bool {
     if runtime.manage(request) {
         app.set_management_busy(true);
         app.set_settings_notice("正在保存…".into());
+        true
     } else {
         let notice = "其他操作正在进行，请稍后重试";
         app.set_settings_notice(notice.into());
@@ -1399,6 +1424,7 @@ pub(crate) fn request_management(app: &AppWindow, runtime: &Runtime, request: Ma
         if app.get_groups_open() {
             app.set_group_notice(notice.into());
         }
+        false
     }
 }
 

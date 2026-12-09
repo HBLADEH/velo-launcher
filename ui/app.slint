@@ -135,6 +135,7 @@ export component AppWindow inherits Window {
     out property <bool> licenses-expanded: settings.licenses-expanded;
     pure callback hotkey-parts(string) -> [string];
     callback item-pin-toggled(string);
+    callback pinned-item-moved(string, string) -> bool;
     in property <string> update-message;
     in property <string> update-notes;
     in property <string> update-release-label;
@@ -172,6 +173,7 @@ export component AppWindow inherits Window {
     in-out property <string> hotkey-draft: "Alt+Space";
     in property <bool> hotkey-recording: false;
     in-out property <bool> disable-hotkey-fullscreen: true;
+    in property <bool> keep-open-on-blur: false;
     out property <bool> input-has-focus: input.has-focus;
     out property <bool> has-preedit: input.preedit-text != "";
     in-out property <length> home-scroll-y <=> home.content-y;
@@ -274,6 +276,7 @@ export component AppWindow inherits Window {
         }
     }
     public function suspend-input() { parking-focus.focus(); }
+    public function finish-pin-reorder() { pinned.reset-reorder(); }
     public function settings-geometry() -> [ControlBounds] { return settings.control-bounds(); }
     public function show-licenses(open: bool) { settings.show-licenses(open); }
     public function workspace-save-shortcut(repeat: bool) -> bool {
@@ -403,6 +406,10 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
+            if pinned.dragging {
+                if event.text == Key.Escape { pinned.cancel-drag(); }
+                return accept;
+            }
             if root.key-requested(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta, event.repeat) {
                 return accept;
             }
@@ -509,6 +516,11 @@ export component AppWindow inherits Window {
             opacity: Theme.reduce-motion ? 1 : self.entry;
             x: 0px; y: 79px + (Theme.reduce-motion ? 0px : (1 - self.entry) * 5px); width: parent.width; height: parent.height - 122px;
             content-height: home-body.height;
+            Timer {
+                interval: 16ms;
+                running: pinned.drag-scroll != 0px;
+                triggered => { home.scroll-by(pinned.drag-scroll); }
+            }
             home-body := Rectangle {
                 // Flickable centers an undersized child unless its origin is
                 // explicit; removing a pinned group must not move the heading.
@@ -528,10 +540,17 @@ export component AppWindow inherits Window {
                 pinned := HomeSection {
                     x: 22px; y: 98px; width: parent.width - 44px;
                     title: "已固定"; items: root.pinned-items;
+                    hint: root.business-enabled && root.pinned-items.length > 1 ? "拖动调整顺序" : "";
                     columns: root.grid-columns;
                     visible: root.pinned-items.length > 0;
                     selected-id: root.selected-id;
                     entered: root.presented && root.is-home;
+                    reorder-enabled: root.business-enabled && root.is-home && root.file-active && !root.file-mode
+                        && (!root.lifecycle-enabled || root.native-focused) && !root.native-dialog-active
+                        && !root.confirmation-open && !root.management-busy;
+                    viewport-top: home.absolute-position.y;
+                    viewport-bottom: home.absolute-position.y + home.height;
+                    reordered(id, target) => { return root.pinned-item-moved(id, target); }
                     hovered(id) => { root.selected-id = id; }
                     chosen(id) => { root.item-chosen(id); }
                     context-menu(id) => { root.application-menu(id); }
@@ -666,7 +685,7 @@ export component AppWindow inherits Window {
                     FooterHint { text: root.file-mode ? "打开" : "启动"; }
                     if root.file-mode: FooterHint { text: "Ctrl+↵ 定位"; }
                     FooterKey { width: 28px; label: "Esc"; }
-                    FooterHint { text: root.input-text == "" ? (root.file-mode ? "返回" : "隐藏") : "清空"; }
+                    FooterHint { text: pinned.dragging ? "取消拖动" : root.input-text == "" ? (root.file-mode ? "返回" : "隐藏") : "清空"; }
                 }
                 if !root.file-mode && !root.is-home: ActionButton { width: 70px; height: 22px; text: "自定义项目"; text-size: 12px; flat: true; activated => { root.show-import(true); } }
                 if root.file-mode && root.file-total > root.file-items.length && root.file-items.length < 200: ActionButton { width: 62px; height: 22px; text: "更多结果"; text-size: 12px; flat: true; activated => { root.file-load-more(); } }

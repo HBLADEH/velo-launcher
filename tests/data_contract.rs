@@ -52,6 +52,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         assert!(matches!(data.config_load, ConfigLoad::Existing));
         assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
         assert!(!data.config.snapshot().unwrap().space_launch);
+        assert!(!data.config.snapshot().unwrap().keep_open_on_blur);
         assert_eq!(data.config.snapshot().unwrap().search.history_weight, 1.0);
         assert!(!data.config.snapshot().unwrap().everything.enabled);
     }
@@ -60,6 +61,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         .update(|current| {
             let mut next = current.clone();
             next.theme = "dark".into();
+            next.keep_open_on_blur = true;
             Ok(next)
         })
         .unwrap();
@@ -71,15 +73,13 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         saved["search"]["future_mode"],
         previous["search"]["future_mode"]
     );
-    assert_eq!(
-        DataStore::open(directory.path())
-            .unwrap()
-            .config
-            .snapshot()
-            .unwrap()
-            .theme,
-        "dark"
-    );
+    let reopened = DataStore::open(directory.path())
+        .unwrap()
+        .config
+        .snapshot()
+        .unwrap();
+    assert_eq!(reopened.theme, "dark");
+    assert!(reopened.keep_open_on_blur);
 }
 
 #[test]

@@ -258,6 +258,7 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
     );
     app.set_settings_draft(SettingsDraft {
         startup: false,
+        keep_open_on_blur: false,
         space: true,
         maximum: "8".into(),
         fullscreen: false,

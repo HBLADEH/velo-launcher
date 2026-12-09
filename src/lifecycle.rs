@@ -96,12 +96,18 @@ impl State {
         }
     }
 
-    fn blur(&mut self, owned_foreground: bool, importing: bool, native_dialog: bool) -> Action {
+    fn blur(
+        &mut self,
+        owned_foreground: bool,
+        importing: bool,
+        native_dialog: bool,
+        keep_open_on_blur: bool,
+    ) -> Action {
         if owned_foreground || native_dialog {
             return Action::None;
         }
         self.recording = false;
-        if importing {
+        if importing || keep_open_on_blur {
             return Action::None;
         }
         if !self.closing && self.visible && (self.hotkey_available || self.tray_available) {
@@ -547,18 +553,19 @@ impl Controller {
                     .desktop
                     .as_ref()
                     .is_some_and(desktop::Service::menu_active);
-            let importing = controller
-                .app
-                .upgrade()
-                .is_some_and(|app| app.get_import_open() || app.get_groups_open());
-            let modal = controller
-                .app
-                .upgrade()
-                .is_some_and(|app| app.get_native_dialog_active());
-            let action = controller.state.borrow_mut().blur(owned, importing, modal);
+            let Some(app) = controller.app.upgrade() else {
+                return;
+            };
+            let importing = app.get_import_open() || app.get_groups_open();
+            let modal = app.get_native_dialog_active();
+            let keep_open = app.get_keep_open_on_blur();
+            let action = controller
+                .state
+                .borrow_mut()
+                .blur(owned, importing, modal, keep_open);
             controller.log(
                 "lifecycle_blur_check",
-                &format!("owned_foreground={owned} importing={importing} native_dialog={modal} action={action:?}"),
+                &format!("owned_foreground={owned} importing={importing} native_dialog={modal} keep_open={keep_open} action={action:?}"),
             );
             if !owned {
                 controller.record(false);
@@ -975,9 +982,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(state.hotkey(true, true, true), Action::Record);
-        assert_eq!(state.blur(true, false, false), Action::None);
+        assert_eq!(state.blur(true, false, false, false), Action::None);
         assert!(state.recording);
-        assert_eq!(state.blur(false, false, false), Action::Hide);
+        assert_eq!(state.blur(false, false, false, false), Action::Hide);
         assert!(!state.recording);
         state.transition(false);
         let hidden_generation = state.generation;
@@ -992,7 +999,7 @@ mod tests {
         assert!(!state.visible && state.generation > hidden_generation);
         state.hotkey_available = false;
         state.visible = true;
-        assert_eq!(state.blur(false, false, false), Action::None);
+        assert_eq!(state.blur(false, false, false, false), Action::None);
         state.closing = true;
         assert_eq!(state.complete_startup(), Action::None);
         assert_eq!(state.hotkey(true, false, false), Action::None);
@@ -1026,11 +1033,11 @@ mod tests {
             tray_available: true,
             ..Default::default()
         };
-        assert_eq!(state.blur(false, false, false), Action::Hide);
+        assert_eq!(state.blur(false, false, false, false), Action::Hide);
         state.tray_available = false;
-        assert_eq!(state.blur(false, false, false), Action::None);
+        assert_eq!(state.blur(false, false, false, false), Action::None);
         state.tray_available = true;
-        assert_eq!(state.blur(true, false, false), Action::None);
+        assert_eq!(state.blur(true, false, false, false), Action::None);
     }
 
     #[test]
@@ -1058,13 +1065,29 @@ mod tests {
             recording: true,
             ..Default::default()
         };
-        assert_eq!(state.blur(false, true, false), Action::None);
+        assert_eq!(state.blur(false, true, false, false), Action::None);
         assert!(!state.recording);
-        assert_eq!(state.blur(false, false, true), Action::None);
-        assert_eq!(state.blur(true, false, false), Action::None);
-        assert_eq!(state.blur(false, false, false), Action::Hide);
+        assert_eq!(state.blur(false, false, true, false), Action::None);
+        assert_eq!(state.blur(true, false, false, false), Action::None);
+        assert_eq!(state.blur(false, false, false, false), Action::Hide);
         state.transition(false);
-        assert_eq!(state.blur(false, true, false), Action::None);
+        assert_eq!(state.blur(false, true, false, false), Action::None);
         assert!(!state.visible);
+    }
+
+    #[test]
+    fn keeping_the_launcher_open_on_blur_still_allows_explicit_hide() {
+        let mut state = State {
+            visible: true,
+            hotkey_available: true,
+            tray_available: true,
+            recording: true,
+            ..Default::default()
+        };
+        assert_eq!(state.blur(false, false, false, true), Action::None);
+        assert!(state.visible && !state.recording);
+        assert_eq!(state.hotkey(false, false, false), Action::Hide);
+        assert_eq!(state.tray(), Action::Hide);
+        assert_eq!(state.blur(false, false, false, false), Action::Hide);
     }
 }
