@@ -208,6 +208,14 @@ impl Controller {
                 controller.save();
             }
         });
+        let weak_app = app.as_weak();
+        app.on_copy_text(move |text| {
+            weak_app
+                .upgrade()
+                .as_ref()
+                .and_then(owner)
+                .is_some_and(|hwnd| interaction::copy_text(hwnd, &text))
+        });
         let weak = Rc::downgrade(&controller);
         app.on_application_menu(move |id| {
             if let Some(controller) = weak.upgrade() {

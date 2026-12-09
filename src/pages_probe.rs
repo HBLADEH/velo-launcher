@@ -201,6 +201,27 @@ impl Controller {
                     app,
                     format!("settings-{}-{tab}.png", if dark { "dark" } else { "light" }),
                 )?;
+                if tab == 6 && !dark {
+                    let copy = app
+                        .invoke_settings_geometry()
+                        .iter()
+                        .find(|control| control.name == "copy-qq")
+                        .ok_or("missing QQ group copy button")?;
+                    let copied = Rc::new(Cell::new(false));
+                    let result = Rc::clone(&copied);
+                    // Check the product's pointer path without replacing the desktop clipboard.
+                    app.on_copy_text(move |text| {
+                        let correct = text == "953682831";
+                        result.set(correct);
+                        correct
+                    });
+                    crate::interaction_probe::click(
+                        app,
+                        copy.x + copy.width / 2.0,
+                        copy.y + copy.height / 2.0,
+                    );
+                    self.check(copied.get(), "about_copies_user_qq_group_number")?;
+                }
                 if stage < 23 {
                     app.set_settings_tab(i32::from((tab + 1) % 7));
                     if stage == 16 {

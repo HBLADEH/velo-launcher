@@ -214,6 +214,7 @@ export component AppWindow inherits Window {
     callback launch-finished(bool);
     callback settings-requested();
     callback settings-save();
+    callback copy-text(string) -> bool;
     callback hotkey-committed(string);
     callback application-menu(string);
     callback application-menu-completed(string, int);
@@ -817,6 +818,7 @@ export component AppWindow inherits Window {
             close => { root.go-back-settings(); }
             edit-workspace => { root.show-workspace-editor(true); }
             save => { root.settings-save(); }
+            copy-text(text) => { return root.copy-text(text); }
             choose-everything => { root.file-browse-requested(); }
             record(enabled) => { root.hotkey-record(enabled); }
             manage => { root.import-return-settings = true; root.show-import(true); }

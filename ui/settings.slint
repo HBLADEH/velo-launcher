@@ -74,6 +74,7 @@ export component SettingsPanel inherits FocusScope {
     in property <bool> update-progress-visible;
     in property <string> update-progress-detail;
     private property <bool> licenses-open: false;
+    private property <string> about-action-notice;
     private property <bool> can-save: root.enabled && !root.busy && !root.recording
         && !root.update-busy && !WorkspaceEditorState.busy && !WorkspaceEditorState.recording
         && (!root.workspace-editing || WorkspaceEditorState.draft-open);
@@ -85,6 +86,7 @@ export component SettingsPanel inherits FocusScope {
     out property <bool> licenses-expanded: root.licenses-open;
     callback close(); callback save(); callback record(bool); callback manage(); callback groups(); callback edit-workspace();
     callback choose-everything();
+    callback copy-text(string) -> bool;
     callback refresh(); callback backup(); callback open-backups(); callback check-update(); callback install-update(); callback drag();
 
     focus-on-click: false; focus-on-tab-navigation: false;
@@ -93,7 +95,8 @@ export component SettingsPanel inherits FocusScope {
     public function save-workspace() {
         if root.can-save && root.workspace-editing { WorkspaceEditorState.save(); }
     }
-    changed tab => { root.scroll-y = 0px; root.licenses-open = false; }
+    changed tab => { root.scroll-y = 0px; root.licenses-open = false; root.about-action-notice = ""; }
+    changed enabled => { if !root.enabled { root.about-action-notice = ""; } }
     changed workspace-editing => { root.scroll-y = 0px; }
     changed editor-section => { if root.workspace-editing { root.scroll-y = 0px; } }
 
@@ -108,6 +111,7 @@ export component SettingsPanel inherits FocusScope {
             {name: "weight", x: (body.x + search.x + 1px + weight-row.control-x) / 1px, y: (body.y + body.content-y + search.y + search-group.y + weight-row.y + weight-row.control-y) / 1px, width: weight.width / 1px, height: weight.height / 1px},
             {name: "theme", x: (body.x + appearance.x + 1px + theme-row.control-x) / 1px, y: (body.y + body.content-y + appearance.y + appearance-group.y + theme-row.y + theme-row.control-y) / 1px, width: theme-select.width / 1px, height: theme-select.height / 1px},
             {name: "layout", x: (body.x + appearance.x + 1px + layout-row.control-x) / 1px, y: (body.y + body.content-y + appearance.y + appearance-group.y + layout-row.y + layout-row.control-y) / 1px, width: layout-select.width / 1px, height: layout-select.height / 1px},
+            {name: "copy-qq", x: (copy-qq.absolute-position.x - root.absolute-position.x) / 1px, y: (copy-qq.absolute-position.y - root.absolute-position.y) / 1px, width: copy-qq.width / 1px, height: copy-qq.height / 1px},
             {name: "directories", x: (body.x + index-page.x + directories.x) / 1px, y: (body.y + body.content-y + index-page.y + locations.y + directories.y) / 1px, width: directories.width / 1px, height: directories.height / 1px}
         ];
     }
@@ -164,13 +168,13 @@ export component SettingsPanel inherits FocusScope {
         enabled: root.enabled; x: root.rail-width; y: header.height; width: parent.width - self.x;
         height: max(1px, parent.height - self.y - (root.footer-visible ? actions.height : 0px));
         content-height: root.workspace-editing ? WorkspaceEditorState.section == 0 ? 478px : WorkspaceEditorState.section == 1 ? 487px : WorkspaceEditorState.section == 2 ? 547px : WorkspaceEditorState.action.kind == 2 ? 665px : 559px
-            : 48px + (root.tab == 0 ? general-group.y + general-group.height
+            : (root.tab == 6 ? 36px : 48px) + (root.tab == 0 ? general-group.y + general-group.height
             : root.tab == 1 ? hotkey-detail.y + hotkey-detail.height
             : root.tab == 2 ? appearance-group.y + appearance-group.height
             : root.tab == 3 ? file-detail.y + file-detail.height
             : root.tab == 4 ? refresh-status.y + refresh-status.height
             : root.tab == 5 ? backup-detail.y + backup-detail.height
-            : root.tab == 6 ? about-end.y + about-end.height
+            : root.tab == 6 ? license-details.y + license-details.height
             : workspace-modes.y + workspace-modes.height);
         Rectangle {
             x: 0px; y: 0px; width: body.width; height: body.content-height;
@@ -361,9 +365,23 @@ export component SettingsPanel inherits FocusScope {
 
             SettingPage {
                 current: root.tab == 6 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
-                PageTitle { width: parent.width; title: "关于"; detail: "Velo " + root.product-version + " · Windows 应用启动器"; }
+                PageTitle { width: parent.width; height: 36px; title: "关于"; }
+                brand := Rectangle {
+                    x: 0px; y: 39px; width: parent.width; height: 108px;
+                    border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.surface;
+                    Image { x: (parent.width - self.width) / 2; y: 4px; width: 60px; height: 60px; source: @image-url("assets/logo.png"); image-fit: contain; }
+                    Text {
+                        x: 0px; y: 58px; width: parent.width; height: 25px;
+                        text: "Velo"; font-size: 22px; font-weight: 700; color: Theme.fg; horizontal-alignment: center;
+                    }
+                    Text {
+                        x: 0px; y: 84px; width: parent.width; height: 18px;
+                        text: root.product-version == "" ? "Windows 应用启动器" : "v" + root.product-version + " · Windows 应用启动器";
+                        font-size: 12px; color: Theme.muted; horizontal-alignment: center;
+                    }
+                }
                 update-group := SettingGroup {
-                    x: 0px; y: 78px; width: parent.width;
+                    x: 0px; y: brand.y + brand.height + 10px; width: parent.width;
                     SettingRow {
                         title: "启动后自动检查更新";
                         detail: root.portable-distribution ? "发现新版时可打开发布页下载免安装 ZIP。" : "发现新版时会提示，你可以选择何时下载并安装。";
@@ -377,13 +395,15 @@ export component SettingsPanel inherits FocusScope {
                     }
                 }
                 update-details := Rectangle {
-                    x: 0px; y: update-group.y + update-group.height + 13px; width: parent.width;
+                    visible: root.update-message != "" || root.update-progress-detail != ""
+                        || root.update-available || root.update-progress-visible || root.update-notes != "";
+                    x: 0px; y: update-group.y + update-group.height + (self.visible ? 12px : 0px); width: parent.width;
                     height: release-notes.visible ? release-notes.y + release-notes.height : track.visible ? track.y + track.height : status.height;
                     status := Rectangle {
                         x: 0px; y: 0px; width: parent.width;
-                        height: max(message.preferred-height + detail.preferred-height, install.visible ? install.height : 0px);
+                        height: max(message.height + detail.height, install.visible ? install.height : 0px);
                         message := Text {
-                            x: 0px; y: 0px; width: max(1px, parent.width - (install.visible ? 124px : 0px)); height: self.preferred-height;
+                            x: 0px; y: 0px; width: max(1px, parent.width - (install.visible ? 124px : 0px)); height: root.update-message == "" ? 0px : self.preferred-height;
                             text: root.update-message; wrap: word-wrap; font-size: 13px; color: Theme.muted;
                         }
                         detail := Text {
@@ -425,15 +445,50 @@ export component SettingsPanel inherits FocusScope {
                         }
                     }
                 }
-                licenses-control := ActionButton {
-                    x: 0px; y: update-details.y + update-details.height + 20px; width: 140px; height: 34px;
-                    text: root.licenses-open ? "收起开源许可" : "图标与开源许可"; text-size: 13px; enabled: root.enabled;
-                    accessible-expandable: true; accessible-expanded: root.licenses-open;
-                    accessible-action-expand => { root.licenses-open = true; }
-                    activated => { root.licenses-open = !root.licenses-open; }
+                contacts := Rectangle {
+                    private property <string> qq-group: "953682831";
+                    x: 0px; y: update-details.y + update-details.height + 10px; width: parent.width; height: 102px;
+                    border-radius: 10px; border-width: 1px; border-color: Theme.border; background: Theme.surface;
+                    SettingHeading { x: 16px; y: 9px; text: "联系方式"; }
+                    HorizontalLayout {
+                        x: 16px; y: 35px; width: parent.width - 32px; height: 28px; spacing: 10px; alignment: start;
+                        Text { text: "用户 QQ 群"; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
+                        Text { text: contacts.qq-group; font-size: 14px; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
+                        copy-qq := ActionButton {
+                            width: 76px; height: 28px; text: "复制群号"; text-size: 12px; enabled: root.enabled;
+                            activated => { root.about-action-notice = root.copy-text(contacts.qq-group) ? "已复制群号" : "无法复制群号，请重试"; }
+                        }
+                    }
+                    project-links := HorizontalLayout {
+                        x: 16px; y: 68px; width: parent.width - 32px; height: 28px; spacing: 8px; alignment: start;
+                        for entry in [
+                            { label: "官网", url: "https://velo.hbladeh.chatgpt.site/" },
+                            { label: "GitHub", url: "https://github.com/HBLADEH/velo-launcher" },
+                            { label: "问题与建议", url: "https://github.com/HBLADEH/velo-launcher/issues" },
+                        ]: ActionButton {
+                            width: min(92px, max(1px, (project-links.width - 16px) / 3));
+                            height: 28px; text: entry.label; text-size: 12px; enabled: root.enabled;
+                            activated => {
+                                root.about-action-notice = Platform.open-url(entry.url) ? "" : "无法打开链接，请检查默认浏览器设置";
+                            }
+                        }
+                    }
                 }
-                about-end := Rectangle {
-                    x: 0px; y: licenses-control.y + licenses-control.height + 12px; width: parent.width;
+                license-group := SettingGroup {
+                    x: 0px; y: contacts.y + contacts.height + 10px; width: parent.width;
+                    SettingRow {
+                        height: 62px; title: "许可证"; detail: "MIT License"; control-width: 136px;
+                        ActionButton {
+                            width: parent.control-width; height: 34px;
+                            text: root.licenses-open ? "收起开源许可" : "图标与开源许可"; text-size: 13px; enabled: root.enabled;
+                            accessible-expandable: true; accessible-expanded: root.licenses-open;
+                            accessible-action-expand => { root.licenses-open = true; }
+                            activated => { root.licenses-open = !root.licenses-open; }
+                        }
+                    }
+                }
+                license-details := Rectangle {
+                    x: 0px; y: license-group.y + license-group.height + (root.licenses-open ? 12px : 0px); width: parent.width;
                     height: root.licenses-open ? root.licenses.length * 224px + 160px : 0px;
                     if root.licenses-open: Rectangle {
                         width: parent.width; height: parent.height;
@@ -487,7 +542,8 @@ export component SettingsPanel inherits FocusScope {
         Divider { y: 0px; width: parent.width; }
         SettingHint {
             x: root.gutter; y: 0px; width: max(1px, parent.width - root.gutter - 227px); height: parent.height;
-            text: root.workspace-editing ? root.workspace-notice : root.notice != "" ? root.notice : root.dirty ? "有未保存的启动器设置" : "";
+            text: root.workspace-editing ? root.workspace-notice : root.about-action-notice != "" ? root.about-action-notice
+                : root.notice != "" ? root.notice : root.dirty ? "有未保存的启动器设置" : "";
             vertical-alignment: center; overflow: elide; line-height-factor: 1.4;
         }
         cancel := ActionButton {

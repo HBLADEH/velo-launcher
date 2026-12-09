@@ -434,20 +434,20 @@ pub fn file_menu(owner: isize, path: &str, folder_pinned: Option<bool>) -> i32 {
         }
         DestroyMenu(menu);
         DestroyWindow(host);
-        if selected == 3 && !copy_text(owner, path) {
+        if selected == 3 && !copy_text(owner as isize, path) {
             return -1;
         }
         selected as i32
     }
 }
 
-unsafe fn copy_text(owner: HWND, text: &str) -> bool {
+pub fn copy_text(owner: isize, text: &str) -> bool {
     let mut value: Vec<u16> = text.encode_utf16().collect();
     value.push(0);
     let bytes = value.len().saturating_mul(std::mem::size_of::<u16>());
     let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) };
     // EmptyClipboard with a NULL owner prevents SetClipboardData succeeding.
-    if memory.is_null() || unsafe { OpenClipboard(owner) } == 0 {
+    if memory.is_null() || unsafe { OpenClipboard(owner as HWND) } == 0 {
         if !memory.is_null() {
             unsafe { GlobalFree(memory) };
         }

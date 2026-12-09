@@ -105,7 +105,7 @@ The system installation stores data in `%LOCALAPPDATA%\Velo`. Velo saves a snaps
 
 Drag cards in the Pinned section on home to reorder them. To keep Velo visible when switching to another window, enable 「失去焦点时保留启动器」 in Settings → General and save.
 
-Right-click an item in Frequently Used and choose 「移出常用」 to remove it from those recommendations.
+Right-click an item in Frequently Used and choose 「移出常用」 to remove it from those recommendations. Find the user QQ group, website, GitHub and feedback links under Settings → About → Contact.
 
 To add a folder, open “自定义项目” (Custom items) from home, drag the folder into the panel, and import it. Star it for quick access from home. See [Custom items](docs/user-guide.md#自定义项目).
 
