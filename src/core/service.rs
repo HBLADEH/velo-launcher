@@ -409,14 +409,13 @@ impl Runtime {
         });
         let (refresh, requests) = sync_channel(1);
         let (actions, launches) = sync_channel::<Work>(1);
-        let (updates, update_requests) = sync_channel::<bool>(1);
         let action_busy = Arc::new(AtomicBool::new(false));
         let mut runtime = Self {
             shared: shared.clone(),
             refresh: Some(refresh),
             actions: Some(actions),
             action_busy: action_busy.clone(),
-            updates: Some(updates),
+            updates: None,
             file_search: None,
             file_search_enabled: false,
             update_busy: Arc::new(AtomicBool::new(false)),
@@ -577,7 +576,13 @@ impl Runtime {
                 .spawn(move || icon_worker(&shared))
                 .map_err(|e| DataError::new("start icon worker", e))?,
         );
-        if runtime.shared.options.is_some() {
+        if runtime
+            .shared
+            .options
+            .as_ref()
+            .is_some_and(|options| !options.identity.is_scoop())
+        {
+            let (updates, update_requests) = sync_channel(1);
             let update_state = runtime.shared.clone();
             let busy = runtime.update_busy.clone();
             runtime.workers.push(
@@ -586,6 +591,7 @@ impl Runtime {
                     .spawn(move || update_worker(&update_state, update_requests, &busy))
                     .map_err(|e| DataError::new("start update worker", e))?,
             );
+            runtime.updates = Some(updates);
         }
         Ok(runtime)
     }
@@ -878,18 +884,16 @@ impl Runtime {
         false
     }
     pub fn update(&self, install: bool) -> bool {
-        if self.shared.options.is_none()
-            || self.shared.stopping.load(Ordering::Acquire)
+        let Some(sender) = &self.updates else {
+            return false;
+        };
+        if self.shared.stopping.load(Ordering::Acquire)
             || self.action_busy.load(Ordering::Acquire)
             || self.update_busy.swap(true, Ordering::AcqRel)
         {
             return false;
         }
-        if self
-            .updates
-            .as_ref()
-            .is_some_and(|sender| sender.try_send(install).is_ok())
-        {
+        if sender.try_send(install).is_ok() {
             return true;
         }
         self.update_busy.store(false, Ordering::Release);

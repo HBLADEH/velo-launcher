@@ -61,6 +61,7 @@ export component SettingsPanel inherits FocusScope {
     in property <string> workspace-notice;
     in property <string> backup-path;
     in property <bool> portable-distribution;
+    in property <string> scoop-update-command;
     in property <int> count;
     in property <string> scan-status;
     in property <string> product-version;
@@ -382,16 +383,26 @@ export component SettingsPanel inherits FocusScope {
                 }
                 update-group := SettingGroup {
                     x: 0px; y: brand.y + brand.height + 10px; width: parent.width;
-                    SettingRow {
+                    if root.scoop-update-command == "" : SettingRow {
                         title: "启动后自动检查更新";
                         detail: root.portable-distribution ? "发现新版时可打开发布页下载免安装 ZIP。" : "发现新版时会提示，你可以选择何时下载并安装。";
                         SettingSwitch { label: "启动后自动检查更新"; checked <=> root.draft.updates; enabled: root.enabled; }
                     }
-                    Divider {}
-                    SettingRow {
+                    if root.scoop-update-command == "" : Divider {}
+                    if root.scoop-update-command == "" : SettingRow {
                         title: "版本更新"; detail: root.portable-distribution ? "退出后用新版覆盖程序，保留 data 文件夹。" : "安装前自动备份已保存的设置。";
                         control-width: 102px;
                         ActionButton { width: parent.control-width; height: parent.control-height; text: root.update-busy ? "更新处理中…" : "检查更新"; text-size: 13px; enabled: root.enabled && !root.update-busy && !root.busy; activated => { root.check-update(); } }
+                    }
+                    if root.scoop-update-command != "" : SettingRow {
+                        title: "通过 Scoop 更新";
+                        detail: "从托盘退出 Velo 后，在终端运行 " + root.scoop-update-command + "。";
+                        control-width: 102px;
+                        ActionButton {
+                            width: parent.control-width; height: parent.control-height; text: "复制命令"; text-size: 13px;
+                            enabled: root.enabled;
+                            activated => { root.about-action-notice = root.copy-text(root.scoop-update-command) ? "已复制更新命令" : "无法复制命令，请重试"; }
+                        }
                     }
                 }
                 update-details := Rectangle {

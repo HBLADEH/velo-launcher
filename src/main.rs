@@ -252,6 +252,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         .select()?;
     let app = AppWindow::new()?;
     app.set_portable_distribution(identity.is_portable());
+    if identity.is_scoop() {
+        use platform::windows::instance::SCOOP_PACKAGE;
+        app.set_scoop_update_command(format!("scoop update {SCOOP_PACKAGE}").into());
+    }
     app.set_product_version(env!("CARGO_PKG_VERSION").into());
     app.on_hotkey_parts(|text| {
         Rc::new(slint::VecModel::from(

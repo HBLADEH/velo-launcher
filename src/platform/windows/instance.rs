@@ -14,7 +14,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const WINDOW_CLASS: &str = "VeloSlintDesktopService";
+pub const SCOOP_PACKAGE: &str = "velo-launcher";
 const PORTABLE_MARKER: &str = "portable.marker";
+const SCOOP_MARKER: &str = "scoop.marker";
 const PRODUCT_REGISTRATION: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HBLADEHVelo";
 
@@ -37,6 +39,7 @@ pub struct Identity {
 enum Mode {
     Preview,
     Portable,
+    Scoop,
     Installed { migration_id: String },
 }
 
@@ -96,6 +99,13 @@ impl Identity {
             && !installation.try_exists().map_err(|_| "无法确认安装回执")?
         {
             let directory = normalize(directory)?;
+            if directory.join(SCOOP_MARKER).is_file() {
+                let data_dir = scoop_data_dir(&directory)?;
+                let id = format!("scoop-{:016x}", fingerprint(&path_key(&data_dir)));
+                let mut identity = Self::resolve(Some(id), Some(data_dir))?;
+                identity.mode = Mode::Scoop;
+                return Ok(identity);
+            }
             let data_dir = directory.join("data");
             let resolved_data = normalize(&data_dir)?;
             if path_key(&resolved_data) != path_key(&data_dir) {
@@ -134,7 +144,11 @@ impl Identity {
     }
 
     pub fn is_portable(&self) -> bool {
-        matches!(self.mode, Mode::Portable)
+        matches!(self.mode, Mode::Portable | Mode::Scoop)
+    }
+
+    pub fn is_scoop(&self) -> bool {
+        matches!(self.mode, Mode::Scoop)
     }
 
     pub fn migration_id(&self) -> Option<&str> {
@@ -210,6 +224,36 @@ impl Identity {
         }
         Err("已有实例尚未就绪或没有响应；未启动第二个实例".into())
     }
+}
+
+fn scoop_data_dir(directory: &Path) -> Result<PathBuf, String> {
+    const INVALID_LAYOUT: &str = "Scoop 的 Velo 数据目录无效，请通过 Scoop 重新安装 velo-launcher";
+    // The canonical executable directory is <root>\apps\velo-launcher\<version>,
+    // even when launched through Scoop's current junction.
+    let root = directory
+        .parent()
+        .filter(|app| {
+            app.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(SCOOP_PACKAGE))
+        })
+        .and_then(Path::parent)
+        .filter(|apps| {
+            apps.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("apps"))
+        })
+        .and_then(Path::parent)
+        .ok_or(INVALID_LAYOUT)?;
+    let link = directory.join("data");
+    let expected = root.join("persist").join(SCOOP_PACKAGE).join("data");
+    let metadata = std::fs::symlink_metadata(&link).map_err(|_| INVALID_LAYOUT)?;
+    let target = link.canonicalize().map_err(|_| INVALID_LAYOUT)?;
+    if !metadata.file_type().is_symlink()
+        || !target.is_dir()
+        || path_key(&target) != path_key(&expected)
+    {
+        return Err(INVALID_LAYOUT.into());
+    }
+    Ok(target)
 }
 
 fn product_registration(receipt: &serde_json::Value) -> Option<String> {
@@ -394,6 +438,64 @@ mod tests {
         std::fs::create_dir(moved.join(".velo-rollback")).unwrap();
         std::fs::write(moved.join(".velo-rollback/pending.json"), "{}").unwrap();
         assert!(Identity::resolve_product(&moved).is_err());
+    }
+
+    #[test]
+    fn scoop_versions_use_one_store_and_reject_other_junction_targets() {
+        use std::{fs, process::Command};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("自定义 Scoop 根目录");
+        let app = root.join("apps").join(SCOOP_PACKAGE);
+        let versions = [app.join("1.0.0"), app.join("1.0.1")];
+        let persist = root.join("persist").join(SCOOP_PACKAGE).join("data");
+        let other = root.join("persist/another-app/data");
+        fs::create_dir_all(&persist).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let junction = |path: &Path, target: &Path| {
+            let output = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:VELO_TEST_LINK -Target $env:VELO_TEST_TARGET | Out-Null",
+                ])
+                .env("VELO_TEST_LINK", path)
+                .env("VELO_TEST_TARGET", target)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        for directory in &versions {
+            fs::create_dir_all(directory).unwrap();
+            fs::write(directory.join(PORTABLE_MARKER), "").unwrap();
+            junction(&directory.join("data"), &persist);
+            assert!(Identity::resolve_product(directory).is_err());
+            fs::write(directory.join(SCOOP_MARKER), "").unwrap();
+        }
+
+        let current = app.join("current");
+        junction(&current, &versions[1]);
+        let before = Identity::resolve_product(&versions[0]).unwrap();
+        let after = Identity::resolve_product(&current).unwrap();
+        assert!(after.is_scoop() && after.is_portable());
+        assert_eq!(after.migration_id(), None);
+        assert_eq!(before.data_dir, persist.canonicalize().unwrap());
+        assert_eq!(after.data_dir, before.data_dir);
+        assert_eq!(after.id, before.id);
+
+        let link = versions[1].join("data");
+        fs::remove_dir(&link).unwrap();
+        assert!(Identity::resolve_product(&current).is_err());
+        junction(&link, &other);
+        assert!(Identity::resolve_product(&current).is_err());
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir(versions[0].join("data")).unwrap();
+        fs::remove_dir(current).unwrap();
     }
 
     #[test]

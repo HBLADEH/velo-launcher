@@ -1,0 +1,32 @@
+{
+    "version": "",
+    "description": "Windows application launcher with pinyin search and launch groups",
+    "homepage": "https://github.com/HBLADEH/velo-launcher",
+    "license": "MIT",
+    "notes": "Exit Velo from the notification area before running 'scoop update velo-launcher'.",
+    "architecture": {
+        "64bit": {
+            "url": "",
+            "hash": ""
+        }
+    },
+    "pre_install": "New-Item -Path \"$dir\\scoop.marker\" -ItemType File -Force | Out-Null",
+    "shortcuts": [
+        [
+            "Velo.exe",
+            "Velo"
+        ]
+    ],
+    "persist": "data",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/HBLADEH/velo-launcher/releases/download/v$version/velo-rust-x64-portable.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        }
+    }
+}

@@ -131,6 +131,7 @@ export component AppWindow inherits Window {
     in property <string> backup-path;
     in property <string> data-directory;
     in property <bool> portable-distribution: false;
+    in property <string> scoop-update-command;
     in property <[LicenseEntry]> third-party-licenses;
     out property <bool> licenses-expanded: settings.licenses-expanded;
     pure callback hotkey-parts(string) -> [string];
@@ -811,6 +812,7 @@ export component AppWindow inherits Window {
             busy: root.management-busy; notice: root.settings-notice; workspace-notice: root.workspace-notice;
             backup-path: root.backup-path; count: root.item-count;
             portable-distribution: root.portable-distribution;
+            scoop-update-command: root.scoop-update-command;
             scan-status: root.business-status; product-version: root.product-version; licenses: root.third-party-licenses;
             update-message: root.update-message; update-notes: root.update-notes; update-release-label: root.update-release-label;
             update-available: root.update-available; update-busy: root.update-busy;
