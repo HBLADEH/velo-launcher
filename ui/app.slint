@@ -8,6 +8,7 @@ import { AboutSlint, Palette } from "std-widgets.slint";
 import { ActionButton, AppTile, ContentScroll, Glyph, HomeSection, LauncherItem, PageTransition, PreviewEntry, ResultRow, SurfaceBackground, Theme } from "components.slint";
 import { Confirmation, ConfirmationDialog } from "confirmation.slint";
 export { Confirmation } from "confirmation.slint";
+export { ContextMenuEntry, ContextMenuWindow } from "context-menu.slint";
 import { ControlBounds, LicenseEntry, SettingsPanel, SettingsDraft } from "settings.slint";
 import { WorkspaceEditorState } from "workspace-settings.slint";
 export { WorkspaceActionDraft, WorkspaceDraft, WorkspaceChoice, WorkspaceEditorState } from "workspace-settings.slint";
@@ -198,9 +199,8 @@ export component AppWindow inherits Window {
     callback key-requested(string, bool, bool, bool, bool, bool) -> bool;
     callback file-mode-changed(bool);
     callback file-load-more();
-    callback file-context-menu(string);
+    callback file-context-menu(string, bool);
     callback file-chosen(string, bool);
-    callback file-menu-completed(string, int);
     callback file-start-requested();
     callback file-install-requested();
     callback file-presentation-changed(bool);
@@ -210,6 +210,7 @@ export component AppWindow inherits Window {
     callback import-path-requested(string);
     callback import-preview-ready(int, [PreviewEntry]);
     callback import-native-requested(int);
+    callback import-menu-requested(length, length, length, bool);
     callback import-native-completed(int, [string], string);
     callback native-interaction-finished();
     callback launch-started(bool);
@@ -218,8 +219,7 @@ export component AppWindow inherits Window {
     callback settings-save();
     callback copy-text(string) -> bool;
     callback hotkey-committed(string);
-    callback application-menu(string);
-    callback application-menu-completed(string, int);
+    callback application-menu(string, bool, bool);
     callback application-delete(string);
     callback import-commit();
     callback backup-requested(bool);
@@ -249,6 +249,23 @@ export component AppWindow inherits Window {
             : group == 1 ? frequent.y + frequent.tile-top(index)
             : system.y + system.tile-top(index);
     }
+    public function menu-item-bounds(group: int, index: int) -> ControlBounds {
+        if group == 4 {
+            return {x: 34, y: (file-results.y + max(0px, 6px + index * 58px + file-results.content-y)) / 1px, height: 52};
+        }
+        if group == 3 {
+            let tile-width = (results.visible-width - 32px - (root.grid-columns - 1) * root.result-grid-gap) / root.grid-columns;
+            let x = root.grid-results ? 22px + Math.mod(index, root.grid-columns) * (tile-width + root.result-grid-gap) : 34px;
+            let y = results.y + max(0px, root.result-top(index) + results.content-y);
+            return {x: x / 1px, y: y / 1px, height: root.grid-results ? root.result-grid-tile-height / 1px : 52};
+        }
+        if group >= 0 {
+            let tile-x = group == 0 ? pinned.tile-left(index) : group == 1 ? frequent.tile-left(index) : system.tile-left(index);
+            let tile-y = root.home-tile-top(group, index) + home.content-y;
+            return {x: (28px + tile-x) / 1px, y: (home.y + max(0px, tile-y)) / 1px, height: pinned.tile-height / 1px};
+        }
+        return {x: 70, y: 18, height: 44};
+    }
     public function icon-display-size(group: int) -> length {
         return group == 5 ? Theme.group-icon-size : group == 3 && root.grid-results ? Theme.grid-icon-size : Theme.app-icon-size;
     }
@@ -272,6 +289,9 @@ export component AppWindow inherits Window {
         }
     }
     public function focus-confirmation() { dialog.focus-default(); }
+    public function focus-import-menu() {
+        if root.presented && root.import-open && !root.native-dialog-active { custom-panel.focus-menu(); }
+    }
     public function restore-confirmation-focus() {
         if root.presented && !root.native-dialog-active {
             if root.appearance-open { settings.focus-panel(); }
@@ -556,7 +576,7 @@ export component AppWindow inherits Window {
                     reordered(id, target) => { return root.pinned-item-moved(id, target); }
                     hovered(id) => { root.selected-id = id; }
                     chosen(id) => { root.item-chosen(id); }
-                    context-menu(id) => { root.application-menu(id); }
+                    context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
                     pin-toggled(id) => { root.item-pin-toggled(id); }
                 }
                 frequent := HomeSection {
@@ -568,7 +588,7 @@ export component AppWindow inherits Window {
                     entered: root.presented && root.is-home;
                     hovered(id) => { root.selected-id = id; }
                     chosen(id) => { root.item-chosen(id); }
-                    context-menu(id) => { root.application-menu(id); }
+                    context-menu(id) => { root.selected-id = id; root.application-menu(id, true, false); }
                     pin-toggled(id) => { root.item-pin-toggled(id); }
                 }
                 system := HomeSection {
@@ -581,7 +601,7 @@ export component AppWindow inherits Window {
                     entered: root.presented && root.is-home;
                     hovered(id) => { root.selected-id = id; }
                     chosen(id) => { root.item-chosen(id); }
-                    context-menu(id) => { root.application-menu(id); }
+                    context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
                     pin-toggled(id) => { root.item-pin-toggled(id); }
                 }
             }
@@ -603,7 +623,7 @@ export component AppWindow inherits Window {
                 item: item; selected: root.selected-id == item.id;
                 hovered(id) => { root.selected-id = id; }
                 chosen(id) => { root.item-chosen(id); }
-                context-menu(id) => { root.application-menu(id); }
+                context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
                 pin-toggled(id) => { root.item-pin-toggled(id); }
             }
             }
@@ -619,7 +639,7 @@ export component AppWindow inherits Window {
                     item: item; selected: root.selected-id == item.id; entered: true; animate-entry: false;
                     hovered(id) => { root.selected-id = id; }
                     chosen(id) => { root.item-chosen(id); }
-                    context-menu(id) => { root.application-menu(id); }
+                    context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
                     pin-toggled(id) => { root.item-pin-toggled(id); }
                 }
             }
@@ -637,7 +657,7 @@ export component AppWindow inherits Window {
                     item: item; selected: root.selected-id == item.path;
                     hovered(id) => { root.selected-id = id; }
                     chosen(id) => { root.file-chosen(id, false); }
-                    context-menu(id) => { root.file-context-menu(id); }
+                    context-menu(id) => { root.selected-id = id; root.file-context-menu(id, false); }
                 }
                 if root.file-total > root.file-items.length && root.file-items.length < 200: ActionButton {
                     x: 24px; y: root.file-items.length * 58px + 6px; width: parent.width - 48px; height: 32px;
@@ -708,8 +728,9 @@ export component AppWindow inherits Window {
                 close => { root.show-import(false); } browse => { root.import-native-requested(1); }
                 browse-folder => { root.import-native-requested(9); }
                 preview(path) => { root.import-path-requested(path); } commit => { root.import-commit(); }
-                remove(id) => { root.application-delete(id); } menu(id) => { root.application-menu(id); }
-                drag => { root.drag-requested(); } more => { root.import-native-requested(4); }
+                remove(id) => { root.application-delete(id); } menu(id) => { root.application-menu(id, false, false); }
+                drag => { root.drag-requested(); }
+                more(x, y, height, aligned) => { root.import-menu-requested(x, y, height, aligned); }
                 viewport-changed => { root.icon-viewport-changed(); }
             }
         }

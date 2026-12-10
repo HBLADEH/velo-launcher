@@ -31,14 +31,6 @@ public static class VeloWorkspaceProbe {
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
-    struct MenuBarInfo {
-        public uint Size;
-        public Rect Bounds;
-        public IntPtr Menu;
-        public IntPtr Window;
-        public uint Focus;
-    }
-    [StructLayout(LayoutKind.Sequential)]
     struct MouseInput { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
     [StructLayout(LayoutKind.Sequential)]
     struct Input { public uint Type; public MouseInput Mouse; }
@@ -52,12 +44,6 @@ public static class VeloWorkspaceProbe {
     [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(uint processId);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
-    [DllImport("user32.dll")]
-    static extern bool GetMenuBarInfo(IntPtr window, int objectId, int item, ref MenuBarInfo info);
-    [DllImport("user32.dll", SetLastError = true)]
-    static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint item, out Rect rect);
-    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
-    [DllImport("user32.dll")] static extern uint GetMenuItemID(IntPtr menu, int position);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -136,20 +122,6 @@ public static class VeloWorkspaceProbe {
     public static Rect Bounds(IntPtr window) {
         if (!GetWindowRect(window, out Rect rect)) throw new InvalidOperationException("GetWindowRect");
         return rect;
-    }
-    public static Rect TrayItemBounds(IntPtr popup, uint command) {
-        const int popupMenu = -4;
-        var info = new MenuBarInfo { Size = (uint)Marshal.SizeOf<MenuBarInfo>() };
-        if (!GetMenuBarInfo(popup, popupMenu, 0, ref info) || info.Menu == IntPtr.Zero) {
-            throw new InvalidOperationException("No native popup menu for the tray window.");
-        }
-        var count = GetMenuItemCount(info.Menu);
-        for (var index = 0; index < count; index++) {
-            if (GetMenuItemID(info.Menu, index) != command) continue;
-            if (GetMenuItemRect(IntPtr.Zero, info.Menu, (uint)index, out var bounds)) return bounds;
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-        }
-        throw new InvalidOperationException($"The native tray menu has no command {command}.");
     }
     public static void Press(byte[] keys) {
         foreach (byte key in keys) keybd_event(key, 0, 0, UIntPtr.Zero);
@@ -280,24 +252,21 @@ function Click-TestPoint([int]$X, [int]$Y, [IntPtr]$Expected) {
     [VeloWorkspaceProbe]::Click($X, $Y)
 }
 
-function Invoke-TrayCommand([uint32]$Command) {
+function Invoke-TrayCommand([ValidateSet('Settings', 'Exit')][string]$Command) {
+    Focus-Witness
     $tray = [VeloWorkspaceProbe]::Find($process.Id, 'VeloSlintDesktopService')
     [void][VeloWorkspaceProbe]::AllowSetForegroundWindow($process.Id)
     [void][VeloWorkspaceProbe]::SetCursorPos($centerX, $centerY)
-    [void][VeloWorkspaceProbe]::PostMessage($tray, 0x8014, [IntPtr]::Zero, [IntPtr]0x7B)
-    Wait-Desktop 'owned tray menu' {
-        $menu = [VeloWorkspaceProbe]::Find($process.Id, '#32768')
-        $owner = [uint32]0
-        [void][VeloWorkspaceProbe]::GetWindowThreadProcessId([VeloWorkspaceProbe]::GetForegroundWindow(), [ref]$owner)
-        $owner -eq $process.Id -and [VeloWorkspaceProbe]::IsWindowVisible($menu)
+    if (![VeloWorkspaceProbe]::PostMessage($tray, 0x8014, [IntPtr](-1), [IntPtr]0x7B)) {
+        throw 'Could not send the tray context-menu request.'
+    }
+    Wait-Desktop 'styled tray menu foreground' {
+        $menu = [VeloWorkspaceProbe]::Find($process.Id, 'VeloSlintContextMenuWindow')
+        [VeloWorkspaceProbe]::IsWindowVisible($menu) -and [VeloWorkspaceProbe]::GetForegroundWindow() -eq $menu
     } 3500
-    $menu = [VeloWorkspaceProbe]::Find($process.Id, '#32768')
-    $item = [VeloWorkspaceProbe]::TrayItemBounds($menu, $Command)
-    $itemX = [int](($item.Left + $item.Right) / 2)
-    $itemY = [int](($item.Top + $item.Bottom) / 2)
-    [VeloWorkspaceProbe]::Move($itemX, $itemY)
-    Start-Sleep -Milliseconds 200
-    Click-TestPoint $itemX $itemY $menu
+    $step = if ($Command -eq 'Settings') { 0x28 } else { 0x23 } # Down or End.
+    [VeloWorkspaceProbe]::Press([byte[]]@($step))
+    [VeloWorkspaceProbe]::Press([byte[]]@(0x0D))
 }
 
 function Get-EditorEventCount([ValidateSet('opened', 'closed')][string]$Event) {
@@ -667,7 +636,7 @@ function Test-WorkspaceUpgrade {
 }
 
 function Test-WorkspaceOverview {
-    Invoke-TrayCommand 2
+    Invoke-TrayCommand Settings
     Wait-Desktop 'Settings open through the tray' {
         (Read-Events) -match '(?m)^event=lifecycle_shown .*reason=tray_settings .*appearance_open=true' -and
             [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow
@@ -974,10 +943,10 @@ try {
     if ($process) {
         if (-not $process.HasExited) {
             try {
-                # Use the disposable instance's menu and verify ownership before clicking Exit.
-                Invoke-TrayCommand 3
-                Wait-Desktop 'native tray quit received' { (Read-Events) -match '(?m)^event=desktop_event .*action=3\b' }
-                if (!$process.WaitForExit(8000)) { throw 'Tray exit timed out after native quit.' }
+                # Use the disposable instance's menu and verify ownership before choosing Exit.
+                Invoke-TrayCommand Exit
+                Wait-Desktop 'tray quit received' { (Read-Events) -match '(?m)^event=desktop_event .*action=3\b' }
+                if (!$process.WaitForExit(8000)) { throw 'Tray exit timed out after choosing Exit.' }
                 Write-Output "exit via tray; code=$($process.ExitCode)"
                 if ($Mode -in 'dual', 'legacy') {
                     Assert-Probe ([VeloWorkspaceProbe]::Free(3, $workspaceKeys[-1])) 'Workspace hotkey released at exit'

@@ -45,6 +45,16 @@ pub fn capabilities(item: &AppItem) -> (bool, bool) {
     (file, file && extension(path, "exe"))
 }
 
+/// Probe file-backed actions on a worker. Shell execution validates again.
+pub fn menu_availability(item: &AppItem) -> (bool, bool) {
+    let (directory, admin) = capabilities(item);
+    let path = Path::new(target(item));
+    (
+        directory && path.parent().is_some_and(Path::is_dir),
+        admin && path.is_file(),
+    )
+}
+
 fn target_metadata(
     path: &Path,
     metadata: impl FnOnce(&Path) -> io::Result<bool>,
@@ -136,4 +146,37 @@ pub fn command(
         directory: item.working_directory.clone(),
         ..empty(item.exec_path.clone())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_availability_checks_path_and_keeps_url_shortcuts_at_their_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("app.exe");
+        let mut item = AppItem {
+            path: directory.path().join("app.lnk").to_str().unwrap().into(),
+            exec_path: executable.to_str().unwrap().into(),
+            ..Default::default()
+        };
+
+        assert_eq!(menu_availability(&item), (true, false));
+        std::fs::write(&executable, []).unwrap();
+        assert_eq!(menu_availability(&item), (true, true));
+
+        item.path = directory.path().join("web.url").to_str().unwrap().into();
+        item.exec_path = directory
+            .path()
+            .join("missing")
+            .join("browser.exe")
+            .to_str()
+            .unwrap()
+            .into();
+        assert_eq!(menu_availability(&item), (true, false));
+
+        item.path = item.exec_path.clone();
+        assert_eq!(menu_availability(&item), (false, false));
+    }
 }

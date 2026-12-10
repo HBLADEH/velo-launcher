@@ -1,0 +1,447 @@
+//! UI-thread owner of the single transient context menu.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+use slint::{CloseRequestResponse, ComponentHandle, Image, Model, PhysicalPosition, PhysicalSize};
+use velo_slint::platform::windows::{
+    context_menu as native, geometry::Bounds, window::NativeWindow,
+};
+
+use crate::{AppWindow, ContextMenuEntry, ContextMenuWindow, business};
+
+thread_local! {
+    static CURRENT: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
+    static CREATING: Cell<bool> = const { Cell::new(false) };
+    static NEXT_TICKET: Cell<u64> = const { Cell::new(0) };
+}
+
+pub fn creating_window() -> bool {
+    CREATING.get()
+}
+
+pub struct Entry(ContextMenuEntry);
+
+impl Entry {
+    pub fn new(action: i32, label: &str, icon: &str) -> Self {
+        Self(ContextMenuEntry {
+            action,
+            label: label.into(),
+            icon_key: icon.into(),
+            enabled: true,
+            separator_before: false,
+            primary: false,
+        })
+    }
+
+    pub fn disabled_if(mut self, disabled: bool) -> Self {
+        self.0.enabled = !disabled;
+        self
+    }
+
+    pub fn group_start(mut self) -> Self {
+        self.0.separator_before = true;
+        self
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.0.primary = true;
+        self
+    }
+}
+
+pub struct Menu {
+    name: String,
+    subject: Option<(Image, String)>,
+    entries: Vec<Entry>,
+}
+
+impl Menu {
+    pub fn subject(title: &str, image: Image, fallback_icon: &str, entries: Vec<Entry>) -> Self {
+        Self {
+            name: title.into(),
+            subject: Some((image, fallback_icon.into())),
+            entries,
+        }
+    }
+
+    pub fn utility(accessible_name: &str, entries: Vec<Entry>) -> Self {
+        Self {
+            name: accessible_name.into(),
+            subject: None,
+            entries,
+        }
+    }
+}
+
+pub struct Anchor {
+    location: AnchorLocation,
+    keyboard: bool,
+}
+
+enum AnchorLocation {
+    Screen(Option<native::Anchor>),
+    Control(f32, f32, f32, bool),
+}
+
+impl Anchor {
+    pub fn cursor(_app: &AppWindow) -> Self {
+        Self {
+            location: AnchorLocation::Screen(native::Anchor::cursor()),
+            keyboard: false,
+        }
+    }
+
+    pub fn control(x: f32, y: f32, height: f32, align_right: bool) -> Self {
+        Self {
+            location: AnchorLocation::Control(x, y, height, align_right),
+            keyboard: true,
+        }
+    }
+
+    pub fn item(app: &AppWindow) -> Self {
+        let id = app.get_selected_id();
+        let control = if app.get_file_mode() {
+            app.get_file_items()
+                .iter()
+                .position(|item| item.path == id)
+                .map(|index| (4, index))
+        } else {
+            let sections = if app.get_is_home() {
+                vec![
+                    (0, app.get_pinned_items()),
+                    (1, app.get_frequent_items()),
+                    (2, app.get_system_items()),
+                ]
+            } else {
+                vec![(3, app.get_result_items())]
+            };
+            sections.into_iter().find_map(|(group, model)| {
+                model
+                    .iter()
+                    .position(|item| item.id == id)
+                    .map(|index| (group, index))
+            })
+        };
+        let bounds = control.map_or_else(
+            || app.invoke_menu_item_bounds(-1, 0),
+            |(group, index)| app.invoke_menu_item_bounds(group, index as i32),
+        );
+        Self {
+            keyboard: true,
+            ..Self::control(bounds.x, bounds.y, bounds.height, false)
+        }
+    }
+
+    pub fn tray(bounds: Bounds) -> Self {
+        Self {
+            location: AnchorLocation::Screen(Some(native::Anchor {
+                bounds,
+                alignment: native::Alignment::Tray,
+            })),
+            keyboard: true,
+        }
+    }
+
+    fn resolve(self, owner: Option<NativeWindow>) -> Option<native::Anchor> {
+        match self.location {
+            AnchorLocation::Screen(anchor) => anchor,
+            AnchorLocation::Control(x, y, height, right) => {
+                native::Anchor::control(owner?, x, y, height, right)
+            }
+        }
+    }
+}
+
+type Completion = Box<dyn FnOnce(i32)>;
+
+struct Session {
+    ticket: u64,
+    app: slint::Weak<AppWindow>,
+    view: ContextMenuWindow,
+    completion: Cell<Option<Completion>>,
+    native: Cell<Option<NativeWindow>>,
+    launcher: Option<NativeWindow>,
+    // The tray HWND can be foreground while the UI-loop request is queued.
+    previous_foreground: isize,
+    attached: bool,
+}
+
+pub fn active_ticket() -> Option<u64> {
+    CURRENT.with_borrow(|current| current.as_ref().map(|session| session.ticket))
+}
+
+pub fn update_actions(ticket: u64, entries: [(i32, bool); 2]) {
+    let session = CURRENT.with_borrow(Clone::clone);
+    let Some(session) = session.filter(|session| session.ticket == ticket) else {
+        return;
+    };
+    let model = session.view.get_entries();
+    for (index, mut entry) in model.iter().enumerate() {
+        if let Some((_, enabled)) = entries.iter().find(|(action, _)| *action == entry.action)
+            && entry.enabled != *enabled
+        {
+            entry.enabled = *enabled;
+            model.set_row_data(index, entry);
+        }
+    }
+}
+
+impl Session {
+    fn finish(&self, action: i32, restore: bool) {
+        let Some(completion) = self.completion.take() else {
+            return;
+        };
+        let restore_launcher = restore
+            && (self.native.get().is_some_and(native::exact_foreground)
+                || native::foreground() as isize == self.previous_foreground);
+        self.view.set_presented(false);
+        if let Err(error) = self.view.hide() {
+            eprintln!("event=context_menu_error operation=hide error={error}");
+        }
+        CURRENT.with_borrow_mut(|current| *current = None);
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.set_native_dialog_active(false);
+        if restore_launcher && let Some(window) = self.launcher.filter(|window| window.visible()) {
+            window.activate();
+        }
+        completion(action);
+        if !app.get_native_dialog_active() {
+            app.invoke_native_interaction_finished();
+            if !app.get_lifecycle_enabled() {
+                app.invoke_focus_input();
+            }
+        }
+    }
+}
+
+fn finish_later(session: Weak<Session>, action: i32, restore: bool) {
+    // Native activation and Slint callbacks can run while the adapter handles
+    // an event. Close on the next turn so they finish before destroying it.
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let Some(session) = session.upgrade() {
+            session.finish(action, restore);
+        }
+    });
+}
+
+pub fn dismiss() {
+    let session = CURRENT.with_borrow(Clone::clone);
+    if let Some(session) = session {
+        session.finish(0, false);
+    }
+}
+
+pub fn open(
+    app: &AppWindow,
+    anchor: Anchor,
+    menu: Menu,
+    completion: impl FnOnce(i32) + 'static,
+) -> bool {
+    if app.get_native_dialog_active()
+        || app.get_confirmation_open()
+        || app.get_native_composing()
+        || app.get_has_preedit()
+        || CURRENT.with_borrow(Option::is_some)
+    {
+        return false;
+    }
+    let launcher = business::owner(app).map(NativeWindow::new);
+    let keyboard = anchor.keyboard;
+    let Some(anchor) = anchor.resolve(launcher) else {
+        return false;
+    };
+    let Some((work, dpi)) = anchor.monitor() else {
+        return false;
+    };
+    let scale = dpi as f32 / 96.0;
+    let px = move |dip: f32| (dip * scale).round() as i32;
+    let attached = !matches!(anchor.alignment, native::Alignment::Tray);
+
+    CREATING.set(true);
+    let view = ContextMenuWindow::new();
+    CREATING.set(false);
+    let view = match view {
+        Ok(view) => view,
+        Err(error) => {
+            eprintln!("event=context_menu_error operation=create error={error}");
+            return false;
+        }
+    };
+    view.set_dark(app.get_dark_theme());
+    view.set_reduce_motion(app.get_reduce_motion());
+    view.set_keyboard_open(keyboard);
+    view.set_accessible_name(menu.name.as_str().into());
+    if let Some((image, fallback)) = menu.subject {
+        view.set_subject_title(menu.name.into());
+        view.set_subject_image(image);
+        view.set_subject_icon(fallback.into());
+    }
+    let opaque = cfg!(feature = "renderer-software");
+    if opaque {
+        view.set_shadow_margin(0.0);
+    }
+    let entries = menu
+        .entries
+        .into_iter()
+        .map(|entry| entry.0)
+        .collect::<Vec<_>>();
+    view.set_separator_count(
+        entries
+            .iter()
+            .filter(|entry| entry.separator_before)
+            .count() as i32,
+    );
+    view.set_entries(Rc::new(slint::VecModel::from(entries)).into());
+    let weak_view = view.as_weak();
+    view.on_next_enabled(move |start, step| {
+        let Some(view) = weak_view.upgrade() else {
+            return -1;
+        };
+        let rows = view.get_entries();
+        let count = rows.row_count() as i32;
+        (0..count)
+            .map(|offset| (start + step * offset).rem_euclid(count))
+            .find(|&index| rows.row_data(index as usize).is_some_and(|row| row.enabled))
+            .unwrap_or(-1)
+    });
+    let margin = view.get_shadow_margin();
+    let max_surface = |pixels: i32| (pixels.max(1) as f32 / scale - 16.0).max(1.0);
+    view.set_surface_max_width(max_surface(work.width));
+    view.set_surface_max_height(max_surface(work.height));
+    let (bounds, above) = native::place(
+        anchor,
+        work,
+        (px(view.get_surface_width()), px(view.get_surface_height())),
+        px(8.0),
+        px(5.0),
+    );
+    let margin = px(margin);
+    let position = PhysicalPosition::new(bounds.x - margin, bounds.y - margin);
+    let size = PhysicalSize::new(
+        (bounds.width + margin * 2) as u32,
+        (bounds.height + margin * 2) as u32,
+    );
+    view.set_open_above(above);
+    view.window().set_position(position);
+    view.window().set_size(size);
+    let session = Rc::new(Session {
+        ticket: NEXT_TICKET.with(|ticket| {
+            let next = ticket.get().wrapping_add(1);
+            ticket.set(next);
+            next
+        }),
+        app: app.as_weak(),
+        view,
+        completion: Cell::new(Some(Box::new(completion))),
+        native: Cell::new(None),
+        launcher,
+        attached,
+        previous_foreground: native::foreground() as isize,
+    });
+    let weak = Rc::downgrade(&session);
+    session
+        .view
+        .on_chosen(move |action| finish_later(weak.clone(), action, true));
+    let weak = Rc::downgrade(&session);
+    session
+        .view
+        .on_dismissed(move || finish_later(weak.clone(), 0, true));
+    let weak = Rc::downgrade(&session);
+    session.view.window().on_close_requested(move || {
+        finish_later(weak.clone(), 0, true);
+        CloseRequestResponse::KeepWindowShown
+    });
+    let weak = Rc::downgrade(&session);
+    session
+        .view
+        .window()
+        .on_winit_window_event(move |_, event| {
+            if matches!(event, WindowEvent::Focused(false))
+                && weak
+                    .upgrade()
+                    .is_some_and(|session| session.native.get().is_some())
+            {
+                let weak = weak.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(session) = weak.upgrade()
+                        && !session.native.get().is_some_and(native::exact_foreground)
+                    {
+                        session.finish(0, false);
+                    }
+                });
+            }
+            EventResult::Propagate
+        });
+    let was_presented = app.get_presented();
+    app.set_native_dialog_active(true);
+    if was_presented {
+        app.invoke_suspend_input();
+    }
+    CURRENT.with_borrow_mut(|current| *current = Some(session.clone()));
+    if let Err(error) = session.view.show() {
+        eprintln!("event=context_menu_error operation=show error={error}");
+        session.finish(-1, true);
+        return true;
+    }
+    let weak = Rc::downgrade(&session);
+    let started = slint::spawn_local(async move {
+        let Some(session) = weak.upgrade() else {
+            return;
+        };
+        let ready = session.view.window().winit_window().await;
+        let weak = Rc::downgrade(&session);
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            let hwnd = ready
+                .ok()
+                .and_then(|window| match window.window_handle().ok()?.as_raw() {
+                    RawWindowHandle::Win32(handle) => Some(NativeWindow::new(handle.hwnd.get())),
+                    _ => None,
+                });
+            let Some(hwnd) = hwnd else {
+                session.finish(-1, true);
+                return;
+            };
+            let foreground = native::foreground() as isize;
+            if foreground != session.previous_foreground
+                && !native::exact_foreground(hwnd)
+                && !session.launcher.is_some_and(NativeWindow::active)
+            {
+                session.finish(0, false);
+                return;
+            }
+            session.view.window().set_position(position);
+            session.view.window().set_size(size);
+            if let Err(error) = native::prepare(
+                hwnd,
+                session.launcher.filter(|_| session.attached),
+                opaque.then_some((bounds, px(24.0))),
+            ) {
+                eprintln!("event=context_menu_error operation=prepare error={error}");
+                session.finish(-1, true);
+                return;
+            }
+            session.native.set(Some(hwnd));
+            session.view.set_presented(true);
+            hwnd.activate();
+            if native::exact_foreground(hwnd) {
+                session.view.invoke_focus_menu();
+            } else {
+                session.finish(-1, false);
+            }
+        });
+    });
+    if let Err(error) = started {
+        eprintln!("event=context_menu_error operation=schedule error={error}");
+        session.finish(-1, true);
+    }
+    true
+}

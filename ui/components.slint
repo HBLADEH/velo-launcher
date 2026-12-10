@@ -509,7 +509,7 @@ export component HomeSection inherits Rectangle {
         root.pending-target = -1;
     }
     public function cancel-drag() { if root.dragging { root.reset-reorder(); } }
-    pure function tile-left(index: int) -> length {
+    public pure function tile-left(index: int) -> length {
         return Math.mod(index, root.columns) * (root.tile-width + root.tile-gap);
     }
     public pure function tile-top(index: int) -> length {

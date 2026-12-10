@@ -11,7 +11,6 @@ use slint::winit_030::winit::{
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model};
 
-use crate::AppWindow;
 use crate::measurement::{self, Observer};
 use crate::platform::windows::{
     desktop, geometry,
@@ -19,6 +18,7 @@ use crate::platform::windows::{
     instance::Identity,
     window::NativeWindow,
 };
+use crate::{AppWindow, context_menu};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -557,7 +557,7 @@ impl Controller {
                 || controller
                     .desktop
                     .as_ref()
-                    .is_some_and(desktop::Service::menu_active);
+                    .is_some_and(desktop::Service::menu_pending);
             let Some(app) = controller.app.upgrade() else {
                 return;
             };
@@ -687,27 +687,54 @@ impl Controller {
                 }
             }
             n if n == desktop::Event::EnvironmentChanged as i32 => {
+                context_menu::dismiss();
                 if let Some(app) = self.app.upgrade() {
                     app.invoke_environment_changed();
                     app.invoke_workspace_environment_changed();
                 }
                 self.queue_layout("display_or_resume")
             }
-            n if n == desktop::Event::MenuClosed as i32 && self.state.borrow().visible => {
-                if self
-                    .desktop
-                    .as_ref()
-                    .is_some_and(desktop::Service::foreground)
-                {
-                    if let Some(native) = self.native.get() {
-                        native.activate();
-                    }
-                    self.defer_focus();
-                } else {
-                    self.focused(false);
-                }
-            }
+            n if n == desktop::Event::MenuRequested as i32 => self.tray_menu(),
             _ => {}
+        }
+    }
+
+    fn tray_menu(self: &Rc<Self>) {
+        let Some(anchor) = self
+            .desktop
+            .as_ref()
+            .and_then(desktop::Service::take_menu_request)
+        else {
+            return;
+        };
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let menu = context_menu::Menu::utility(
+            "Velo 托盘",
+            vec![
+                context_menu::Entry::new(desktop::Event::Open as i32, "打开 Velo", "open")
+                    .primary(),
+                context_menu::Entry::new(desktop::Event::Settings as i32, "设置…", "settings"),
+                context_menu::Entry::new(desktop::Event::Quit as i32, "退出", "power")
+                    .group_start(),
+            ],
+        );
+        let weak = Rc::downgrade(self);
+        if !context_menu::open(
+            &app,
+            context_menu::Anchor::tray(anchor),
+            menu,
+            move |action| {
+                if action > 0
+                    && let Some(controller) = weak.upgrade()
+                {
+                    controller.desktop_event(action);
+                }
+            },
+        ) && !app.get_native_dialog_active()
+        {
+            self.focused(false);
         }
     }
 

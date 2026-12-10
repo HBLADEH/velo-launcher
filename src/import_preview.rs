@@ -11,6 +11,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use crate::context_menu::{self, Anchor, Entry, Menu};
 use crate::measurement::{self, Observer};
 use crate::platform::windows::interaction;
 use crate::{AppWindow, PreviewEntry};
@@ -154,6 +155,12 @@ impl Controller {
         app.on_import_native_requested(move |request| {
             if let Some(controller) = weak.upgrade() {
                 controller.native(request);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        app.on_import_menu_requested(move |x, y, height, aligned| {
+            if let Some(controller) = weak.upgrade() {
+                controller.open_menu(x, y, height, aligned);
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -317,6 +324,58 @@ impl Controller {
         }
     }
 
+    fn open_menu(self: &Rc<Self>, x: f32, y: f32, height: f32, aligned: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if !app.get_presented()
+            || !app.get_import_open()
+            || app.get_native_dialog_active()
+            || app.get_confirmation_open()
+            || app.get_management_busy()
+        {
+            return;
+        }
+        let anchor = if aligned {
+            Anchor::control(x, y, height, true)
+        } else {
+            Anchor::cursor(&app)
+        };
+        let menu = Menu::utility(
+            "导入操作",
+            vec![
+                Entry::new(interaction::BROWSE, "选择文件…", "document")
+                    .disabled_if(app.get_import_busy()),
+                Entry::new(interaction::BROWSE_FOLDER, "选择文件夹…", "folder")
+                    .disabled_if(app.get_import_busy()),
+                Entry::new(interaction::CLEAR, "清空预览…", "delete")
+                    .disabled_if(self.draft.borrow().entries.is_empty())
+                    .group_start(),
+                Entry::new(interaction::BACK, "返回搜索", "back"),
+            ],
+        );
+        let weak = Rc::downgrade(self);
+        if !context_menu::open(&app, anchor, menu, move |action| {
+            if let Some(controller) = weak.upgrade()
+                && let Some(app) = controller.app.upgrade()
+                && app.get_presented()
+                && app.get_import_open()
+            {
+                match action {
+                    -1 => app.set_import_notice("无法打开导入菜单，请重试。".into()),
+                    interaction::BROWSE | interaction::BROWSE_FOLDER | interaction::CLEAR => {
+                        controller.native(action);
+                    }
+                    interaction::BACK => app.invoke_show_import(false),
+                    0 if aligned => app.invoke_focus_import_menu(),
+                    _ => {}
+                }
+            }
+        }) {
+            app.set_import_notice("无法打开导入菜单，请重试。".into());
+        }
+    }
+
     fn native(self: &Rc<Self>, request: i32) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -329,6 +388,9 @@ impl Controller {
             return;
         }
         if request == interaction::CLEAR {
+            if self.draft.borrow().entries.is_empty() {
+                return;
+            }
             let weak = Rc::downgrade(self);
             let confirmation = crate::confirmations::question(
                 "清空导入预览？",
@@ -421,15 +483,6 @@ impl Controller {
             app.invoke_native_interaction_finished();
             return;
         }
-        if request == interaction::MENU
-            && matches!(
-                action,
-                interaction::BROWSE | interaction::BROWSE_FOLDER | interaction::CLEAR
-            )
-        {
-            self.native(action);
-            return;
-        }
         match action {
             interaction::BROWSE | interaction::BROWSE_FOLDER if paths.row_count() > 0 => self
                 .add_paths(
@@ -439,7 +492,6 @@ impl Controller {
                         .collect(),
                     "picker",
                 ),
-            interaction::BACK => app.invoke_show_import(false),
             _ => {}
         }
         app.invoke_native_interaction_finished();

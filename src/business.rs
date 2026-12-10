@@ -12,7 +12,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use velo_slint::core::config::Config;
-use velo_slint::core::launch::{APPS_FOLDER_PREFIX, Action};
+use velo_slint::core::launch::{self, APPS_FOLDER_PREFIX, Action};
 use velo_slint::core::model::AppItem;
 use velo_slint::core::service::{
     Event, IconTarget, InstallProgress, Manage, Options, Runtime, Snapshot, WorkspaceUserRequest,
@@ -27,7 +27,12 @@ use velo_slint::core::{icons, normalize::normalize, service};
 use velo_slint::platform::windows::launch::Failure as LaunchFailure;
 use velo_slint::platform::windows::{workspace::Foreground, workspace_actions::Application};
 
-use crate::{AppWindow, Confirmation, LauncherItem, SettingsDraft, confirmations, navigation, ui};
+use crate::{
+    AppWindow, Confirmation, LauncherItem, SettingsDraft, confirmations, context_menu, navigation,
+    ui,
+};
+
+const DISMISS_FREQUENT: i32 = 5;
 
 pub struct Controller {
     groups: RefCell<Option<Rc<crate::group_editor::Controller>>>,
@@ -217,21 +222,15 @@ impl Controller {
                 .is_some_and(|hwnd| interaction::copy_text(hwnd, &text))
         });
         let weak = Rc::downgrade(&controller);
-        app.on_application_menu(move |id| {
+        app.on_application_menu(move |id, from_frequent, keyboard| {
             if let Some(controller) = weak.upgrade() {
-                controller.application_menu(&id);
+                controller.application_menu(&id, from_frequent, keyboard);
             }
         });
         let weak = Rc::downgrade(&controller);
         app.on_application_delete(move |id| {
             if let Some(controller) = weak.upgrade() {
                 controller.confirm_removal(&id, false);
-            }
-        });
-        let weak = Rc::downgrade(&controller);
-        app.on_application_menu_completed(move |id, action| {
-            if let Some(controller) = weak.upgrade() {
-                controller.application_menu_completed(&id, action);
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -360,6 +359,11 @@ impl Controller {
         };
         for event in events {
             match event {
+                Event::MenuAvailability {
+                    ticket,
+                    directory,
+                    admin,
+                } => context_menu::update_actions(ticket, [(2, directory), (3, admin)]),
                 Event::GroupDetection { ticket, result } => {
                     if let Some(editor) = self.groups.borrow().as_ref() {
                         editor.detection_ready(ticket, result);
@@ -1249,11 +1253,17 @@ impl Controller {
         }
     }
 
-    fn application_menu(self: &Rc<Self>, id: &str) {
+    fn application_menu(self: &Rc<Self>, id: &str, from_frequent: bool, keyboard: bool) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        if !app.get_presented() || app.get_native_dialog_active() || app.get_management_busy() {
+        if !app.get_presented()
+            || app.get_native_dialog_active()
+            || app.get_management_busy()
+            || app.get_confirmation_open()
+            || app.get_native_composing()
+            || app.get_has_preedit()
+        {
             return;
         }
         let Some(item) = self
@@ -1264,48 +1274,81 @@ impl Controller {
         else {
             return;
         };
-        let Some(owner) = owner(&app) else {
-            return;
-        };
-        let can_dismiss_frequent = app.get_file_active()
+        let can_dismiss_frequent = from_frequent
+            && app.get_file_active()
             && app.get_is_home()
             && !app.get_file_mode()
             && app.get_frequent_items().iter().any(|item| item.id == id);
-        app.set_native_dialog_active(true);
-        app.invoke_suspend_input();
-        let weak = app.as_weak();
+        let anchor = if keyboard {
+            context_menu::Anchor::item(&app)
+        } else {
+            context_menu::Anchor::cursor(&app)
+        };
+        let (directory, admin) = launch::capabilities(&item);
+        let mut entries = vec![context_menu::Entry::new(1, "打开", "open").primary()];
+        if !item.is_folder() && !item.is_launch_group() {
+            let label = if velo_slint::core::indexer::extension(&item.path, "url") {
+                "打开快捷方式所在目录"
+            } else {
+                "打开安装目录"
+            };
+            entries.push(context_menu::Entry::new(2, label, "locate").disabled_if(true));
+            entries
+                .push(context_menu::Entry::new(3, "以管理员身份打开", "shield").disabled_if(true));
+        }
+        entries.push(if item.pinned {
+            context_menu::Entry::new(4, "取消固定", "unpin").group_start()
+        } else {
+            context_menu::Entry::new(4, "固定到首页", "pin").group_start()
+        });
+        if can_dismiss_frequent {
+            entries.push(context_menu::Entry::new(
+                DISMISS_FREQUENT,
+                "移出常用",
+                "dismiss",
+            ));
+        }
+        let row = [
+            app.get_pinned_items(),
+            app.get_frequent_items(),
+            app.get_system_items(),
+            app.get_result_items(),
+            app.get_custom_items(),
+        ]
+        .into_iter()
+        .find_map(|model| model.iter().find(|row| row.id == id));
+        let (image, fallback) = row.map_or_else(
+            || (slint::Image::default(), "apps".into()),
+            |row| (row.icon, row.icon_key),
+        );
+        let menu = context_menu::Menu::subject(&item.name, image, &fallback, entries);
+        let weak = Rc::downgrade(self);
         let id = id.to_owned();
-        let completion_id = id.clone();
-        let started = std::thread::Builder::new()
-            .name("velo-item-interaction".into())
-            .spawn(move || {
-                let result = interaction::application_menu(owner, &item, can_dismiss_frequent);
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.invoke_application_menu_completed(id.into(), result)
-                });
-            });
-        if started.is_err() {
-            app.invoke_application_menu_completed(completion_id.into(), 0);
-            app.set_selection_notice("无法打开原生交互，请重试".into());
+        if !context_menu::open(&app, anchor, menu, move |action| {
+            if let Some(controller) = weak.upgrade() {
+                controller.application_menu_completed(&id, action);
+            }
+        }) {
+            app.set_selection_notice("无法打开菜单，请重试。".into());
+        } else if (directory || admin)
+            && let Some(ticket) = context_menu::active_ticket()
+        {
+            self.runtime.borrow().check_menu_availability(ticket, item);
         }
     }
     fn application_menu_completed(self: &Rc<Self>, id: &str, action: i32) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        app.set_native_dialog_active(false);
         match action {
             1 => self.choose(id, Action::Launch),
             2 => self.choose(id, Action::OpenDirectory),
             3 => self.choose(id, Action::RunAsAdmin),
             4 => self.toggle_pin(id),
-            interaction::APPLICATION_DISMISS_FREQUENT => {
-                self.manage(Manage::DismissFrequent(id.into()))
-            }
+            DISMISS_FREQUENT => self.manage(Manage::DismissFrequent(id.into())),
             -1 => app.set_selection_notice("无法打开菜单，请重试".into()),
             _ => {}
         }
-        app.invoke_native_interaction_finished();
     }
 
     fn toggle_pin(&self, id: &str) {

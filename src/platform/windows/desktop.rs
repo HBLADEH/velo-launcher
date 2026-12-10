@@ -1,13 +1,9 @@
-//! One blocking Win32 message loop owns the tray, popup menu and instance
-//! activation endpoint. It never touches a Slint component or product data.
+//! One blocking Win32 message loop owns the tray and instance activation
+//! endpoint. Tray menu requests are delivered to the UI thread.
 
 use std::cell::Cell;
 use std::ptr::{null, null_mut};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -40,7 +36,7 @@ pub enum Event {
     Open = 1,
     Settings = 2,
     Quit = 3,
-    MenuClosed = 4,
+    MenuRequested = 4,
     EnvironmentChanged = 5,
     TrayRestored = 6,
     TrayUnavailable = 7,
@@ -93,7 +89,7 @@ struct Context {
     added: Cell<bool>,
     retries: Cell<u32>,
     press: Arc<Mutex<TrayPress>>,
-    menu_active: Arc<AtomicBool>,
+    menu_request: Arc<Mutex<Option<geometry::Bounds>>>,
     taskbar_created: u32,
     activate: u32,
 }
@@ -109,14 +105,7 @@ impl Context {
     }
 
     fn icon_size(&self, hwnd: HWND) -> i32 {
-        let mut rect = RECT::default();
-        let id = NOTIFYICONIDENTIFIER {
-            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
-            hWnd: hwnd,
-            uID: 1,
-            ..Default::default()
-        };
-        let monitor = if unsafe { Shell_NotifyIconGetRect(&id, &mut rect) } >= 0 {
+        let monitor = if let Some(rect) = tray_icon_rect(hwnd) {
             unsafe {
                 MonitorFromPoint(
                     POINT {
@@ -184,6 +173,9 @@ impl Context {
         if let Ok(mut press) = self.press.lock() {
             press.clear();
         }
+        if let Ok(mut menu_request) = self.menu_request.lock() {
+            menu_request.take();
+        }
         unsafe {
             KillTimer(hwnd, RETRY_TIMER);
             Shell_NotifyIconW(NIM_DELETE, &self.notify_data(hwnd));
@@ -195,43 +187,63 @@ impl Context {
         self.added.set(false);
     }
 
-    fn menu(&self, hwnd: HWND) {
-        if self.menu_active.swap(true, Ordering::SeqCst) {
+    fn request_menu(&self, hwnd: HWND, coordinates: WPARAM) {
+        let Some(anchor) = tray_menu_anchor(hwnd, coordinates) else {
+            eprintln!("event=tray_menu_anchor_unavailable");
             return;
+        };
+        let Ok(mut pending) = self.menu_request.lock() else {
+            eprintln!("event=tray_menu_request_unavailable");
+            return;
+        };
+        // One queued notification carries the latest invocation point.
+        let notify = pending.replace(anchor).is_none();
+        drop(pending);
+        if notify {
+            // SAFETY: The shell callback runs on the tray HWND's owner thread.
+            // Claim foreground here while handling Explorer's input gesture.
+            unsafe { SetForegroundWindow(hwnd) };
+            (self.callback)(Event::MenuRequested);
         }
-        unsafe {
-            let menu = CreatePopupMenu();
-            if !menu.is_null() {
-                AppendMenuW(menu, MF_STRING, 1, wide("打开 Velo").as_ptr());
-                AppendMenuW(menu, MF_STRING, 2, wide("设置…").as_ptr());
-                AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                AppendMenuW(menu, MF_STRING, 3, wide("退出").as_ptr());
-                SetMenuDefaultItem(menu, 1, 0);
-                let mut point = POINT::default();
-                GetCursorPos(&mut point);
-                SetForegroundWindow(hwnd);
-                let selected = TrackPopupMenu(
-                    menu,
-                    TPM_RIGHTBUTTON | TPM_RETURNCMD,
-                    point.x,
-                    point.y,
-                    0,
-                    hwnd,
-                    null(),
-                );
-                DestroyMenu(menu);
-                PostMessageW(hwnd, WM_NULL, 0, 0);
-                match selected {
-                    1 => (self.callback)(Event::Open),
-                    2 => (self.callback)(Event::Settings),
-                    3 => (self.callback)(Event::Quit),
-                    _ => {}
-                }
-            }
-        }
-        self.menu_active.store(false, Ordering::SeqCst);
-        (self.callback)(Event::MenuClosed);
     }
+}
+
+fn tray_icon_rect(hwnd: HWND) -> Option<RECT> {
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    let mut rect = RECT::default();
+    // SAFETY: Both shell structures are valid for the duration of the call.
+    (unsafe { Shell_NotifyIconGetRect(&id, &mut rect) } >= 0).then_some(rect)
+}
+
+fn tray_menu_anchor(hwnd: HWND, coordinates: WPARAM) -> Option<geometry::Bounds> {
+    if let Some(rect) = tray_icon_rect(hwnd) {
+        return Some(geometry::Bounds {
+            x: rect.left,
+            y: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+        });
+    }
+    // NOTIFYICON_VERSION_4 packs two signed screen coordinates into wParam.
+    let mut point = POINT {
+        x: i32::from(coordinates as i16),
+        y: i32::from((coordinates >> 16) as i16),
+    };
+    // SAFETY: point is a writable output when the notification has no position.
+    if point.x == -1 && point.y == -1 && unsafe { GetCursorPos(&mut point) } == 0 {
+        return None;
+    }
+    Some(geometry::Bounds {
+        x: point.x,
+        y: point.y,
+        width: 0,
+        height: 0,
+    })
 }
 
 unsafe extern "system" fn procedure(
@@ -248,8 +260,8 @@ unsafe extern "system" fn procedure(
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
-    // Shared reference only: TrackPopupMenu can reenter this procedure. All
-    // mutable window state uses Cells; the allocation outlives DestroyWindow.
+    // SAFETY: The stable Context allocation outlives DestroyWindow. Window
+    // messages can reenter this procedure, so only take a shared reference.
     let context = unsafe { &*ptr };
     match message {
         msg if msg == context.activate => {
@@ -293,7 +305,7 @@ unsafe extern "system" fn procedure(
                     if let Ok(mut press) = context.press.lock() {
                         press.clear();
                     }
-                    context.menu(hwnd);
+                    context.request_menu(hwnd, wparam);
                 }
                 _ => {}
             }
@@ -323,9 +335,6 @@ unsafe extern "system" fn procedure(
             0
         }
         WM_CLOSE => {
-            if context.menu_active.load(Ordering::SeqCst) {
-                unsafe { EndMenu() };
-            }
             unsafe { DestroyWindow(hwnd) };
             0
         }
@@ -385,7 +394,7 @@ fn create_icon(size: i32) -> Result<HICON, String> {
 
 pub struct Service {
     hwnd: isize,
-    menu_active: Arc<AtomicBool>,
+    menu_request: Arc<Mutex<Option<geometry::Bounds>>>,
     press: Arc<Mutex<TrayPress>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -396,8 +405,8 @@ impl Service {
         callback: impl Fn(Event) + Send + 'static,
     ) -> Result<Self, String> {
         let title = wide(&identity.window_title());
-        let menu_active = Arc::new(AtomicBool::new(false));
-        let menu = menu_active.clone();
+        let menu_request = Arc::new(Mutex::new(None));
+        let context_menu_request = menu_request.clone();
         let press = Arc::new(Mutex::new(TrayPress::default()));
         let context_press = press.clone();
         let (ready, result) = mpsc::sync_channel(1);
@@ -424,7 +433,7 @@ impl Service {
                         added: Cell::new(false),
                         retries: Cell::new(0),
                         press: context_press,
-                        menu_active: menu,
+                        menu_request: context_menu_request,
                         taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
                         activate: instance::activation_message(),
                     });
@@ -464,7 +473,7 @@ impl Service {
         match result.recv().map_err(|e| e.to_string())? {
             Ok(hwnd) => Ok(Self {
                 hwnd,
-                menu_active,
+                menu_request,
                 press,
                 worker: Some(worker),
             }),
@@ -482,30 +491,24 @@ impl Service {
         if !visible {
             return false;
         }
-        let id = NOTIFYICONIDENTIFIER {
-            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
-            hWnd: self.hwnd as HWND,
-            uID: 1,
-            ..Default::default()
-        };
-        let mut rect = RECT::default();
         let mut point = POINT::default();
-        // SAFETY: these read-only calls use live stack outputs. Async key state
-        // uses physical buttons, so account for the user's swapped-button setting.
-        let own_press = unsafe {
+        // SAFETY: Async key state uses physical buttons, so account for the
+        // user's swapped-button setting. GetCursorPos has a writable output.
+        let primary_down = unsafe {
             let primary = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
                 VK_RBUTTON
             } else {
                 VK_LBUTTON
             };
-            GetAsyncKeyState(i32::from(primary)) < 0
-                && Shell_NotifyIconGetRect(&id, &mut rect) >= 0
-                && GetCursorPos(&mut point) != 0
-                && point.x >= rect.left
-                && point.x < rect.right
-                && point.y >= rect.top
-                && point.y < rect.bottom
+            GetAsyncKeyState(i32::from(primary)) < 0 && GetCursorPos(&mut point) != 0
         };
+        let own_press = primary_down
+            && tray_icon_rect(self.hwnd as HWND).is_some_and(|rect| {
+                point.x >= rect.left
+                    && point.x < rect.right
+                    && point.y >= rect.top
+                    && point.y < rect.bottom
+            });
         if !own_press {
             return false;
         }
@@ -517,11 +520,14 @@ impl Service {
             false
         }
     }
-    pub fn menu_active(&self) -> bool {
-        self.menu_active.load(Ordering::SeqCst)
+    pub fn menu_pending(&self) -> bool {
+        self.menu_request
+            .lock()
+            .is_ok_and(|request| request.is_some())
     }
-    pub fn foreground(&self) -> bool {
-        unsafe { GetForegroundWindow() == self.hwnd as HWND }
+
+    pub fn take_menu_request(&self) -> Option<geometry::Bounds> {
+        self.menu_request.lock().ok()?.take()
     }
 }
 
@@ -685,6 +691,26 @@ mod tests {
                 Event::Toggle
             );
         }
+        // SAFETY: These messages target the service's live notification HWND.
+        unsafe {
+            for _ in 0..2 {
+                SendMessageW(
+                    service.hwnd as HWND,
+                    TRAY_MESSAGE,
+                    0,
+                    WM_CONTEXTMENU as isize,
+                );
+            }
+        }
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Event::MenuRequested
+        );
+        assert!(service.menu_pending());
+        let anchor = service.take_menu_request().unwrap();
+        assert!(anchor.width >= 0 && anchor.height >= 0);
+        assert!(!service.menu_pending());
+        assert!(received.try_recv().is_err());
         unsafe {
             PostMessageW(
                 service.hwnd as HWND,

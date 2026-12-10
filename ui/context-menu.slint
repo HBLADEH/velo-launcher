@@ -1,0 +1,302 @@
+import { ContentScroll, Glyph, Theme } from "components.slint";
+
+export struct ContextMenuEntry {
+    action: int,
+    label: string,
+    icon-key: string,
+    enabled: bool,
+    separator-before: bool,
+    primary: bool,
+}
+
+component ContextIcon inherits Rectangle {
+    in property <string> icon-key;
+    in property <color> ink;
+    private property <bool> menu-icon: root.icon-key == "open" || root.icon-key == "locate"
+        || root.icon-key == "copy" || root.icon-key == "pin" || root.icon-key == "unpin"
+        || root.icon-key == "shield" || root.icon-key == "dismiss" || root.icon-key == "back"
+        || root.icon-key == "more";
+    if !root.menu-icon: Glyph {
+        width: parent.width;
+        height: parent.height;
+        icon-key: root.icon-key;
+        colorize: root.ink;
+    }
+    if root.menu-icon: Image {
+        width: parent.width;
+        height: parent.height;
+        image-fit: contain;
+        colorize: root.ink;
+        source: root.icon-key == "open" ? @image-url("assets/fluent/ic_fluent_open_20_regular.svg")
+            : root.icon-key == "locate" ? @image-url("assets/fluent/ic_fluent_folder_open_20_regular.svg")
+            : root.icon-key == "copy" ? @image-url("assets/fluent/ic_fluent_copy_20_regular.svg")
+            : root.icon-key == "pin" ? @image-url("assets/fluent/ic_fluent_pin_20_regular.svg")
+            : root.icon-key == "unpin" ? @image-url("assets/fluent/ic_fluent_pin_off_20_regular.svg")
+            : root.icon-key == "shield" ? @image-url("assets/fluent/ic_fluent_shield_20_regular.svg")
+            : root.icon-key == "dismiss" ? @image-url("assets/fluent/ic_fluent_subtract_circle_20_regular.svg")
+            : root.icon-key == "back" ? @image-url("assets/fluent/ic_fluent_arrow_left_20_regular.svg")
+            : @image-url("assets/fluent/ic_fluent_more_horizontal_20_regular.svg");
+    }
+}
+
+export component ContextMenuWindow inherits Window {
+    title: "Velo 菜单";
+    default-font-family: "Segoe UI";
+    background: root.shadow-margin > 0px ? transparent : Theme.field;
+    no-frame: true;
+    always-on-top: true;
+    preferred-width: root.surface-width + 2 * root.shadow-margin;
+    preferred-height: root.surface-height + 2 * root.shadow-margin;
+    forward-focus: keyboard;
+
+    in property <string> subject-title;
+    in property <image> subject-image;
+    in property <string> subject-icon: "apps";
+    in property <string> accessible-name: "Velo 菜单";
+    in property <[ContextMenuEntry]> entries;
+    in property <int> separator-count;
+    in-out property <bool> dark <=> Theme.dark;
+    in-out property <bool> reduce-motion <=> Theme.reduce-motion;
+    in property <bool> presented;
+    in property <bool> open-above;
+    in property <bool> keyboard-open;
+    in property <length> shadow-margin: 14px;
+    in property <length> surface-max-width: 226px;
+    in property <length> surface-max-height: 360px;
+    out property <length> surface-width: max(1px, min(root.surface-max-width, root.subject-title != "" ? 226px : 196px));
+    out property <length> surface-height: max(1px, min(root.surface-max-height, root.natural-height));
+
+    callback chosen(int);
+    callback dismissed();
+    callback next-enabled(int, int) -> int;
+
+    private property <length> row-height: 34px;
+    private property <length> separator-height: 8px;
+    private property <length> inset: 6px;
+    private property <length> heading-height: root.subject-title == "" ? 0px : 42px;
+    private property <length> natural-height: 2 * root.inset + root.heading-height
+        + root.entries.length * root.row-height + root.separator-count * root.separator-height;
+    private property <int> active: -1;
+    private property <bool> keyboard-active;
+    private property <float> progress: root.presented ? 1 : 0;
+    animate progress {
+        duration: root.reduce-motion || !root.presented ? 0ms : 60ms;
+        easing: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    function highlight(start: int, step: int) {
+        root.keyboard-active = true;
+        root.active = root.next-enabled(start, step);
+    }
+
+    function choose(index: int) {
+        if root.presented && index >= 0 && index < root.entries.length && root.entries[index].enabled {
+            root.chosen(root.entries[index].action);
+        }
+    }
+
+    public function focus-menu() {
+        // Evaluate the resting state before Rust starts the opening animation.
+        if root.progress >= 0 {
+            keyboard.focus();
+        }
+        scroll.content-y = 0px;
+        root.active = -1;
+        root.keyboard-active = false;
+        if root.keyboard-open {
+            root.highlight(0, 1);
+        }
+    }
+
+    keyboard := FocusScope {
+        width: root.width;
+        height: root.height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        accessible-role: groupbox;
+        accessible-label: root.accessible-name;
+        accessible-description: root.subject-title;
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab {
+                if !event.repeat { root.dismissed(); }
+            } else if event.text == Key.Home || event.text == Key.End {
+                let forward = event.text == Key.Home;
+                root.highlight(forward ? 0 : root.entries.length - 1, forward ? 1 : -1);
+            } else if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                let forward = event.text == Key.DownArrow;
+                let start = root.active < 0 ? (forward ? 0 : root.entries.length - 1) : root.active + (forward ? 1 : -1);
+                root.highlight(start, forward ? 1 : -1);
+            } else if event.text == Key.Return || event.text == "\n" || event.text == " " {
+                if !event.repeat { root.choose(root.active); }
+            }
+            return accept;
+        }
+
+        TouchArea {
+            enabled: root.presented;
+            clicked => { root.dismissed(); }
+        }
+
+        layer := Rectangle {
+            x: root.shadow-margin;
+            y: root.shadow-margin + (root.shadow-margin > 0px ? (1 - root.progress) * (root.open-above ? 2px : -2px) : 0px);
+            width: root.surface-width;
+            height: root.surface-height;
+            opacity: root.shadow-margin > 0px ? root.progress : 1;
+
+            // The software renderer does not support Slint box shadows.
+            for spread in (root.shadow-margin > 0px ? [9px, 7px, 5px, 4px, 3px, 2px, 1px] : []): Rectangle {
+                x: -spread;
+                y: 3px - spread;
+                width: parent.width + 2 * spread;
+                height: parent.height + 2 * spread;
+                border-radius: 12px + spread;
+                background: root.dark ? #0000000f : #19385c06;
+            }
+
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.field;
+
+                // Header and separators are inside the menu but never activate a command.
+                TouchArea { enabled: root.presented; }
+
+                scroll := ContentScroll {
+                    width: parent.width - 2px;
+                    x: 1px;
+                    height: max(0px, parent.height - 2px);
+                    y: 1px;
+                    enabled: root.presented;
+                    reserve-scrollbar: true;
+                    content-height: max(0px, root.natural-height - 2px);
+
+                    rows := VerticalLayout {
+                        x: root.inset - 1px;
+                        y: root.inset - 1px;
+                        width: max(0px, scroll.visible-width - 2 * (root.inset - 1px));
+                        height: root.natural-height - 2 * root.inset;
+
+                        if root.subject-title != "": Rectangle {
+                            min-height: root.heading-height;
+                            max-height: root.heading-height;
+                            if root.subject-image.width > 0: Image {
+                                x: 9px;
+                                y: 8px;
+                                width: 18px;
+                                height: 18px;
+                                source: root.subject-image;
+                                image-fit: contain;
+                            }
+                            if root.subject-image.width == 0 && root.subject-icon != "": ContextIcon {
+                                x: 9px;
+                                y: 8px;
+                                width: 18px;
+                                height: 18px;
+                                icon-key: root.subject-icon;
+                                ink: Theme.accent;
+                            }
+                            Text {
+                                x: root.subject-image.width > 0 || root.subject-icon != "" ? 35px : 9px;
+                                y: 0px;
+                                width: max(0px, parent.width - self.x - 9px);
+                                height: 34px;
+                                text: root.subject-title;
+                                color: Theme.muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                x: 6px;
+                                y: 38px;
+                                width: max(0px, parent.width - 12px);
+                                height: 1px;
+                                background: Theme.border;
+                            }
+                        }
+
+                        for entry[index] in root.entries: group := Rectangle {
+                            private property <length> item-height: root.row-height + (entry.separator-before ? root.separator-height : 0px);
+                            min-height: item-height;
+                            max-height: item-height;
+
+                            if entry.separator-before: Rectangle {
+                                x: 6px;
+                                y: 3px;
+                                width: max(0px, parent.width - 12px);
+                                height: 1px;
+                                background: Theme.border;
+                            }
+
+                            row := FocusScope {
+                                private property <bool> focused: root.keyboard-active && root.active == index;
+                                y: entry.separator-before ? root.separator-height : 0px;
+                                width: parent.width;
+                                height: root.row-height;
+                                focus-on-click: false;
+                                focus-on-tab-navigation: false;
+                                accessible-role: button;
+                                accessible-label: entry.label;
+                                accessible-enabled: entry.enabled;
+                                accessible-action-default => { root.choose(index); }
+                                changed focused => {
+                                    if self.focused {
+                                        self.focus();
+                                        scroll.ensure-visible(rows.y + group.y + self.y, self.height);
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    border-radius: 8px;
+                                    border-width: row.focused ? 1px : 0px;
+                                    border-color: Theme.accent;
+                                    background: touch.pressed || row.focused ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+                                }
+                                ContextIcon {
+                                    x: 10px;
+                                    y: 9px;
+                                    width: 16px;
+                                    height: 16px;
+                                    icon-key: entry.icon-key;
+                                    ink: !entry.enabled ? Theme.field.mix(Theme.muted, 0.26)
+                                        : entry.primary || row.focused ? Theme.accent : Theme.muted;
+                                }
+                                Text {
+                                    x: 35px;
+                                    width: max(0px, parent.width - self.x - 9px);
+                                    height: parent.height;
+                                    text: entry.label;
+                                    color: entry.enabled ? Theme.fg : Theme.field.mix(Theme.muted, 0.1);
+                                    font-size: 13px;
+                                    font-weight: entry.primary ? 650 : 400;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                                touch := TouchArea {
+                                    enabled: root.presented && entry.enabled;
+                                    mouse-cursor: pointer;
+                                    pointer-event(event) => {
+                                        if event.kind == PointerEventKind.move && self.has-hover {
+                                            root.active = index;
+                                            root.keyboard-active = false;
+                                        }
+                                    }
+                                    clicked => { root.choose(index); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

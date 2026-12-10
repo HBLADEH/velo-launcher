@@ -13,17 +13,26 @@ export component CustomPanel inherits FocusScope {
     in property <string> notice;
     in property <string> summary;
     callback close(); callback browse(); callback browse-folder(); callback preview(string); callback commit();
-    callback remove(string); callback menu(string); callback drag(); callback more();
+    callback remove(string); callback menu(string); callback drag();
+    callback more(length, length, length, bool);
     callback viewport-changed();
     private property <length> preview-height: root.previews.length > 0 || root.import-busy ? 90px : 0px;
     focus-on-click: false; focus-on-tab-navigation: false;
-    public function focus-panel() { root.focus(); }
+    public function focus-panel() { if !more-button.has-keyboard-focus { root.focus(); } }
+    public function focus-menu() { more-button.focus(); }
     public function icon-visible(index: int) -> bool {
         return root.visible && index * 62px + 62px > -list.content-y && index * 62px < -list.content-y + list.height;
     }
     changed scroll-y => { root.viewport-changed(); }
     SurfaceBackground { width: parent.width; height: parent.height; }
-    TouchArea { enabled: root.enabled; pointer-event(event) => { if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { root.more(); } } }
+    TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                root.more(0px, 0px, 0px, false);
+            }
+        }
+    }
     Rectangle { x: 0px; y: 0px; width: parent.width; height: 69px;
         TouchArea { enabled: root.enabled; pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.drag(); } } }
         Text { x: 24px; y: 22px; text: "自定义项目"; font-size: 20px; font-weight: 600; color: Theme.fg; }
@@ -39,15 +48,36 @@ export component CustomPanel inherits FocusScope {
     }
     SettingField { x: 24px; y: 212.1px; width: parent.width - 108px; height: 37px; text <=> root.path; label: "导入项目完整路径"; placeholder: "或粘贴文件或文件夹的完整路径"; enabled: root.enabled && !root.import-busy; }
     ActionButton { x: parent.width - 76px; y: 212.1px; width: 52px; height: 37px; text: "添加"; text-size: 13px; enabled: root.enabled && !root.import-busy && root.path != ""; activated => { root.preview(root.path); } }
-    SettingHint { x: 24px; y: 257.1px; width: parent.width - 48px; text: root.notice != "" ? root.notice : "添加不会自动固定到首页；可在搜索结果中点击星标按钮固定。"; }
+    SettingHint {
+        x: 24px; y: 257.1px;
+        width: parent.width - (root.preview-height > 0px ? 48px : 88px);
+        text: root.notice != "" ? root.notice : "添加不会自动固定到首页；可在搜索结果中点击星标按钮固定。";
+    }
     if root.preview-height > 0px: Rectangle { x: 24px; y: 292px; width: parent.width - 48px; height: 90px;
-        SettingHint { x: 0px; y: 0px; width: parent.width - 180px; text: root.import-busy ? "正在检查项目…" : root.summary; }
-        ContentScroll { x: 0px; y: 25px; width: parent.width - 180px; height: 60px; content-height: root.previews.length * 28px; enabled: root.enabled;
+        SettingHint { x: 0px; y: 0px; width: parent.width - 214px; text: root.import-busy ? "正在检查项目…" : root.summary; }
+        ContentScroll { x: 0px; y: 25px; width: parent.width - 214px; height: 60px; content-height: root.previews.length * 28px; enabled: root.enabled;
             Rectangle { x: 0px; y: 0px; width: parent.visible-width; height: parent.content-height;
                 for entry[index] in root.previews: Text { x: 0px; y: index * 28px; width: parent.width - 12px; height: 24px; text: entry.name + " · " + entry.status; font-size: 12px; color: entry.valid ? Theme.fg : Theme.muted; overflow: elide; }
             }
         }
-        ActionButton { x: parent.width - 160px; y: 12px; width: 160px; height: 33px; text: root.busy ? "正在保存…" : "导入可用项目"; text-size: 13px; primary: true; enabled: root.enabled && !root.busy && !root.import-busy; activated => { root.commit(); } }
+        ActionButton { x: parent.width - 200px; y: 12px; width: 160px; height: 33px; text: root.busy ? "正在保存…" : "导入可用项目"; text-size: 13px; primary: true; enabled: root.enabled && !root.busy && !root.import-busy; activated => { root.commit(); } }
+    }
+    more-button := ActionButton {
+        x: parent.width - 56px; y: root.preview-height > 0px ? 304px : 253px;
+        width: 32px; height: 32px;
+        text: "导入操作"; show-text: false;
+        enabled: root.enabled && !root.busy;
+        activated => {
+            root.more(self.absolute-position.x + self.width, self.absolute-position.y, self.height, true);
+        }
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 18px; height: 18px;
+            source: @image-url("assets/fluent/ic_fluent_more_horizontal_20_regular.svg");
+            colorize: Theme.accent;
+            image-fit: contain;
+        }
     }
     Text { x: 24px; y: 314.7px + root.preview-height; width: parent.width - 48px; height: 16px; text: "已添加 " + root.items.length + " 个项目"; font-size: 12px; color: Theme.muted; }
     list := ContentScroll { x: 0px; y: 338.7px + root.preview-height; width: parent.width; height: max(1px, root.height - 43.7px - self.y);

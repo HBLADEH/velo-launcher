@@ -55,9 +55,9 @@ Velo 是一款面向 **Windows 10 / 11 x64** 的中文应用启动器，使用 *
     <td valign="top"><a href="docs/images/workspace-panel.png"><img src="docs/images/workspace-panel.png" alt="工作台上方是全局动作，下方是当前应用的专属动作" width="320" /></a><br />短按侧键打开双区矩阵。</td>
     <td valign="top"><a href="docs/images/workspace-gesture.png"><img src="docs/images/workspace-gesture.png" alt="快捷盘向上选中启动器，中央显示松开执行" width="298" /></a><br />长按侧键并划向已绑定的方向，松开执行。</td>
   </tr>
-  <tr><th>原生右键菜单</th><th>外观设置</th></tr>
+  <tr><th>右键菜单</th><th>外观设置</th></tr>
   <tr>
-    <td valign="top"><a href="docs/images/context-menu.png"><img src="docs/images/context-menu.png" alt="7-Zip 的 Windows 原生菜单，包含打开、安装目录、管理员启动和取消置顶" width="420" /></a><br />打开安装目录、以管理员权限启动，或管理首页固定项。</td>
+    <td valign="top"><a href="docs/images/context-menu-slint.png"><img src="docs/images/context-menu-slint.png" alt="深色应用菜单，包含打开、打开安装目录、以管理员身份打开和固定到首页" width="226" /></a><br />打开安装目录、以管理员身份打开应用，或管理首页固定项。菜单随 Velo 主题切换。</td>
     <td valign="top"><a href="docs/images/appearance.png"><img src="docs/images/appearance.png" alt="外观设置中的 Windows 蓝主题预览、浅色主题和列表排列" width="420" /></a><br />选择主题与结果排列，保存后生效。</td>
   </tr>
 </table>

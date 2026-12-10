@@ -33,6 +33,7 @@ pub enum Command {
     SwitchFileMode,
     ReturnToApps,
     FileMenu,
+    ApplicationMenu,
     CloseAppearance,
     CloseImport,
     ClearQuery,
@@ -86,8 +87,7 @@ pub fn command_with_modifiers(
         return None;
     }
     let key = |key: Key| text.chars().eq(std::iter::once(char::from(key)));
-    if context.file_mode
-        && modifiers.shift
+    if modifiers.shift
         && !modifiers.control
         && key(Key::F10)
         && context.input_focused
@@ -96,8 +96,10 @@ pub fn command_with_modifiers(
     {
         return Some(if repeat {
             Command::Consume
-        } else {
+        } else if context.file_mode {
             Command::FileMenu
+        } else {
+            Command::ApplicationMenu
         });
     }
     if modifiers.shift || (modifiers.control && !(context.file_mode && key(Key::Return))) {
@@ -276,6 +278,34 @@ mod tests {
         assert_eq!(
             command(&key(Key::Escape), false, false, &home),
             Some(Command::Hide)
+        );
+    }
+
+    #[test]
+    fn context_menu_shortcut_tracks_mode_and_ignores_repeat_and_ime() {
+        let shortcut = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let text = key(Key::F10);
+        let mut context = context();
+        assert_eq!(
+            command_with_modifiers(&text, shortcut, false, &context),
+            Some(Command::ApplicationMenu)
+        );
+        context.file_mode = true;
+        assert_eq!(
+            command_with_modifiers(&text, shortcut, false, &context),
+            Some(Command::FileMenu)
+        );
+        assert_eq!(
+            command_with_modifiers(&text, shortcut, true, &context),
+            Some(Command::Consume)
+        );
+        context.composing = true;
+        assert_eq!(
+            command_with_modifiers(&text, shortcut, false, &context),
+            None
         );
     }
 

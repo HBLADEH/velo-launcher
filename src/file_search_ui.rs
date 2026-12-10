@@ -1,6 +1,7 @@
 //! UI adapter for optional, session-only file search. Disk and IPC work stays
 //! on the bounded runtime workers; this controller only owns visible file state.
 use crate::business::{owner, request_management};
+use crate::context_menu::{self, Anchor, Entry, Menu};
 use crate::platform::windows::interaction;
 use crate::{AppWindow, FileEntry, navigation};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -91,42 +92,9 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(&controller);
-        app.on_file_context_menu(move |path| {
+        app.on_file_context_menu(move |path, keyboard| {
             if let Some(controller) = weak.upgrade() {
-                controller.file_menu(&path);
-            }
-        });
-        let weak = Rc::downgrade(&controller);
-        app.on_file_menu_completed(move |path, action| {
-            if let Some(controller) = weak.upgrade()
-                && let Some(app) = controller.app.upgrade()
-            {
-                app.set_native_dialog_active(false);
-                match action {
-                    1 => controller.open_file(&path, false),
-                    2 => controller.open_file(&path, true),
-                    3 => app.set_selection_notice("已复制完整路径".into()),
-                    interaction::FILE_PIN_FOLDER | interaction::FILE_UNPIN_FOLDER
-                        if app.get_file_mode()
-                            && controller
-                                .file_paths
-                                .borrow()
-                                .iter()
-                                .any(|hit| hit.is_folder && hit.path == path.as_str()) =>
-                    {
-                        request_management(
-                            &app,
-                            &controller.runtime.borrow(),
-                            Manage::SetFolderPinned(
-                                path.as_str().into(),
-                                action == interaction::FILE_PIN_FOLDER,
-                            ),
-                        );
-                    }
-                    -1 => app.set_selection_notice("无法打开菜单或复制路径，请重试。".into()),
-                    _ => {}
-                }
-                app.invoke_native_interaction_finished();
+                controller.file_menu(&path, keyboard);
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -505,52 +473,101 @@ impl Controller {
         }
     }
 
-    fn file_menu(self: &Rc<Self>, path: &str) {
+    fn file_menu(self: &Rc<Self>, path: &str, keyboard: bool) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        if !app.get_presented() || app.get_native_dialog_active() || app.get_management_busy() {
+        if !app.get_presented()
+            || !app.get_file_mode()
+            || !app.get_everything_enabled()
+            || app.get_native_dialog_active()
+            || app.get_management_busy()
+        {
             return;
         }
-        if !app.get_file_mode() {
-            return;
-        }
-        let Some(is_folder) = self
+        let Some(hit) = self
             .file_paths
             .borrow()
             .iter()
             .find(|hit| hit.path == path)
-            .map(|hit| hit.is_folder)
+            .cloned()
         else {
             return;
         };
-        let folder_pinned = if is_folder {
-            library::folder_id(Path::new(path))
-                .ok()
-                .map(|id| self.runtime.borrow().is_pinned(&id))
+        let mut entries = vec![
+            Entry::new(1, "打开", "open").primary(),
+            Entry::new(2, "在资源管理器中显示", "locate"),
+            Entry::new(3, "复制完整路径", "copy"),
+        ];
+        if hit.is_folder
+            && let Ok(id) = library::folder_id(Path::new(path))
+        {
+            let (action, label, icon) = if self.runtime.borrow().is_pinned(&id) {
+                (interaction::FILE_UNPIN_FOLDER, "取消固定", "unpin")
+            } else {
+                (interaction::FILE_PIN_FOLDER, "固定到首页", "pin")
+            };
+            entries.push(Entry::new(action, label, icon).group_start());
+        }
+        let anchor = if keyboard {
+            Anchor::item(&app)
         } else {
-            None
+            Anchor::cursor(&app)
         };
-        let Some(owner) = owner(&app) else {
+        let menu = Menu::subject(
+            hit.name(),
+            slint::Image::default(),
+            if hit.is_folder { "folder" } else { "document" },
+            entries,
+        );
+        let weak = Rc::downgrade(self);
+        let generation = self.file_generation.get();
+        if !context_menu::open(&app, anchor, menu, move |action| {
+            if let Some(controller) = weak.upgrade() {
+                controller.file_menu_action(&hit, generation, action);
+            }
+        }) {
+            app.set_file_status("无法打开文件菜单，请重试。".into());
+        }
+    }
+
+    fn file_menu_action(&self, hit: &FileHit, generation: u64, action: i32) {
+        let Some(app) = self.app.upgrade() else {
             return;
         };
-        app.set_native_dialog_active(true);
-        app.invoke_suspend_input();
-        let weak = app.as_weak();
-        let path = path.to_owned();
-        if std::thread::Builder::new()
-            .name("velo-file-menu".into())
-            .spawn(move || {
-                let action = interaction::file_menu(owner, &path, folder_pinned);
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.invoke_file_menu_completed(path.into(), action)
-                });
-            })
-            .is_err()
+        if !app.get_presented()
+            || !app.get_file_mode()
+            || !app.get_everything_enabled()
+            || action == 0
+            || generation != self.file_generation.get()
+            || !self.file_paths.borrow().contains(hit)
         {
-            app.set_native_dialog_active(false);
-            app.set_file_status("无法打开文件菜单，请重试。".into());
-            app.invoke_native_interaction_finished();
+            return;
+        }
+        let path = hit.path.as_str();
+        match action {
+            -1 => app.set_selection_notice("无法打开文件菜单，请重试。".into()),
+            1 => self.open_file(path, false),
+            2 => self.open_file(path, true),
+            3 => {
+                let copied = owner(&app).is_some_and(|owner| interaction::copy_text(owner, path));
+                app.set_selection_notice(
+                    if copied {
+                        "已复制完整路径"
+                    } else {
+                        "无法复制路径，请重试。"
+                    }
+                    .into(),
+                );
+            }
+            interaction::FILE_PIN_FOLDER | interaction::FILE_UNPIN_FOLDER if hit.is_folder => {
+                request_management(
+                    &app,
+                    &self.runtime.borrow(),
+                    Manage::SetFolderPinned(path.into(), action == interaction::FILE_PIN_FOLDER),
+                );
+            }
+            _ => {}
         }
     }
 

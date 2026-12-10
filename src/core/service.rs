@@ -75,6 +75,11 @@ impl IconTarget {
 }
 
 pub enum Event {
+    MenuAvailability {
+        ticket: u64,
+        directory: bool,
+        admin: bool,
+    },
     GroupDetection {
         ticket: DraftTicket,
         result: Result<String>,
@@ -160,6 +165,7 @@ pub enum Manage {
     OpenBackups(isize),
 }
 enum Work {
+    MenuAvailability(u64, Arc<AppItem>),
     GroupDetection(DraftTicket, PathBuf),
     Group {
         id: String,
@@ -472,6 +478,14 @@ impl Runtime {
                             break;
                         }
                         match request {
+                            Work::MenuAvailability(ticket, item) => {
+                                let (directory, admin) = super::launch::menu_availability(&item);
+                                action_state.event(Event::MenuAvailability {
+                                    ticket,
+                                    directory,
+                                    admin,
+                                });
+                            }
                             Work::GroupDetection(ticket, path) => {
                                 let result = (|| -> Result<String> {
                                     let path_text = path.to_string_lossy();
@@ -760,6 +774,15 @@ impl Runtime {
     }
     pub fn group_detection(&self, ticket: DraftTicket, path: PathBuf) -> bool {
         self.group_work(Work::GroupDetection(ticket, path))
+    }
+    pub fn check_menu_availability(&self, ticket: u64, item: Arc<AppItem>) {
+        // This optional probe shares the bounded queue without claiming the
+        // action slot, so "Open" can still be submitted while it is running.
+        if !self.shared.stopping.load(Ordering::Acquire)
+            && let Some(sender) = &self.actions
+        {
+            let _ = sender.try_send(Work::MenuAvailability(ticket, item));
+        }
     }
     pub fn workspace(
         &self,

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::fixtures::{self, FixtureItem, Group};
 use crate::input::{self, Command, Context};
@@ -196,7 +196,16 @@ pub fn connect_commands(
             }
             Command::SwitchFileMode => app.set_file_mode(!app.get_file_mode()),
             Command::ReturnToApps => app.set_file_mode(false),
-            Command::FileMenu => app.invoke_file_context_menu(app.get_selected_id()),
+            Command::FileMenu => app.invoke_file_context_menu(app.get_selected_id(), true),
+            Command::ApplicationMenu => {
+                let id = app.get_selected_id();
+                if !id.is_empty() {
+                    let frequent = app.get_is_home()
+                        && !app.get_pinned_items().iter().any(|item| item.id == id)
+                        && app.get_frequent_items().iter().any(|item| item.id == id);
+                    app.invoke_application_menu(id, frequent, true);
+                }
+            }
             Command::CloseAppearance => app.invoke_go_back_settings(),
             Command::CloseImport => {
                 if app.get_groups_open() {

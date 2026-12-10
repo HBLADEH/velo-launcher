@@ -1,12 +1,11 @@
 //! Owned native interactions run on one temporary STA thread at a time. The
-//! Slint thread stays responsive while Windows owns the menu or file picker.
+//! Slint thread stays responsive while Windows owns the file picker.
 
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use crate::core::{launch, model::AppItem};
-use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HWND, POINT};
+use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HWND};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
@@ -17,18 +16,15 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const BROWSE: i32 = 1;
 pub const CLEAR: i32 = 2;
 pub const BACK: i32 = 3;
-pub const MENU: i32 = 4;
 pub const BROWSE_EXECUTABLE: i32 = 5;
 pub const BROWSE_FOLDER: i32 = 9;
 pub const BROWSE_BATCH: i32 = 10;
 pub const FILE_PIN_FOLDER: i32 = 4;
 pub const FILE_UNPIN_FOLDER: i32 = 5;
-pub const APPLICATION_DISMISS_FREQUENT: i32 = 5;
 
 pub fn new_group_id() -> Option<String> {
     let mut id = windows_sys::core::GUID::from_u128(0);
@@ -101,7 +97,6 @@ pub fn run(owner: isize, request: i32) -> Completion {
         let owner = owner as HWND;
         let result = match request {
             BROWSE | BROWSE_EXECUTABLE | BROWSE_BATCH => browse(owner, request),
-            MENU => menu(owner),
             _ => Completion::default(),
         };
         if initialized {
@@ -197,248 +192,6 @@ fn parse_selection(buffer: &[u16]) -> Result<Vec<PathBuf>, &'static str> {
             }
         })
         .collect()
-}
-
-unsafe fn menu(owner: HWND) -> Completion {
-    unsafe {
-        // A same-thread menu host with a real owner chain. This also lets the
-        // UI-thread foreground check recognize the popup without process-wide
-        // or IME-wide blur exemptions.
-        let host = CreateWindowExW(
-            0,
-            wide("STATIC").as_ptr(),
-            wide("Velo Import Menu").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            owner,
-            null_mut(),
-            null_mut(),
-            null(),
-        );
-        let menu = CreatePopupMenu();
-        if host.is_null() || menu.is_null() {
-            if !host.is_null() {
-                DestroyWindow(host);
-            }
-            if !menu.is_null() {
-                DestroyMenu(menu);
-            }
-            return Completion {
-                error: "无法打开菜单。".into(),
-                ..Default::default()
-            };
-        }
-        AppendMenuW(menu, MF_STRING, BROWSE as usize, wide("选择文件…").as_ptr());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            BROWSE_FOLDER as usize,
-            wide("选择文件夹…").as_ptr(),
-        );
-        AppendMenuW(menu, MF_STRING, CLEAR as usize, wide("清空预览…").as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, BACK as usize, wide("返回搜索").as_ptr());
-        let mut point = POINT::default();
-        GetCursorPos(&mut point);
-        SetForegroundWindow(host);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
-            host,
-            null(),
-        );
-        if GetForegroundWindow() == host {
-            SetForegroundWindow(owner);
-        }
-        DestroyMenu(menu);
-        DestroyWindow(host);
-        Completion {
-            action: selected,
-            ..Default::default()
-        }
-    }
-}
-
-/// Only an existing catalog item can reach this worker. Return a command; no
-/// menu selection performs disk writes or launches before the UI accepts it.
-pub fn application_menu(owner: isize, item: &AppItem, can_dismiss_frequent: bool) -> i32 {
-    let owner = owner as HWND;
-    // SAFETY: UI retains owner and suppresses hide/quit for this interaction.
-    // All Win32 objects are created/destroyed on this temporary worker thread.
-    unsafe {
-        let host = CreateWindowExW(
-            0,
-            wide("STATIC").as_ptr(),
-            wide("Velo Application Menu").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            owner,
-            null_mut(),
-            null_mut(),
-            null(),
-        );
-        let menu = CreatePopupMenu();
-        if host.is_null() || menu.is_null() {
-            if !host.is_null() {
-                DestroyWindow(host);
-            }
-            if !menu.is_null() {
-                DestroyMenu(menu);
-            }
-            return -1;
-        }
-        let (directory, admin) = launch::capabilities(item);
-        let target = if item.exec_path.is_empty() {
-            &item.path
-        } else {
-            &item.exec_path
-        };
-        let directory = directory
-            && std::path::Path::new(target)
-                .parent()
-                .is_some_and(|p| p.is_dir());
-        let admin = admin && std::path::Path::new(target).is_file();
-        AppendMenuW(menu, MF_STRING | MF_DISABLED, 99, wide(&item.name).as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        for (id, label, enabled) in [
-            (1, "打开", true),
-            (
-                2,
-                if crate::core::indexer::extension(&item.path, "url") {
-                    "打开快捷方式所在目录"
-                } else {
-                    "打开安装目录"
-                },
-                directory,
-            ),
-            (3, "使用管理员权限打开", admin),
-            (
-                4,
-                if item.pinned {
-                    "取消置顶"
-                } else {
-                    "置顶 · 固定到首页"
-                },
-                true,
-            ),
-        ] {
-            if (item.is_folder() || item.is_launch_group()) && matches!(id, 2 | 3) {
-                continue;
-            }
-            AppendMenuW(
-                menu,
-                MF_STRING | if enabled { 0 } else { MF_GRAYED },
-                id,
-                wide(label).as_ptr(),
-            );
-        }
-        if can_dismiss_frequent {
-            AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                APPLICATION_DISMISS_FREQUENT as usize,
-                wide("移出常用").as_ptr(),
-            );
-        }
-        let mut point = POINT::default();
-        GetCursorPos(&mut point);
-        SetForegroundWindow(host);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
-            host,
-            null(),
-        );
-        if GetForegroundWindow() == host {
-            SetForegroundWindow(owner);
-        }
-        DestroyMenu(menu);
-        DestroyWindow(host);
-        selected
-    }
-}
-
-pub fn file_menu(owner: isize, path: &str, folder_pinned: Option<bool>) -> i32 {
-    let owner = owner as HWND;
-    // SAFETY: caller retains owner and suppresses hide/quit until both
-    // the temporary same-thread menu host and its menu are destroyed.
-    unsafe {
-        let host = CreateWindowExW(
-            0,
-            wide("STATIC").as_ptr(),
-            wide("Velo File Menu").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            owner,
-            null_mut(),
-            null_mut(),
-            null(),
-        );
-        let menu = CreatePopupMenu();
-        if host.is_null() || menu.is_null() {
-            if !host.is_null() {
-                DestroyWindow(host);
-            }
-            if !menu.is_null() {
-                DestroyMenu(menu);
-            }
-            return -1;
-        }
-        let title = std::path::Path::new(path)
-            .file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new(path))
-            .to_string_lossy();
-        AppendMenuW(menu, MF_STRING | MF_DISABLED, 99, wide(&title).as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, 1, wide("打开").as_ptr());
-        AppendMenuW(menu, MF_STRING, 2, wide("在资源管理器中显示").as_ptr());
-        AppendMenuW(menu, MF_STRING, 3, wide("复制完整路径").as_ptr());
-        if let Some(pinned) = folder_pinned {
-            let (action, label) = if pinned {
-                (FILE_UNPIN_FOLDER, "取消固定文件夹")
-            } else {
-                (FILE_PIN_FOLDER, "固定文件夹到首页")
-            };
-            AppendMenuW(menu, MF_STRING, action as usize, wide(label).as_ptr());
-        }
-        let mut point = POINT::default();
-        GetCursorPos(&mut point);
-        SetForegroundWindow(host);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
-            host,
-            null(),
-        );
-        if GetForegroundWindow() == host {
-            SetForegroundWindow(owner);
-        }
-        DestroyMenu(menu);
-        DestroyWindow(host);
-        if selected == 3 && !copy_text(owner as isize, path) {
-            return -1;
-        }
-        selected as i32
-    }
 }
 
 pub fn copy_text(owner: isize, text: &str) -> bool {

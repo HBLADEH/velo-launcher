@@ -55,9 +55,9 @@ Windows captures of **Velo v0.13.0 Software**, using an independent demo configu
     <td valign="top"><a href="docs/images/workspace-panel.png"><img src="docs/images/workspace-panel.png" alt="Workspace with global actions above and app-specific actions below" width="320" /></a><br />Tap the mouse side button to open the two-section panel.</td>
     <td valign="top"><a href="docs/images/workspace-gesture.png"><img src="docs/images/workspace-gesture.png" alt="Gesture pad with the launcher highlighted at the top and a release-to-run message in the center" width="298" /></a><br />Hold the side button, move toward a bound direction and release to run.</td>
   </tr>
-  <tr><th>Native context menu</th><th>Appearance settings</th></tr>
+  <tr><th>Context menu</th><th>Appearance settings</th></tr>
   <tr>
-    <td valign="top"><a href="docs/images/context-menu.png"><img src="docs/images/context-menu.png" alt="7-Zip native menu with open, installation directory, administrator launch and unpin actions" width="420" /></a><br />Open installation folders, run as administrator or manage pins.</td>
+    <td valign="top"><a href="docs/images/context-menu-slint.png"><img src="docs/images/context-menu-slint.png" alt="Dark app menu with actions to open, open the installation folder, run as administrator and pin to Home" width="226" /></a><br />Open installation folders, run as administrator or manage pins. Menus follow the Velo theme.</td>
     <td valign="top"><a href="docs/images/appearance.png"><img src="docs/images/appearance.png" alt="Windows Blue appearance preview with light theme and list layout selected" width="420" /></a><br />Choose a theme and result layout, then save.</td>
   </tr>
 </table>
