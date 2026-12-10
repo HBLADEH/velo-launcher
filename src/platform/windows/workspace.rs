@@ -368,20 +368,6 @@ impl Anchor {
     }
 }
 
-pub fn apply_layout(native: NativeWindow, layout: Layout) -> io::Result<()> {
-    // SAFETY: the HWND is owned by the UI thread during placement.
-    let previous_dpi = unsafe { GetDpiForWindow(native.hwnd()) };
-    if !geometry::apply(native, layout.bounds) {
-        return Err(io::Error::last_os_error());
-    }
-    // A cross-monitor move synchronously delivers WM_DPICHANGED. Winit may
-    // scale the supplied physical size again, so restore it before showing.
-    if previous_dpi != layout.dpi && !geometry::apply(native, layout.bounds) {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Region {
     client: Bounds,

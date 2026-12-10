@@ -406,14 +406,13 @@ impl Controller {
     }
 
     fn show(self: &Rc<Self>, reason: &str) {
-        if self
-            .app
-            .upgrade()
-            .is_some_and(|app| app.get_native_dialog_active())
-        {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if app.get_native_dialog_active() {
             return;
         }
-        {
+        let was_visible = {
             let mut state = self.state.borrow_mut();
             if state.closing {
                 return;
@@ -422,12 +421,18 @@ impl Controller {
             if !state.native_ready || !state.content_ready {
                 return;
             }
+            let was_visible = state.visible;
             state.transition(true);
-        }
-        let Some(app) = self.app.upgrade() else {
-            return;
+            was_visible
         };
-        self.update_layout("show");
+        let target = if !self.positioned.get() {
+            geometry::LayoutTarget::FirstShow
+        } else if !was_visible && app.get_show_on_cursor_monitor() {
+            geometry::LayoutTarget::Reveal
+        } else {
+            geometry::LayoutTarget::CurrentWindow
+        };
+        self.update_layout("show", target);
         app.set_presented(true);
         if let Err(error) = app.show() {
             self.state.borrow_mut().transition(false);
@@ -727,13 +732,13 @@ impl Controller {
                     return;
                 }
                 if controller.positioned.get() && !controller.state.borrow().closing {
-                    controller.update_layout(reason);
+                    controller.update_layout(reason, geometry::LayoutTarget::CurrentWindow);
                 }
             }
         });
     }
 
-    fn update_layout(&self, reason: &str) {
+    fn update_layout(&self, reason: &str, target: geometry::LayoutTarget) {
         let (Some(native), Some(app)) = (self.native.get(), self.app.upgrade()) else {
             return;
         };
@@ -764,7 +769,7 @@ impl Controller {
             native,
             app.get_default_viewport_width() as i32,
             height_for_width,
-            self.positioned.get(),
+            target,
         ) else {
             self.log("geometry_error", "operation=monitor_layout");
             return;
@@ -788,9 +793,14 @@ impl Controller {
                 bounds.height as u32,
             ));
         }
-        let applied = geometry::apply(native, bounds);
-        if applied {
-            self.positioned.set(true);
+        let result = geometry::apply_layout(native, layout);
+        let applied = result.is_ok();
+        match result {
+            Ok(()) => self.positioned.set(true),
+            Err(error) => self.log(
+                "geometry_error",
+                &format!("operation=placement error={error}"),
+            ),
         }
         if changed || reason == "show" || reason == "display_or_resume" || reason == "dpi" {
             self.log("window_layout", &format!("reason={reason} applied={applied} dpi={} x={} y={} physical_width={} physical_height={} logical_width={width:.1} logical_height={height:.1} work_x={} work_y={} work_width={} work_height={}", layout.dpi, bounds.x, bounds.y, bounds.width, bounds.height, layout.work.x, layout.work.y, layout.work.width, layout.work.height));

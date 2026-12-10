@@ -421,6 +421,7 @@ impl Controller {
                     app.set_space_launch(snapshot.config.space_launch);
                     app.set_disable_hotkey_fullscreen(snapshot.config.disable_hotkey_fullscreen);
                     app.set_keep_open_on_blur(snapshot.config.keep_open_on_blur);
+                    app.set_show_on_cursor_monitor(snapshot.config.show_on_cursor_monitor);
                     app.set_custom_items(
                         Rc::new(VecModel::from(
                             snapshot
@@ -991,6 +992,7 @@ impl Controller {
         app.set_settings_draft(SettingsDraft {
             startup: !app.get_portable_distribution() && c.launch_at_startup,
             keep_open_on_blur: c.keep_open_on_blur,
+            show_on_cursor_monitor: c.show_on_cursor_monitor,
             space: c.space_launch,
             maximum: c.max_results.to_string().into(),
             fullscreen: c.disable_hotkey_fullscreen,
@@ -1051,6 +1053,7 @@ impl Controller {
         config.hotkey = app.get_hotkey_draft().to_string();
         config.launch_at_startup = draft.startup;
         config.keep_open_on_blur = draft.keep_open_on_blur;
+        config.show_on_cursor_monitor = draft.show_on_cursor_monitor;
         config.space_launch = draft.space;
         config.disable_hotkey_fullscreen = draft.fullscreen;
         config.theme = match draft.theme {

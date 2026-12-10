@@ -147,6 +147,10 @@ impl Controller {
                         "saved_keep_open_on_blur_reloaded",
                     )?;
                     self.check(
+                        app.get_show_on_cursor_monitor(),
+                        "saved_cursor_monitor_setting_reloaded",
+                    )?;
+                    self.check(
                         app.get_result_items().row_data(0).is_some_and(|i| i.pinned),
                         "pin_survives_restart",
                     )?;
@@ -201,6 +205,25 @@ impl Controller {
                     app,
                     format!("settings-{}-{tab}.png", if dark { "dark" } else { "light" }),
                 )?;
+                if tab == 0 && !dark {
+                    let control = app
+                        .invoke_settings_geometry()
+                        .iter()
+                        .find(|control| control.name == "show-on-cursor-monitor")
+                        .ok_or("missing cursor monitor switch")?;
+                    let saved = app.get_show_on_cursor_monitor();
+                    let x = control.x + control.width / 2.0;
+                    let y = control.y + control.height / 2.0;
+                    crate::interaction_probe::click(app, x, y);
+                    self.check(
+                        app.get_settings_draft().show_on_cursor_monitor != saved
+                            && app.get_show_on_cursor_monitor() == saved,
+                        "cursor_monitor_switch_updates_only_the_draft",
+                    )?;
+                    if saved {
+                        crate::interaction_probe::click(app, x, y);
+                    }
+                }
                 if tab == 6 && !dark {
                     let copy = app
                         .invoke_settings_geometry()
@@ -253,6 +276,10 @@ impl Controller {
                 self.check(
                     app.get_keep_open_on_blur(),
                     "keep_open_on_blur_applies_after_save",
+                )?;
+                self.check(
+                    app.get_show_on_cursor_monitor(),
+                    "cursor_monitor_setting_applies_after_save",
                 )?;
                 Self::query(app, "系统");
                 self.stage.set(25);

@@ -17,7 +17,7 @@ use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{CloseRequestResponse, ComponentHandle, PhysicalPosition, PhysicalSize, Timer};
 use velo_slint::core::workspace::config::WorkspaceConfig;
 use velo_slint::platform::windows::{
-    geometry::Layout,
+    geometry::{self, Layout},
     hotkey::Key,
     window::NativeWindow,
     workspace::{self, Foreground, Invocation, Region},
@@ -511,7 +511,7 @@ impl Controller {
         let scene = self.dual.scene.borrow().clone().ok_or("工作台视图不可用")?;
         let pad = scene.is_pad();
         workspace::set_passive(native, pad)?;
-        workspace::apply_layout(native, layout)?;
+        geometry::apply_layout(native, layout)?;
         self.update_region(native)?;
         if Foreground::current() != trigger.foreground {
             self.hide("foreground_changed", false);

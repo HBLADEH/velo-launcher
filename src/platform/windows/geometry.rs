@@ -1,13 +1,15 @@
 //! Physical work-area placement, separate from Slint's logical content size.
 //! Negative monitor coordinates stay signed throughout the conversion.
 
+use std::io;
+
 use super::window::NativeWindow;
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
     MonitorFromWindow,
 };
-use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
 };
@@ -72,6 +74,39 @@ pub struct Layout {
     pub dpi: u32,
 }
 
+pub enum LayoutTarget {
+    FirstShow,
+    Reveal,
+    CurrentWindow,
+}
+
+impl LayoutTarget {
+    fn resolve(
+        self,
+        window_monitor: HMONITOR,
+        cursor_monitor: impl FnOnce() -> Option<HMONITOR>,
+    ) -> (HMONITOR, bool) {
+        match self {
+            Self::FirstShow => (cursor_monitor().unwrap_or(window_monitor), false),
+            Self::Reveal => {
+                let monitor = cursor_monitor().unwrap_or(window_monitor);
+                (monitor, monitor == window_monitor)
+            }
+            Self::CurrentWindow => (window_monitor, true),
+        }
+    }
+}
+
+fn monitor_under_cursor() -> Option<HMONITOR> {
+    let mut point = POINT::default();
+    // SAFETY: point is writable and MonitorFromPoint returns a borrowed monitor.
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        return None;
+    }
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    (!monitor.is_null()).then_some(monitor)
+}
+
 pub(crate) fn monitor_work_area(monitor: HMONITOR) -> Option<(Bounds, u32)> {
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -88,21 +123,15 @@ pub fn layout(
     native: NativeWindow,
     logical_width: i32,
     logical_height: impl FnOnce(f32) -> i32,
-    positioned: bool,
+    target: LayoutTarget,
 ) -> Option<Layout> {
     let mut old = RECT::default();
+    // SAFETY: the UI thread owns the HWND and old is a writable output buffer.
     if unsafe { GetWindowRect(native.hwnd(), &mut old) } == 0 {
         return None;
     }
-    let monitor = if positioned {
-        unsafe { MonitorFromWindow(native.hwnd(), MONITOR_DEFAULTTONEAREST) }
-    } else {
-        let mut point = POINT::default();
-        unsafe {
-            GetCursorPos(&mut point);
-            MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
-        }
-    };
+    let window_monitor = unsafe { MonitorFromWindow(native.hwnd(), MONITOR_DEFAULTTONEAREST) };
+    let (monitor, keep_position) = target.resolve(window_monitor, monitor_under_cursor);
     let (work, dpi) = monitor_work_area(monitor)?;
     let physical = |logical: i32| ((i64::from(logical) * i64::from(dpi) + 48) / 96) as i32;
     let width = physical(logical_width).clamp(1, work.width.max(1));
@@ -110,17 +139,31 @@ pub fn layout(
     let bounds = placement(
         work,
         (width, physical(height.clamp(160, 720))),
-        positioned.then(|| Bounds::from_rect(old)),
+        keep_position.then(|| Bounds::from_rect(old)),
     );
     Some(Layout { bounds, work, dpi })
 }
 
-pub fn apply(native: NativeWindow, bounds: Bounds) -> bool {
-    let mut old = RECT::default();
-    if unsafe { GetWindowRect(native.hwnd(), &mut old) } != 0 && Bounds::from_rect(old) == bounds {
-        return true;
+pub fn apply_layout(native: NativeWindow, layout: Layout) -> io::Result<()> {
+    // SAFETY: the HWND is owned by the UI thread during placement.
+    let previous_dpi = unsafe { GetDpiForWindow(native.hwnd()) };
+    apply_bounds(native, layout.bounds)?;
+    // A cross-monitor move can synchronously deliver WM_DPICHANGED. Winit may
+    // scale the supplied physical bounds again, so restore them before showing.
+    if previous_dpi != layout.dpi {
+        apply_bounds(native, layout.bounds)?;
     }
-    unsafe {
+    Ok(())
+}
+
+fn apply_bounds(native: NativeWindow, bounds: Bounds) -> io::Result<()> {
+    let mut old = RECT::default();
+    // SAFETY: the HWND belongs to the UI thread and old is writable.
+    if unsafe { GetWindowRect(native.hwnd(), &mut old) } != 0 && Bounds::from_rect(old) == bounds {
+        return Ok(());
+    }
+    // SAFETY: change only the bounds of the UI-owned HWND.
+    if unsafe {
         SetWindowPos(
             native.hwnd(),
             std::ptr::null_mut(),
@@ -129,13 +172,44 @@ pub fn apply(native: NativeWindow, bounds: Bounds) -> bool {
             bounds.width,
             bounds.height,
             SWP_NOACTIVATE | SWP_NOZORDER,
-        ) != 0
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn showing_follows_the_cursor_screen_and_reflow_retains_the_window_screen() {
+        // Only equality matters to placement policy. These tokens are never used by Win32.
+        let main = std::ptr::without_provenance_mut(1);
+        let secondary = std::ptr::without_provenance_mut(2);
+        assert_eq!(
+            LayoutTarget::FirstShow.resolve(main, || Some(main)),
+            (main, false)
+        );
+        assert_eq!(
+            LayoutTarget::Reveal.resolve(main, || Some(secondary)),
+            (secondary, false)
+        );
+        assert_eq!(
+            LayoutTarget::Reveal.resolve(secondary, || Some(secondary)),
+            (secondary, true)
+        );
+        assert_eq!(
+            LayoutTarget::Reveal.resolve(secondary, || None),
+            (secondary, true)
+        );
+        assert_eq!(
+            LayoutTarget::CurrentWindow.resolve(secondary, || panic!("reflow queried the cursor")),
+            (secondary, true)
+        );
+    }
 
     #[test]
     fn page_sizes_match_the_vue_list_contract_and_restore_home_from_search() {

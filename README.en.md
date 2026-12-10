@@ -67,7 +67,7 @@ See the [screenshot directory](docs/images/README.md) for more captures and prom
 ## Features
 
 - **Keyboard controls**: global hotkey, arrow-key navigation and `Enter` to launch, with hotkey recording, focus-loss hiding and tray access.
-- **Window and session**: drag the logo, title or empty header area to move the window. Hiding preserves the current page, search, unsaved settings and update progress.
+- **Window and session**: optionally reopen the launcher on the display under the pointer. Drag the logo, title or empty header area to move the window. Hiding preserves the current page, search, unsaved settings and update progress.
 - **Application search**: Chinese, English, pinyin, initials, keywords, fuzzy matching and single-character typo tolerance. Ranking considers launch frequency, recent use and query history.
 - **Automatic indexing**: discovers Start menu, desktop, Windows Apps, Program Files and custom-directory apps; merges duplicates and optionally filters uninstall, help and update utilities.
 - **Quick access**: pin apps and folders to home. Search Windows shortcuts by Chinese, English, pinyin and abbreviations.

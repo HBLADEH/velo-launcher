@@ -5,7 +5,8 @@ import { WorkspaceEditorState, WorkspaceSettings } from "workspace-settings.slin
 export { LicenseEntry } from "settings-controls.slint";
 
 export struct SettingsDraft {
-    startup: bool, keep-open-on-blur: bool, space: bool, maximum: string, fullscreen: bool, everything: bool, everything-executable: string,
+    startup: bool, keep-open-on-blur: bool, show-on-cursor-monitor: bool, space: bool, maximum: string,
+    fullscreen: bool, everything: bool, everything-executable: string,
     theme: int, layout: int, fuzzy: bool, weight: string,
     program-files: bool, noise: bool, directories: string, refresh: string, updates: bool,
 }
@@ -108,6 +109,7 @@ export component SettingsPanel inherits FocusScope {
             {name: "body", x: body.x / 1px, y: body.y / 1px, width: body.width / 1px, height: body.height / 1px},
             {name: "cancel", x: (actions.x + cancel.x) / 1px, y: (actions.y + cancel.y) / 1px, width: cancel.width / 1px, height: cancel.height / 1px},
             {name: "save", x: (actions.x + save.x) / 1px, y: (actions.y + save.y) / 1px, width: save.width / 1px, height: save.height / 1px},
+            {name: "show-on-cursor-monitor", x: (cursor-monitor-switch.absolute-position.x - root.absolute-position.x) / 1px, y: (cursor-monitor-switch.absolute-position.y - root.absolute-position.y) / 1px, width: cursor-monitor-switch.width / 1px, height: cursor-monitor-switch.height / 1px},
             {name: "maximum", x: (body.x + general.x + 1px + maximum-row.control-x) / 1px, y: (body.y + body.content-y + general.y + general-group.y + maximum-row.y + maximum-row.control-y) / 1px, width: maximum.width / 1px, height: maximum.height / 1px},
             {name: "weight", x: (body.x + search.x + 1px + weight-row.control-x) / 1px, y: (body.y + body.content-y + search.y + search-group.y + weight-row.y + weight-row.control-y) / 1px, width: weight.width / 1px, height: weight.height / 1px},
             {name: "theme", x: (body.x + appearance.x + 1px + theme-row.control-x) / 1px, y: (body.y + body.content-y + appearance.y + appearance-group.y + theme-row.y + theme-row.control-y) / 1px, width: theme-select.width / 1px, height: theme-select.height / 1px},
@@ -196,6 +198,12 @@ export component SettingsPanel inherits FocusScope {
                         title: "失去焦点时保留启动器";
                         detail: "切换到其他窗口时，Velo 仍会保持显示。";
                         SettingSwitch { label: "失去焦点时保留启动器"; checked <=> root.draft.keep-open-on-blur; enabled: root.enabled; }
+                    }
+                    Divider {}
+                    SettingRow {
+                        title: "在鼠标所在屏幕呼出";
+                        detail: "关闭时，再次呼出会使用上次的窗口位置。";
+                        cursor-monitor-switch := SettingSwitch { label: "在鼠标所在屏幕呼出"; checked <=> root.draft.show-on-cursor-monitor; enabled: root.enabled; }
                     }
                     Divider {}
                     SettingRow {
