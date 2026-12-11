@@ -1,7 +1,10 @@
 //! Opt-in component integration checks; synthetic events are not native IME proof.
 
 use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
 use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
 
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, VecModel};
@@ -43,7 +46,7 @@ pub(crate) fn click(app: &AppWindow, x: f32, y: f32) {
     }
 }
 
-pub fn run(app: &AppWindow, confirmations: &confirmations::Controller) -> Result<(), String> {
+pub async fn run(app: &AppWindow, confirmations: &confirmations::Controller) -> Result<(), String> {
     app.set_reduce_motion(true);
     app.invoke_clear_input();
     check(app.get_input_has_focus(), "initial_component_focus")?;
@@ -216,11 +219,34 @@ pub fn run(app: &AppWindow, confirmations: &confirmations::Controller) -> Result
     )?;
     check_confirmation(app, confirmations)?;
     app.invoke_clear_input();
-    check_pinned_drag(app)?;
+    check_pinned_drag(app).await?;
     Ok(())
 }
 
-fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
+pub(crate) async fn wait(duration: Duration) {
+    let mut initial_poll = true;
+    let ready = Rc::new(Cell::new(false));
+    poll_fn(move |context| {
+        if ready.get() {
+            return Poll::Ready(());
+        }
+        if initial_poll {
+            initial_poll = false;
+            let ready = ready.clone();
+            let waker = context.waker().clone();
+            slint::Timer::single_shot(duration, move || {
+                ready.set(true);
+                waker.wake();
+            });
+        }
+        Poll::Pending
+    })
+    .await;
+}
+
+async fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
+    // Leave time for the card's 450 ms timer to fire on the Slint event loop.
+    let hold_wait = Duration::from_millis(550);
     let pinned = app.get_pinned_items();
     let columns = app.get_grid_columns();
     let entries = (0..=columns).map(|index| crate::LauncherItem {
@@ -245,12 +271,11 @@ fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
 
     let source = LogicalPosition::new(70.0, 240.0);
     let destination = LogicalPosition::new(source.x, source.y + 96.0);
-    let start_drag = || {
+    let press_source = || {
         app.window().dispatch_event(WindowEvent::PointerPressed {
             position: source,
             button: PointerEventButton::Left,
         });
-        move_pointer(app, destination.x, destination.y);
     };
     let release = |position| {
         app.window().dispatch_event(WindowEvent::PointerReleased {
@@ -259,7 +284,38 @@ fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
         });
     };
 
-    start_drag();
+    // Crossing the movement threshold early invalidates the entire press.
+    press_source();
+    move_pointer(app, destination.x, destination.y);
+    move_pointer(app, source.x, source.y);
+    wait(hold_wait).await;
+    move_pointer(app, destination.x, destination.y);
+    release(destination);
+    check(
+        moved.borrow().is_none() && chosen.get() == 0,
+        "pin_drag_requires_holding_in_place",
+    )?;
+
+    press_source();
+    move_pointer(app, destination.x, destination.y);
+    move_pointer(app, source.x, source.y);
+    release(source);
+    check(
+        moved.borrow().is_none() && chosen.get() == 0,
+        "early_pin_drag_does_not_open_on_return",
+    )?;
+
+    press_source();
+    wait(hold_wait).await;
+    release(source);
+    check(
+        moved.borrow().is_none() && chosen.get() == 0,
+        "pin_hold_without_movement_does_not_open_or_reorder",
+    )?;
+
+    press_source();
+    wait(hold_wait).await;
+    move_pointer(app, destination.x, destination.y);
     press(app, Key::Escape);
     move_pointer(app, source.x, source.y);
     release(source);
@@ -268,7 +324,9 @@ fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
         "escape_cancels_pin_drag_without_opening_tile",
     )?;
 
-    start_drag();
+    press_source();
+    wait(hold_wait).await;
+    move_pointer(app, destination.x, destination.y);
     let outside = LogicalPosition::new(source.x, 167.0);
     move_pointer(app, outside.x, outside.y);
     release(outside);
@@ -277,7 +335,9 @@ fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
         "pin_drag_outside_grid_is_cancelled",
     )?;
 
-    start_drag();
+    press_source();
+    wait(hold_wait).await;
+    move_pointer(app, destination.x, destination.y);
     release(destination);
     check(
         moved

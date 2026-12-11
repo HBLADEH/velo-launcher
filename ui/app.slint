@@ -563,7 +563,7 @@ export component AppWindow inherits Window {
                 pinned := HomeSection {
                     x: 22px; y: 98px; width: parent.width - 44px;
                     title: "已固定"; items: root.pinned-items;
-                    hint: root.business-enabled && root.pinned-items.length > 1 ? "拖动调整顺序" : "";
+                    hint: root.business-enabled && root.pinned-items.length > 1 ? "长按拖动排序" : "";
                     columns: root.grid-columns;
                     visible: root.pinned-items.length > 0;
                     selected-id: root.selected-id;

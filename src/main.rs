@@ -534,23 +534,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     let smoke_result = Rc::new(Cell::new(false));
-    let input_result = Rc::new(Cell::new(!input_smoke_test));
-    if input_smoke_test {
-        let result = input_result.clone();
-        let weak_app = app.as_weak();
-        let confirmations = confirmations.clone();
-        slint::Timer::single_shot(Duration::from_millis(500), move || {
-            if let Some(app) = weak_app.upgrade() {
-                let check = interaction_probe::run(&app, &confirmations);
-                eprintln!(
-                    "event=input_smoke_result passed={} error={:?}",
-                    check.is_ok(),
-                    check.as_ref().err()
-                );
-                result.set(check.is_ok());
-            }
-        });
-    }
     if smoke_test {
         let redraw_app = app.as_weak();
         // The first frame can be drawn while showing the window, without a later
@@ -564,8 +547,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         let result = smoke_result.clone();
         let smoke_probe = probe.clone();
         let weak_app = app.as_weak();
-        slint::Timer::single_shot(Duration::from_secs(2), move || {
+        let confirmations = confirmations.clone();
+        let start_delay = Duration::from_millis(if input_smoke_test { 500 } else { 2000 });
+        slint::spawn_local(async move {
+            interaction_probe::wait(start_delay).await;
             if let Some(app) = weak_app.upgrade() {
+                let input_passed = if input_smoke_test {
+                    let check = interaction_probe::run(&app, &confirmations).await;
+                    eprintln!(
+                        "event=input_smoke_result passed={} error={:?}",
+                        check.is_ok(),
+                        check.as_ref().err()
+                    );
+                    check.is_ok()
+                } else {
+                    true
+                };
                 let snapshot = app.window().take_snapshot();
                 let rendered = snapshot.is_ok_and(|pixels| {
                     pixels.width() > 0
@@ -574,7 +571,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 });
                 let state = smoke_probe.borrow();
                 let passed = state.hwnd.is_some()
-                    && input_result.get()
+                    && input_passed
                     && state.redraw_events > 0
                     && state.logical_size_ok
                     && rendered
@@ -589,7 +586,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 result.set(passed);
             }
             let _ = slint::quit_event_loop();
-        });
+        })?;
     }
 
     if let Some(controller) = &lifecycle {

@@ -345,6 +345,8 @@ export component ResultTouchArea inherits TouchArea {
     }
 }
 
+enum PinPress { idle, holding, dragging, cancelled }
+
 export component AppTile inherits Rectangle {
     in property <bool> pinnable: true;
     in property <LauncherItem> item;
@@ -354,6 +356,7 @@ export component AppTile inherits Rectangle {
     in property <bool> animate-entry: true;
     in property <bool> grid: false;
     in property <bool> reorderable: false;
+    in property <int> reorder-generation;
     in property <bool> drag-preview: false;
     in property <bool> drag-source: false;
     callback hovered(string);
@@ -370,6 +373,26 @@ export component AppTile inherits Rectangle {
     // Bitmaps are prepared at their physical display size to keep small edges crisp.
     private property <length> icon-size: root.item.icon.width == 0 && !Theme.reduce-motion && touch.has-hover ? root.base-icon-size * 1.08 : root.base-icon-size;
     private property <float> press-scale: Theme.reduce-motion ? 1 : root.drag-preview ? 1.04 : touch.pressed ? 0.96 : 1;
+    private property <PinPress> pin-press: PinPress.idle;
+    private property <int> press-generation;
+    private property <bool> valid-pin-press: root.reorderable && root.press-generation == root.reorder-generation;
+    private property <bool> moved-too-far: max(abs(touch.mouse-x - touch.pressed-x), abs(touch.mouse-y - touch.pressed-y)) >= 6px;
+    changed valid-pin-press => {
+        if !root.valid-pin-press && root.pin-press != PinPress.idle { root.pin-press = PinPress.cancelled; }
+    }
+    hold-timer := Timer {
+        interval: 450ms;
+        running: root.pin-press == PinPress.holding;
+        triggered => {
+            if root.pin-press != PinPress.holding { return; }
+            if !root.valid-pin-press || !touch.pressed || root.moved-too-far {
+                root.pin-press = PinPress.cancelled;
+                return;
+            }
+            root.pin-press = PinPress.dragging;
+            root.drag-started(touch.mouse-x, touch.mouse-y);
+        }
+    }
     animate entry {
         duration: Theme.reduce-motion || !root.animate-entry ? 0ms : 360ms;
         delay: Theme.reduce-motion || !root.animate-entry || !root.entered ? 0ms : root.order * 24ms;
@@ -412,35 +435,39 @@ export component AppTile inherits Rectangle {
     }
     touch := TouchArea {
         enabled: !root.drag-preview;
-        mouse-cursor: self.dragged ? grabbing : root.reorderable ? grab : pointer;
-        // Keep suppressing the source click if Escape or a page change cancels the drag.
-        private property <bool> dragged;
+        mouse-cursor: root.pin-press == PinPress.dragging ? grabbing : pointer;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                self.dragged = false;
-            } else if event.kind == PointerEventKind.move && self.has-hover && !self.dragged {
+                root.press-generation = root.reorder-generation;
+                root.pin-press = root.reorderable ? PinPress.holding : PinPress.idle;
+                hold-timer.restart();
+            } else if event.kind == PointerEventKind.move && self.has-hover && root.pin-press == PinPress.idle {
                 root.hovered(root.item.id);
-            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right && !self.dragged {
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right && root.pin-press != PinPress.dragging {
+                if root.pin-press == PinPress.holding { root.pin-press = PinPress.cancelled; }
                 root.context-menu(root.item.id);
-            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.dragged {
-                self.dragged = false;
-                root.drag-released(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-            } else if event.kind == PointerEventKind.cancel && self.dragged {
-                self.dragged = false;
-                root.drag-cancelled();
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                let drop = root.pin-press == PinPress.dragging && root.valid-pin-press;
+                root.pin-press = PinPress.idle;
+                if drop { root.drag-released(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+            } else if event.kind == PointerEventKind.cancel {
+                if root.pin-press == PinPress.dragging { root.drag-cancelled(); }
+                root.pin-press = PinPress.idle;
             }
         }
         moved => {
-            if !root.reorderable || !self.pressed { return; }
-            if !self.dragged && max(abs(self.mouse-x - self.pressed-x), abs(self.mouse-y - self.pressed-y)) >= 6px {
-                self.dragged = true;
-                root.drag-started(self.pressed-x, self.pressed-y);
-            }
-            if self.dragged {
+            if root.pin-press == PinPress.holding && root.moved-too-far {
+                root.pin-press = PinPress.cancelled;
+            } else if root.pin-press == PinPress.dragging && root.valid-pin-press {
                 root.drag-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
-        clicked => { if !self.dragged { root.chosen(root.item.id); } }
+        clicked => {
+            // Slint sends clicked before the release, even when the pointer returns to the source.
+            if root.pin-press == PinPress.idle || (root.pin-press == PinPress.holding && root.valid-pin-press && !root.moved-too-far) {
+                root.chosen(root.item.id);
+            }
+        }
         // The pin target stays inside the tile's hover area while taking its own clicks.
         if root.pinnable: Rectangle {
             visible: root.item.pinned || root.selected || touch.has-hover;
@@ -483,9 +510,11 @@ export component HomeSection inherits Rectangle {
     private property <length> tile-width: (root.width - (root.columns - 1) * root.tile-gap) / root.columns;
     private property <int> drag-source: -1;
     private property <int> pending-target: -1;
+    private property <int> reorder-generation;
     out property <bool> dragging: root.drag-source >= 0 && root.pending-target < 0;
     private property <length> pointer-x;
     private property <length> pointer-y;
+    private property <bool> drag-pointer-moved;
     private property <length> grab-x;
     private property <length> grab-y;
     private property <length> grid-x: root.pointer-x - root.absolute-position.x;
@@ -495,7 +524,7 @@ export component HomeSection inherits Rectangle {
     private property <int> drop-target: root.dragging && root.pointer-in-viewport ? root.slot-at(root.grid-x, root.grid-y) : -1;
     private property <int> preview-target: root.pending-target >= 0 ? root.pending-target
         : root.drop-target >= 0 ? root.drop-target : root.drag-source;
-    out property <length> drag-scroll: !root.dragging || !root.pointer-in-viewport ? 0px
+    out property <length> drag-scroll: !root.dragging || !root.drag-pointer-moved || !root.pointer-in-viewport ? 0px
         : root.pointer-y < root.viewport-top + 28px ? max(0px, min(12px, root.viewport-top - root.absolute-position.y - root.grid-top))
         : root.pointer-y > root.viewport-bottom - 28px ? min(0px, max(-12px, root.viewport-bottom - root.absolute-position.y - root.height))
         : 0px;
@@ -505,10 +534,11 @@ export component HomeSection inherits Rectangle {
     changed reorder-enabled => { if !root.reorder-enabled { root.cancel-drag(); } }
 
     public function reset-reorder() {
+        root.reorder-generation += 1;
         root.drag-source = -1;
         root.pending-target = -1;
     }
-    public function cancel-drag() { if root.dragging { root.reset-reorder(); } }
+    public function cancel-drag() { if root.pending-target < 0 { root.reset-reorder(); } }
     public pure function tile-left(index: int) -> length {
         return Math.mod(index, root.columns) * (root.tile-width + root.tile-gap);
     }
@@ -563,26 +593,33 @@ export component HomeSection inherits Rectangle {
         entered: root.entered;
         order: Math.mod(index, root.columns);
         reorderable: root.reorder-enabled && root.items.length > 1;
+        reorder-generation: root.reorder-generation;
         // The captured tile keeps its original hit area while a copy follows the pointer.
         drag-source: index == root.drag-source;
         drag-started(x, y) => {
-            root.drag-source = index;
             root.grab-x = x;
             root.grab-y = y;
+            root.pointer-x = self.absolute-position.x + x;
+            root.pointer-y = self.absolute-position.y + y;
+            root.drag-pointer-moved = false;
+            root.drag-source = index;
             root.hovered(item.id);
         }
         drag-moved(x, y) => {
             if index == root.drag-source && root.dragging {
+                root.drag-pointer-moved = root.drag-pointer-moved || root.pointer-x != x || root.pointer-y != y;
                 root.pointer-x = x;
                 root.pointer-y = y;
             }
         }
         drag-released(x, y) => {
             if index != root.drag-source || !root.dragging { return; }
+            // Picking up a card without moving it must not scroll or change its order.
+            let moved = root.drag-pointer-moved || root.pointer-x != x || root.pointer-y != y;
             root.pointer-x = x;
             root.pointer-y = y;
             let target = root.drop-target;
-            if root.reorder-enabled && target >= 0 && target != index {
+            if moved && root.reorder-enabled && target >= 0 && target != index {
                 root.pending-target = target;
                 if root.reordered(item.id, root.items[target].id) { return; }
             }
