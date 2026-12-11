@@ -121,7 +121,7 @@ pub fn connect_stdio(app: &AppWindow, observer: Observer) {
                     "warm-bottom" => {
                         use slint::Model;
                         let count = if app.get_is_home() {
-                            app.get_pinned_items().row_count() + app.get_frequent_items().row_count() + app.get_system_items().row_count()
+                            crate::business::visible_home_models(&app).iter().map(|model| model.row_count()).sum::<usize>()
                         } else {
                             app.get_result_items().row_count()
                         };

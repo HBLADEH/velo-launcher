@@ -348,6 +348,7 @@ export component ResultTouchArea inherits TouchArea {
 enum PinPress { idle, holding, dragging, cancelled }
 
 export component AppTile inherits Rectangle {
+    in property <bool> interactive: true;
     in property <bool> pinnable: true;
     in property <LauncherItem> item;
     in property <bool> selected;
@@ -434,7 +435,7 @@ export component AppTile inherits Rectangle {
         }
     }
     touch := TouchArea {
-        enabled: !root.drag-preview;
+        enabled: root.interactive && !root.drag-preview;
         mouse-cursor: root.pin-press == PinPress.dragging ? grabbing : pointer;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
@@ -474,6 +475,7 @@ export component AppTile inherits Rectangle {
             x: parent.width - 23px; y: 3px; width: 20px; height: 20px; border-radius: 5px; background: Theme.field;
             Glyph { x: 2px; y: 2px; width: 16px; height: 16px; icon-key: root.item.pinned ? "pinned" : "star"; colorize: root.item.pinned ? Theme.accent : Theme.muted; }
             ResultTouchArea {
+                enabled: root.interactive;
                 hovered => { root.hovered(root.item.id); }
                 clicked => { root.pin-toggled(root.item.id); }
             }
@@ -485,6 +487,7 @@ export component AppTile inherits Rectangle {
 }
 
 export component HomeSection inherits Rectangle {
+    in property <bool> interactive: true;
     in property <int> columns;
     in property <string> title;
     in property <string> hint;
@@ -557,9 +560,12 @@ export component HomeSection inherits Rectangle {
         return index;
     }
 
-    height: !root.visible ? 0px
-        : root.grid-top + (root.items.length == 0 && root.empty-message != "" ? 51px
-        : Math.ceil(root.items.length / root.columns) * (root.tile-height + root.tile-gap) - root.tile-gap);
+    public pure function height-for-columns(columns: int) -> length {
+        if !root.visible { return 0px; }
+        if root.items.length == 0 { return root.grid-top + (root.empty-message != "" ? 51px : 0px); }
+        return root.grid-top + Math.ceil(root.items.length / columns) * (root.tile-height + root.tile-gap) - root.tile-gap;
+    }
+    height: root.height-for-columns(root.columns);
     background: transparent;
     Rectangle { x: 2px; y: 3px; width: 3px; height: 11px; border-radius: 2px; background: Theme.accent; }
     HorizontalLayout {
@@ -569,7 +575,7 @@ export component HomeSection inherits Rectangle {
         Text { text: root.total-count; font-size: 10px; color: Theme.muted; }
         Rectangle { horizontal-stretch: 1; background: transparent; }
         Text { text: root.hint; font-size: 10px; color: Theme.muted; }
-        if root.expandable: ActionButton { text: root.expanded ? "收起" : "展开全部"; flat: true; width: 62px; height: 22px; activated => { root.expansion-toggled(); } }
+        if root.expandable: ActionButton { text: root.expanded ? "收起" : "展开全部"; flat: true; width: 62px; height: 22px; enabled: root.interactive; activated => { root.expansion-toggled(); } }
     }
     if root.items.length == 0 && root.empty-message != "": Rectangle {
         x: 2px; y: 28px; width: parent.width - 4px; height: 51px;
@@ -589,6 +595,7 @@ export component HomeSection inherits Rectangle {
         animate x, y { duration: Theme.reduce-motion || !root.reorder-enabled ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         height: root.tile-height;
         item: item;
+        interactive: root.interactive;
         selected: root.selected-id == item.id;
         entered: root.entered;
         order: Math.mod(index, root.columns);

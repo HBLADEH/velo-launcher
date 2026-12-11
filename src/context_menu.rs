@@ -111,11 +111,11 @@ impl Anchor {
                 .map(|index| (4, index))
         } else {
             let sections = if app.get_is_home() {
-                vec![
-                    (0, app.get_pinned_items()),
-                    (1, app.get_frequent_items()),
-                    (2, app.get_system_items()),
-                ]
+                crate::business::visible_home_models(app)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(group, model)| (group as i32, model))
+                    .collect()
             } else {
                 vec![(3, app.get_result_items())]
             };

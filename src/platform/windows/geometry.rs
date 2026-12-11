@@ -33,8 +33,8 @@ impl Bounds {
     }
 }
 
-pub fn content_height(home: bool, settings: bool, importing: bool, results: usize) -> i32 {
-    if home || settings || importing {
+pub fn content_height(settings: bool, importing: bool, results: usize) -> i32 {
+    if settings || importing {
         660
     } else {
         156usize
@@ -58,6 +58,12 @@ pub fn placement(work: Bounds, size: (i32, i32), previous: Option<Bounds>) -> Bo
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum AutomaticPlacement {
+    WithModules,
+    SearchOnly { header_height: i32 },
+}
+
 pub(crate) fn monitor_dpi(monitor: HMONITOR) -> u32 {
     let (mut x, mut y) = (96, 96);
     if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } < 0 {
@@ -74,9 +80,62 @@ pub struct Layout {
     pub dpi: u32,
 }
 
+#[derive(Clone, Copy)]
+pub struct LauncherPosition {
+    applied: Bounds,
+    origin: (i32, i32),
+    dragged: bool,
+}
+
+impl LauncherPosition {
+    fn after_native_move(self, current: Bounds) -> Self {
+        if current.x != self.applied.x || current.y != self.applied.y {
+            Self {
+                origin: (current.x, current.y),
+                dragged: true,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    fn place(
+        work: Bounds,
+        preferred: (i32, i32),
+        minimum_height: i32,
+        previous: Option<Self>,
+        automatic: (i32, i32),
+    ) -> Self {
+        let (x, y) = previous.map_or(automatic, |last| last.origin);
+        let desired = Bounds { x, y, ..work };
+        // Keep the top edge anchored and leave overflow to the page's scroller.
+        // Clamp the origin only when the page's minimum height cannot fit.
+        let mut applied = placement(work, (preferred.0, minimum_height), Some(desired));
+        applied.height = preferred
+            .1
+            .clamp(applied.height, work.y + work.height.max(1) - applied.y);
+        Self {
+            applied,
+            origin: (x, y),
+            dragged: previous.is_some_and(|last| last.dragged),
+        }
+    }
+}
+
+impl AutomaticPlacement {
+    fn origin(self, work: Bounds, width: i32) -> (i32, i32) {
+        let y = match self {
+            Self::WithModules => work.height / 5,
+            Self::SearchOnly { header_height } => (work.height - header_height).max(0) / 3,
+        };
+        (work.x + (work.width - width) / 2, work.y + y)
+    }
+}
+
 pub enum LayoutTarget {
     FirstShow,
-    Reveal,
+    Reveal { follow_cursor: bool },
     CurrentWindow,
 }
 
@@ -88,8 +147,12 @@ impl LayoutTarget {
     ) -> (HMONITOR, bool) {
         match self {
             Self::FirstShow => (cursor_monitor().unwrap_or(window_monitor), false),
-            Self::Reveal => {
-                let monitor = cursor_monitor().unwrap_or(window_monitor);
+            Self::Reveal { follow_cursor } => {
+                let monitor = if follow_cursor {
+                    cursor_monitor().unwrap_or(window_monitor)
+                } else {
+                    window_monitor
+                };
                 (monitor, monitor == window_monitor)
             }
             Self::CurrentWindow => (window_monitor, true),
@@ -119,29 +182,61 @@ pub(crate) fn monitor_work_area(monitor: HMONITOR) -> Option<(Bounds, u32)> {
     Some((Bounds::from_rect(info.rcWork), monitor_dpi(monitor)))
 }
 
+fn window_monitor(native: NativeWindow) -> HMONITOR {
+    // SAFETY: native identifies the launcher on this UI thread.
+    unsafe { MonitorFromWindow(native.hwnd(), MONITOR_DEFAULTTONEAREST) }
+}
+
+pub fn launcher_work_area_for_window(native: NativeWindow) -> Option<Bounds> {
+    monitor_work_area(window_monitor(native)).map(|(work, _)| work)
+}
+
 pub fn layout(
     native: NativeWindow,
-    logical_width: i32,
-    logical_height: impl FnOnce(f32) -> i32,
+    logical_widths: (i32, i32),
+    logical_heights: impl FnOnce(f32) -> (i32, i32),
     target: LayoutTarget,
-) -> Option<Layout> {
+    previous: Option<LauncherPosition>,
+    automatic: AutomaticPlacement,
+) -> Option<(Layout, LauncherPosition)> {
     let mut old = RECT::default();
     // SAFETY: the UI thread owns the HWND and old is a writable output buffer.
     if unsafe { GetWindowRect(native.hwnd(), &mut old) } == 0 {
         return None;
     }
-    let window_monitor = unsafe { MonitorFromWindow(native.hwnd(), MONITOR_DEFAULTTONEAREST) };
-    let (monitor, keep_position) = target.resolve(window_monitor, monitor_under_cursor);
+    let reflow = matches!(target, LayoutTarget::CurrentWindow);
+    let (monitor, same_monitor) = target.resolve(window_monitor(native), monitor_under_cursor);
     let (work, dpi) = monitor_work_area(monitor)?;
     let physical = |logical: i32| ((i64::from(logical) * i64::from(dpi) + 48) / 96) as i32;
-    let width = physical(logical_width).clamp(1, work.width.max(1));
-    let height = logical_height(width as f32 / (dpi as f32 / 96.0));
-    let bounds = placement(
+    let to_width = |logical| physical(logical).clamp(1, work.width.max(1));
+    let (launcher_width, page_width) = logical_widths;
+    let width = to_width(page_width);
+    let (height, minimum_height) = logical_heights(width as f32 / (dpi as f32 / 96.0));
+    let previous = previous
+        .filter(|_| same_monitor)
+        .map(|last| last.after_native_move(Bounds::from_rect(old)))
+        .filter(|last| reflow || last.dragged);
+    let automatic = match automatic {
+        AutomaticPlacement::SearchOnly { header_height } => AutomaticPlacement::SearchOnly {
+            header_height: physical(header_height),
+        },
+        AutomaticPlacement::WithModules => AutomaticPlacement::WithModules,
+    };
+    let position = LauncherPosition::place(
         work,
-        (width, physical(height.clamp(160, 720))),
-        keep_position.then(|| Bounds::from_rect(old)),
+        (width, physical(height)),
+        physical(minimum_height),
+        previous,
+        automatic.origin(work, to_width(launcher_width)),
     );
-    Some(Layout { bounds, work, dpi })
+    Some((
+        Layout {
+            bounds: position.applied,
+            work,
+            dpi,
+        },
+        position,
+    ))
 }
 
 pub fn apply_layout(native: NativeWindow, layout: Layout) -> io::Result<()> {
@@ -194,15 +289,31 @@ mod tests {
             (main, false)
         );
         assert_eq!(
-            LayoutTarget::Reveal.resolve(main, || Some(secondary)),
+            LayoutTarget::Reveal {
+                follow_cursor: true
+            }
+            .resolve(main, || Some(secondary)),
             (secondary, false)
         );
         assert_eq!(
-            LayoutTarget::Reveal.resolve(secondary, || Some(secondary)),
+            LayoutTarget::Reveal {
+                follow_cursor: true
+            }
+            .resolve(secondary, || Some(secondary)),
             (secondary, true)
         );
         assert_eq!(
-            LayoutTarget::Reveal.resolve(secondary, || None),
+            LayoutTarget::Reveal {
+                follow_cursor: true
+            }
+            .resolve(secondary, || None),
+            (secondary, true)
+        );
+        assert_eq!(
+            LayoutTarget::Reveal {
+                follow_cursor: false
+            }
+            .resolve(secondary, || panic!("reveal queried the cursor")),
             (secondary, true)
         );
         assert_eq!(
@@ -213,13 +324,86 @@ mod tests {
 
     #[test]
     fn page_sizes_match_the_vue_list_contract_and_restore_home_from_search() {
-        assert_eq!(content_height(true, false, false, 0), 660);
-        assert_eq!(content_height(false, true, false, 1), 660);
-        assert_eq!(content_height(false, false, true, 0), 660);
-        assert_eq!(content_height(false, false, false, 0), 210);
-        assert_eq!(content_height(false, false, false, 1), 210);
-        assert_eq!(content_height(false, false, false, 8), 588);
-        assert_eq!(content_height(false, false, false, 28), 720);
+        assert_eq!(content_height(true, false, 1), 660);
+        assert_eq!(content_height(false, true, 0), 660);
+        assert_eq!(content_height(false, false, 0), 210);
+        assert_eq!(content_height(false, false, 1), 210);
+        assert_eq!(content_height(false, false, 8), 588);
+        assert_eq!(content_height(false, false, 28), 720);
+    }
+
+    #[test]
+    fn settings_use_the_space_below_a_dragged_launcher_and_restore_its_origin() {
+        let work = Bounds {
+            x: -1600,
+            y: 44,
+            width: 1600,
+            height: 1000,
+        };
+        let automatic = AutomaticPlacement::SearchOnly { header_height: 79 }.origin(work, 840);
+        let compact = LauncherPosition::place(work, (840, 79), 79, None, automatic);
+        let dragged = Bounds {
+            x: -870,
+            y: 800,
+            ..compact.applied
+        };
+        let moved = compact.after_native_move(dragged);
+        let settings = LauncherPosition::place(work, (840, 660), 160, Some(moved), automatic);
+        assert!(settings.dragged);
+        assert_eq!(
+            settings.applied,
+            Bounds {
+                height: 244,
+                ..dragged
+            }
+        );
+
+        let confirmation =
+            LauncherPosition::place(work, (840, 304), 304, Some(settings), automatic);
+        assert_eq!(confirmation.applied.y, 740);
+        let closed = LauncherPosition::place(work, (840, 79), 79, Some(confirmation), automatic);
+        assert_eq!(closed.applied, dragged);
+    }
+
+    #[test]
+    fn both_home_layouts_anchor_search_and_settings_to_their_default_origin() {
+        let work = Bounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1032,
+        };
+        for (placement, home_height, top) in [
+            (
+                AutomaticPlacement::SearchOnly { header_height: 79 },
+                79,
+                317,
+            ),
+            (AutomaticPlacement::WithModules, 660, 206),
+        ] {
+            let origin = placement.origin(work, 840);
+            let home = LauncherPosition::place(work, (840, home_height), 79, None, origin);
+            assert_eq!((home.applied.x, home.applied.y), (540, top));
+            assert_eq!(home.applied.height, home_height);
+            let mut previous = home;
+            for (width, height) in [(840, 210), (840, 720), (840, 660), (898, 900)] {
+                let page =
+                    LauncherPosition::place(work, (width, height), 160, Some(previous), origin);
+                assert_eq!(
+                    page.applied,
+                    Bounds {
+                        x: 540,
+                        y: top,
+                        width,
+                        height: height.min(work.height - top)
+                    }
+                );
+                previous = page;
+            }
+            let restored =
+                LauncherPosition::place(work, (840, home_height), 79, Some(previous), origin);
+            assert_eq!(restored.applied, home.applied);
+        }
     }
 
     #[test]

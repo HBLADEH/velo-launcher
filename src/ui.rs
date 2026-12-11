@@ -200,9 +200,10 @@ pub fn connect_commands(
             Command::ApplicationMenu => {
                 let id = app.get_selected_id();
                 if !id.is_empty() {
+                    let [pinned, frequent, _] = crate::business::visible_home_models(&app);
                     let frequent = app.get_is_home()
-                        && !app.get_pinned_items().iter().any(|item| item.id == id)
-                        && app.get_frequent_items().iter().any(|item| item.id == id);
+                        && !pinned.iter().any(|item| item.id == id)
+                        && frequent.iter().any(|item| item.id == id);
                     app.invoke_application_menu(id, frequent, true);
                 }
             }

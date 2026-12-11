@@ -1,6 +1,6 @@
 //! UI adapter for optional, session-only file search. Disk and IPC work stays
 //! on the bounded runtime workers; this controller only owns visible file state.
-use crate::business::{owner, request_management};
+use crate::business::{owner, request_management, visible_home_models};
 use crate::context_menu::{self, Anchor, Entry, Menu};
 use crate::platform::windows::interaction;
 use crate::{AppWindow, FileEntry, navigation};
@@ -59,16 +59,14 @@ impl Controller {
                     let selected = controller.app_selected.borrow().clone();
                     app.set_selected_id(selected.clone());
                     app.invoke_input_edited(app.get_input_text());
-                    let models = [
-                        app.get_pinned_items(),
-                        app.get_frequent_items(),
-                        app.get_system_items(),
-                        app.get_result_items(),
-                    ];
-                    if models
-                        .iter()
-                        .any(|model| model.iter().any(|row| row.id == selected))
-                    {
+                    let still_visible = if app.get_is_home() {
+                        visible_home_models(&app)
+                            .into_iter()
+                            .any(|model| model.iter().any(|row| row.id == selected))
+                    } else {
+                        app.get_result_items().iter().any(|row| row.id == selected)
+                    };
+                    if still_visible {
                         app.set_selected_id(selected);
                     }
                 }

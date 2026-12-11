@@ -421,6 +421,9 @@ impl Controller {
                         self.preferences(&snapshot.config);
                     }
                     app.set_grid_results(snapshot.config.result_layout == "grid");
+                    app.set_show_pinned_projects(snapshot.config.show_pinned_projects);
+                    app.set_show_frequent_projects(snapshot.config.show_frequent_projects);
+                    app.set_show_system_shortcuts(snapshot.config.show_system_shortcuts);
                     self.files.configure(&snapshot.config.everything);
                     app.set_space_launch(snapshot.config.space_launch);
                     app.set_disable_hotkey_fullscreen(snapshot.config.disable_hotkey_fullscreen);
@@ -454,9 +457,7 @@ impl Controller {
                     );
                     *self.snapshot.borrow_mut() = Some(snapshot);
                     if first || app.get_presented() {
-                        if !app.get_file_mode() {
-                            self.render(true);
-                        }
+                        self.render(true);
                     } else {
                         self.dirty.set(true);
                     }
@@ -779,31 +780,33 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        if app.get_file_mode() {
-            return;
-        }
         let snapshot = self.snapshot.borrow().clone();
         let Some(snapshot) = snapshot else {
             return;
         };
+        if app.get_file_mode() {
+            if app.get_appearance_open() {
+                if refresh_home(&app, &snapshot).is_err() {
+                    app.set_settings_notice("无法更新启动台预览".into());
+                }
+                self.dirty.set(false);
+                self.queue_viewport();
+            }
+            return;
+        }
         let home = normalize(&app.get_input_text()).is_empty();
-        let mut groups = [Vec::new(), Vec::new(), Vec::new()];
         let items = if home {
-            let Ok(mut home) =
-                snapshot
-                    .catalog
-                    .home_with_frequent_limit(&snapshot.history, service::now(), 16)
-            else {
+            let Ok(mut groups) = refresh_home(&app, &snapshot) else {
                 app.set_selection_notice("读取首页失败，请刷新后重试".into());
                 return;
             };
-            app.set_system_total_count(home.tools.len() as i32);
-            if !app.get_all_system_tools() {
-                home.tools.truncate(12);
+            for (group, visible) in groups.iter_mut().zip(home_visibility(&app)) {
+                if !visible {
+                    group.clear();
+                }
             }
-            groups = [home.pinned, home.frequent, home.tools];
             self.lengths.set(groups.each_ref().map(|group| group.len()));
-            groups.iter().flatten().cloned().collect::<Vec<_>>()
+            groups.into_iter().flatten().collect::<Vec<_>>()
         } else {
             let Ok(results) = snapshot.catalog.search(
                 &app.get_input_text(),
@@ -814,6 +817,15 @@ impl Controller {
                 app.set_selection_notice("搜索失败，请刷新后重试".into());
                 return;
             };
+            if app.get_appearance_open() {
+                if refresh_home(&app, &snapshot).is_err() {
+                    app.set_settings_notice("无法更新启动台预览".into());
+                }
+            } else {
+                app.set_pinned_items(ModelRc::default());
+                app.set_frequent_items(ModelRc::default());
+                app.set_system_items(ModelRc::default());
+            }
             results.into_iter().map(|result| result.item).collect()
         };
         let selected = app.get_selected_id();
@@ -833,63 +845,10 @@ impl Controller {
         app.set_is_home(home);
         app.set_item_count(snapshot.catalog.len() as i32);
         app.set_space_launch(snapshot.config.space_launch);
-        let model = |items: &[Arc<AppItem>]| -> ModelRc<LauncherItem> {
-            Rc::new(VecModel::from(
-                items
-                    .iter()
-                    .map(|item| LauncherItem {
-                        id: item.id.as_str().into(),
-                        name: item.name.as_str().into(),
-                        subtitle: if item.is_launch_group() {
-                            item.description.as_str()
-                        } else {
-                            item.path.as_str()
-                        }
-                        .into(),
-                        fallback: item
-                            .name
-                            .chars()
-                            .next()
-                            .unwrap_or('?')
-                            .to_uppercase()
-                            .to_string()
-                            .into(),
-                        pinned: item.pinned,
-                        system: item.source == "System",
-                        icon_key: if item.is_folder() {
-                            "folder"
-                        } else if item.is_launch_group() {
-                            "apps"
-                        } else if item.source == "System" {
-                            match item.id.as_str() {
-                                "system:empty-recycle-bin" => "delete",
-                                "system:shutdown" => "power",
-                                "system:restart" => "refresh",
-                                "system:lock" => "lock",
-                                "system:calculator" => "calculator",
-                                "system:explorer" => "folder",
-                                "system:terminal" => "terminal",
-                                "system:devices" | "system:taskmanager" => "monitor",
-                                "system:apps" => "apps",
-                                _ => "settings",
-                            }
-                        } else {
-                            ""
-                        }
-                        .into(),
-                        ..LauncherItem::default()
-                    })
-                    .collect::<Vec<_>>(),
-            ))
-            .into()
-        };
-        app.set_pinned_items(model(&groups[0]));
-        app.set_frequent_items(model(&groups[1]));
-        app.set_system_items(model(&groups[2]));
         app.set_result_items(if home {
             ModelRc::default()
         } else {
-            model(&items)
+            launcher_model(&items)
         });
         *self.choices.borrow_mut() = items;
         if !preserve_selection {
@@ -1008,6 +967,9 @@ impl Controller {
                 _ => 0,
             },
             layout: i32::from(c.result_layout == "grid"),
+            show_pinned_projects: c.show_pinned_projects,
+            show_frequent_projects: c.show_frequent_projects,
+            show_system_shortcuts: c.show_system_shortcuts,
             fuzzy: c.search.fuzzy,
             weight: c.search.history_weight.to_string().into(),
             program_files: c.scan_program_files,
@@ -1028,7 +990,14 @@ impl Controller {
         } else {
             app.get_hotkey_current()
         });
-        app.set_settings_notice("".into());
+        app.set_settings_notice(
+            if !app.get_is_home() && refresh_home(&app, snapshot).is_err() {
+                "无法加载启动台预览"
+            } else {
+                ""
+            }
+            .into(),
+        );
     }
     fn save(&self) {
         let Some(app) = self.app.upgrade() else {
@@ -1067,6 +1036,9 @@ impl Controller {
         }
         .into();
         config.result_layout = if draft.layout == 1 { "grid" } else { "list" }.into();
+        config.show_pinned_projects = draft.show_pinned_projects;
+        config.show_frequent_projects = draft.show_frequent_projects;
+        config.show_system_shortcuts = draft.show_system_shortcuts;
         config.search.fuzzy = draft.fuzzy;
         config.everything.enabled = draft.everything;
         config.everything.executable = draft.everything_executable.trim().to_owned();
@@ -1278,6 +1250,7 @@ impl Controller {
             && app.get_file_active()
             && app.get_is_home()
             && !app.get_file_mode()
+            && app.get_show_frequent_projects()
             && app.get_frequent_items().iter().any(|item| item.id == id);
         let anchor = if keyboard {
             context_menu::Anchor::item(&app)
@@ -1308,15 +1281,15 @@ impl Controller {
                 "dismiss",
             ));
         }
-        let row = [
-            app.get_pinned_items(),
-            app.get_frequent_items(),
-            app.get_system_items(),
-            app.get_result_items(),
-            app.get_custom_items(),
-        ]
-        .into_iter()
-        .find_map(|model| model.iter().find(|row| row.id == id));
+        let row = if app.get_import_open() {
+            app.get_custom_items().iter().find(|row| row.id == id)
+        } else if app.get_is_home() {
+            visible_home_models(&app)
+                .into_iter()
+                .find_map(|model| model.iter().find(|row| row.id == id))
+        } else {
+            app.get_result_items().iter().find(|row| row.id == id)
+        };
         let (image, fallback) = row.map_or_else(
             || (slint::Image::default(), "apps".into()),
             |row| (row.icon, row.icon_key),
@@ -1371,7 +1344,10 @@ impl Controller {
             return;
         };
         if !app.get_presented()
-            || (app.get_file_mode() && !app.get_import_open() && !app.get_groups_open())
+            || (app.get_file_mode()
+                && !app.get_appearance_open()
+                && !app.get_import_open()
+                && !app.get_groups_open())
         {
             self.runtime.borrow().cancel_icons();
             self.requested_icons.borrow_mut().clear();
@@ -1463,6 +1439,105 @@ impl Controller {
     pub fn stop(&self) {
         self.runtime.borrow_mut().stop();
     }
+}
+
+fn home_visibility(app: &AppWindow) -> [bool; 3] {
+    [
+        app.get_show_pinned_projects(),
+        app.get_show_frequent_projects(),
+        app.get_show_system_shortcuts(),
+    ]
+}
+
+pub(crate) fn visible_home_models(app: &AppWindow) -> [ModelRc<LauncherItem>; 3] {
+    let [show_pinned, show_frequent, show_system] = home_visibility(app);
+    [
+        if show_pinned {
+            app.get_pinned_items()
+        } else {
+            ModelRc::default()
+        },
+        if show_frequent {
+            app.get_frequent_items()
+        } else {
+            ModelRc::default()
+        },
+        if show_system {
+            app.get_system_items()
+        } else {
+            ModelRc::default()
+        },
+    ]
+}
+
+fn refresh_home(
+    app: &AppWindow,
+    snapshot: &Snapshot,
+) -> velo_slint::core::Result<[Vec<Arc<AppItem>>; 3]> {
+    let mut home =
+        snapshot
+            .catalog
+            .home_with_frequent_limit(&snapshot.history, service::now(), 16)?;
+    app.set_system_total_count(home.tools.len() as i32);
+    if !app.get_all_system_tools() {
+        home.tools.truncate(12);
+    }
+    // Settings can reveal hidden sections in the preview before applying a draft.
+    app.set_pinned_items(launcher_model(&home.pinned));
+    app.set_frequent_items(launcher_model(&home.frequent));
+    app.set_system_items(launcher_model(&home.tools));
+    Ok([home.pinned, home.frequent, home.tools])
+}
+
+fn launcher_model(items: &[Arc<AppItem>]) -> ModelRc<LauncherItem> {
+    Rc::new(VecModel::from(
+        items
+            .iter()
+            .map(|item| LauncherItem {
+                id: item.id.as_str().into(),
+                name: item.name.as_str().into(),
+                subtitle: if item.is_launch_group() {
+                    item.description.as_str()
+                } else {
+                    item.path.as_str()
+                }
+                .into(),
+                fallback: item
+                    .name
+                    .chars()
+                    .next()
+                    .unwrap_or('?')
+                    .to_uppercase()
+                    .to_string()
+                    .into(),
+                pinned: item.pinned,
+                system: item.source == "System",
+                icon_key: if item.is_folder() {
+                    "folder"
+                } else if item.is_launch_group() {
+                    "apps"
+                } else if item.source == "System" {
+                    match item.id.as_str() {
+                        "system:empty-recycle-bin" => "delete",
+                        "system:shutdown" => "power",
+                        "system:restart" => "refresh",
+                        "system:lock" => "lock",
+                        "system:calculator" => "calculator",
+                        "system:explorer" => "folder",
+                        "system:terminal" => "terminal",
+                        "system:devices" | "system:taskmanager" => "monitor",
+                        "system:apps" => "apps",
+                        _ => "settings",
+                    }
+                } else {
+                    ""
+                }
+                .into(),
+                ..LauncherItem::default()
+            })
+            .collect::<Vec<_>>(),
+    ))
+    .into()
 }
 
 fn download_size(bytes: u64) -> String {

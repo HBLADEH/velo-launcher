@@ -378,6 +378,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             prepare_native_window(&app, &event_probe, &event_measurement);
         }
         match event {
+            // This probe sends Slint pointer events directly. Windows can
+            // report a stationary cursor as moved when the launcher reflows.
+            WindowEvent::CursorMoved { .. } if pages_smoke_test => {
+                return EventResult::PreventDefault;
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(app) = weak_app.upgrade() {
                     app.invoke_icon_viewport_changed();

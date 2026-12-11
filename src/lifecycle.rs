@@ -124,7 +124,7 @@ pub struct Controller {
     native: Cell<Option<NativeWindow>>,
     service: Option<Service>,
     desktop: Option<desktop::Service>,
-    positioned: Cell<bool>,
+    position: Cell<Option<geometry::LauncherPosition>>,
     layout_queued: Cell<bool>,
     current: Cell<Option<Key>>,
     modifiers: Cell<ModifiersState>,
@@ -177,7 +177,7 @@ impl Controller {
             native: Cell::new(None),
             service,
             desktop,
-            positioned: Cell::new(false),
+            position: Cell::new(None),
             layout_queued: Cell::new(false),
             current: Cell::new(None),
             modifiers: Cell::new(ModifiersState::empty()),
@@ -425,10 +425,12 @@ impl Controller {
             state.transition(true);
             was_visible
         };
-        let target = if !self.positioned.get() {
+        let target = if self.position.get().is_none() {
             geometry::LayoutTarget::FirstShow
-        } else if !was_visible && app.get_show_on_cursor_monitor() {
-            geometry::LayoutTarget::Reveal
+        } else if !was_visible {
+            geometry::LayoutTarget::Reveal {
+                follow_cursor: app.get_show_on_cursor_monitor(),
+            }
         } else {
             geometry::LayoutTarget::CurrentWindow
         };
@@ -758,7 +760,7 @@ impl Controller {
                     controller.queue_layout("drag_completed");
                     return;
                 }
-                if controller.positioned.get() && !controller.state.borrow().closing {
+                if controller.position.get().is_some() && !controller.state.borrow().closing {
                     controller.update_layout(reason, geometry::LayoutTarget::CurrentWindow);
                 }
             }
@@ -769,10 +771,33 @@ impl Controller {
         let (Some(native), Some(app)) = (self.native.get(), self.app.upgrade()) else {
             return;
         };
-        let height_for_width = |width| {
-            let settings = app.get_appearance_open();
-            let editor = app.get_import_open() || app.get_groups_open();
-            let height = if app.get_file_mode() && !settings && !editor {
+        let layout_editing = app.get_layout_editing();
+        let settings = app.get_appearance_open();
+        let editor = app.get_import_open() || app.get_groups_open();
+        let compact = app.get_search_only_home() && !settings && !editor;
+        let header_height = app.get_launcher_header_height().ceil() as i32;
+        let automatic = if app.get_home_has_modules() {
+            geometry::AutomaticPlacement::WithModules
+        } else {
+            geometry::AutomaticPlacement::SearchOnly { header_height }
+        };
+        // Leave room for the settings frame around a full-width launcher preview.
+        let launcher_width = app.get_default_viewport_width() as i32;
+        let page_width = launcher_width
+            + if layout_editing {
+                2 * app.get_layout_preview_inset().round() as i32
+            } else {
+                0
+            };
+        let heights_for_width = |width| {
+            let min_height = if compact { header_height } else { 160 }
+                .max(app.get_confirmation_minimum_height().ceil() as i32);
+            let max_height = if layout_editing { 900 } else { 720 };
+            let height = if layout_editing {
+                app.invoke_layout_height_for_width(width).ceil() as i32
+            } else if app.get_is_home() && !app.get_file_mode() && !settings && !editor {
+                (app.invoke_home_height_for_width(width).ceil() as i32).min(660)
+            } else if app.get_file_mode() && !settings && !editor {
                 if app.get_file_loading() {
                     // Keep the window steady while replacing asynchronous results.
                     app.get_viewport_height().round() as i32
@@ -783,20 +808,17 @@ impl Controller {
                 let columns = app.invoke_columns_for_width(width);
                 156 + (app.invoke_result_grid_content_height(columns) as i32).max(160)
             } else {
-                geometry::content_height(
-                    app.get_is_home(),
-                    settings,
-                    editor,
-                    app.get_result_items().row_count(),
-                )
+                geometry::content_height(settings, editor, app.get_result_items().row_count())
             };
-            height.max(app.get_confirmation_minimum_height().ceil() as i32)
+            (height.clamp(min_height, max_height), min_height)
         };
-        let Some(layout) = geometry::layout(
+        let Some((layout, position)) = geometry::layout(
             native,
-            app.get_default_viewport_width() as i32,
-            height_for_width,
+            (launcher_width, page_width),
+            heights_for_width,
             target,
+            self.position.get(),
+            automatic,
         ) else {
             self.log("geometry_error", "operation=monitor_layout");
             return;
@@ -823,7 +845,7 @@ impl Controller {
         let result = geometry::apply_layout(native, layout);
         let applied = result.is_ok();
         match result {
-            Ok(()) => self.positioned.set(true),
+            Ok(()) => self.position.set(Some(position)),
             Err(error) => self.log(
                 "geometry_error",
                 &format!("operation=placement error={error}"),
