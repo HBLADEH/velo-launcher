@@ -28,3 +28,14 @@ Windows 11 本机开启动画，用 FemtoVG 开发构建复验右键、`Shift+F1
 - Software `2C579DB95355EC12A2AE42A2C90378B629252239A7BC3BAE9D48F724E8FEBD1F`
 
 项目首页的深色应用菜单图采自上述 FemtoVG Release，Windows 11，100% 缩放。画面使用合成应用，裁去菜单外侧的阴影边距。采图后的导入菜单焦点像素断言失败，同一 Release 构建复跑通过右键、键盘、固定和导入菜单专项，回执保存在 `target/issue29/push-femtovg-recheck-015955/`。 [实机截图](../../images/context-menu-slint.png)
+
+## 2026-12-12 菜单高亮
+
+深色菜单普通操作使用更亮的灰色底来显示悬停、按下和键盘选中。「退出」与「清空预览…」在悬停、按下和键盘选中时使用红色文字和图标。键盘选中另有红色描边，禁用的「清空预览…」保持灰显。 [菜单组件](../../../ui/context-menu.slint)
+
+Windows 11 本机使用隔离实例，验证了浅色和深色托盘菜单的普通项与「退出」的悬停底色、键盘选中底色和退出项的焦点描边。两种渲染器均通过像素检查，并由键盘执行「退出」结束测试实例。FemtoVG Release 还验证了导入菜单的「清空预览…」在有预览项目时以红色高亮、空列表时跳过该禁用项。截图与回执位于 `target/issue29/tray-colors-femtovg-release/`、`target/issue29/tray-colors-software-debug/` 和 `target/issue29/import-colors-femtovg-release-v2/`。
+
+- FemtoVG Release SHA-256 `1E782F6EC9B44B19BBCCBC195C15A05C6F98320BB5AB802097208115702F88E4`
+- Software 开发构建 SHA-256 `E0EC7CF5FBF38DC4D6AD56D00CBE9062BF30A34DC4109F1683584EE6E6289872`
+
+两种渲染器均通过 `./scripts/verify-rust.ps1 -SmokeTest`。Software Release SHA-256 为 `975D7CB6746B0CE5C5826A7090CAE30F1DCF13FA0039B564A2208114B1077E33`。

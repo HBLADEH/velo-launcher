@@ -350,7 +350,8 @@ impl Controller {
                     .disabled_if(app.get_import_busy()),
                 Entry::new(interaction::CLEAR, "清空预览…", "delete")
                     .disabled_if(self.draft.borrow().entries.is_empty())
-                    .group_start(),
+                    .group_start()
+                    .destructive(),
                 Entry::new(interaction::BACK, "返回搜索", "back"),
             ],
         );

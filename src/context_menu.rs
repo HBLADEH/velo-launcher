@@ -34,6 +34,7 @@ impl Entry {
             enabled: true,
             separator_before: false,
             primary: false,
+            destructive: false,
         })
     }
 
@@ -49,6 +50,11 @@ impl Entry {
 
     pub fn primary(mut self) -> Self {
         self.0.primary = true;
+        self
+    }
+
+    pub fn destructive(mut self) -> Self {
+        self.0.destructive = true;
         self
     }
 }

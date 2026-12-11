@@ -719,7 +719,8 @@ impl Controller {
                     .primary(),
                 context_menu::Entry::new(desktop::Event::Settings as i32, "设置…", "settings"),
                 context_menu::Entry::new(desktop::Event::Quit as i32, "退出", "power")
-                    .group_start(),
+                    .group_start()
+                    .destructive(),
             ],
         );
         let weak = Rc::downgrade(self);
