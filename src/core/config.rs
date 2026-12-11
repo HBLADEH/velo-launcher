@@ -67,7 +67,7 @@ impl Default for Config {
             hotkey: "Alt+Space".into(),
             disable_hotkey_fullscreen: false,
             keep_open_on_blur: false,
-            show_on_cursor_monitor: false,
+            show_on_cursor_monitor: true,
             max_results: 8,
             theme: "system".into(),
             result_layout: "list".into(),

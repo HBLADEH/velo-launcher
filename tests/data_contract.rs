@@ -41,6 +41,17 @@ fn shared_go_identity_defaults_validation_and_bidirectional_shapes() {
 }
 
 #[test]
+fn new_config_enables_cursor_monitor() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = DataStore::open(directory.path()).unwrap();
+    assert!(matches!(data.config_load, ConfigLoad::Created));
+    assert!(data.config.snapshot().unwrap().show_on_cursor_monitor);
+    let bytes = fs::read(directory.path().join("config.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(saved["show_on_cursor_monitor"], true);
+}
+
+#[test]
 fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_fields() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.json");
@@ -53,7 +64,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
         assert!(!data.config.snapshot().unwrap().space_launch);
         assert!(!data.config.snapshot().unwrap().keep_open_on_blur);
-        assert!(!data.config.snapshot().unwrap().show_on_cursor_monitor);
+        assert!(data.config.snapshot().unwrap().show_on_cursor_monitor);
         assert!(data.config.snapshot().unwrap().show_pinned_projects);
         assert!(data.config.snapshot().unwrap().show_frequent_projects);
         assert!(data.config.snapshot().unwrap().show_system_shortcuts);
@@ -66,7 +77,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
             let mut next = current.clone();
             next.theme = "dark".into();
             next.keep_open_on_blur = true;
-            next.show_on_cursor_monitor = true;
+            next.show_on_cursor_monitor = false;
             next.show_pinned_projects = false;
             next.show_frequent_projects = false;
             next.show_system_shortcuts = false;
@@ -88,7 +99,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         .unwrap();
     assert_eq!(reopened.theme, "dark");
     assert!(reopened.keep_open_on_blur);
-    assert!(reopened.show_on_cursor_monitor);
+    assert!(!reopened.show_on_cursor_monitor);
     assert!(!reopened.show_pinned_projects);
     assert!(!reopened.show_frequent_projects);
     assert!(!reopened.show_system_shortcuts);
