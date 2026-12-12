@@ -5,7 +5,8 @@ import { CustomPanel } from "custom.slint";
 import { LaunchGroupsPanel, GroupMemberRow } from "launch-groups.slint";
 export { GroupMemberRow } from "launch-groups.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
-import { ActionButton, AppTile, ContentScroll, Glyph, HomeSection, LauncherItem, PageTransition, PreviewEntry, ResultRow, SurfaceBackground, Theme } from "components.slint";
+import { ActionButton, AppTile, ContentScroll, Glyph, LauncherItem, PageTransition, PreviewEntry, ResultRow, SurfaceBackground, Theme } from "components.slint";
+import { LauncherFooter, LauncherHeader, LauncherHome, LauncherMetrics } from "launcher-home.slint";
 import { Confirmation, ConfirmationDialog } from "confirmation.slint";
 export { Confirmation } from "confirmation.slint";
 export { ContextMenuEntry, ContextMenuWindow } from "context-menu.slint";
@@ -14,27 +15,6 @@ import { WorkspaceEditorState } from "workspace-settings.slint";
 export { WorkspaceActionDraft, WorkspaceDraft, WorkspaceChoice, WorkspaceEditorState } from "workspace-settings.slint";
 export { SettingsDraft, ControlBounds, LicenseEntry } from "settings.slint";
 export { LauncherItem, PreviewEntry, Theme } from "components.slint";
-
-component FooterHint inherits Text {
-    color: Theme.muted.mix(Theme.fg, 0.35);
-    font-size: 12px;
-    font-weight: 500;
-    vertical-alignment: center;
-    horizontal-stretch: 0;
-}
-
-component FooterKey inherits Rectangle {
-    in property <string> label;
-    in property <string> icon-key;
-    width: 20px; height: 22px;
-    border-radius: 4px; border-width: 1px; border-color: Theme.border;
-    background: Theme.field;
-    if root.icon-key == "": FooterHint { text: root.label; horizontal-alignment: center; }
-    if root.icon-key != "": Glyph {
-        width: 14px; height: 14px;
-        icon-key: root.icon-key; colorize: Theme.muted.mix(Theme.fg, 0.35);
-    }
-}
 
 export component AppWindow inherits Window {
     title: "Velo";
@@ -113,7 +93,7 @@ export component AppWindow inherits Window {
     in property <bool> space-launch: false;
     in property <int> business-revision: 0;
     in property <bool> grid-results: false;
-    out property <int> grid-columns: root.columns-for-width(root.viewport-width);
+    out property <int> grid-columns: root.columns-for-width(min(root.viewport-width, root.default-viewport-width));
     private property <length> result-grid-inset: 18px;
     private property <length> result-grid-gap: 8px;
     private property <length> result-grid-tile-height: 100px;
@@ -148,6 +128,16 @@ export component AppWindow inherits Window {
     in property <bool> update-available: false;
     in-out property <bool> import-return-settings: false;
     private property <bool> group-return-settings: false;
+    in property <bool> show-pinned-projects: true;
+    in property <bool> show-frequent-projects: true;
+    in property <bool> show-system-shortcuts: true;
+    out property <bool> home-has-modules: home.has-modules;
+    out property <length> launcher-header-height: LauncherMetrics.header-height;
+    out property <bool> search-only-home: root.is-home && !root.file-mode && !root.home-has-modules;
+    out property <bool> layout-editing: root.appearance-open && settings.layout-editing;
+    out property <length> layout-preview-inset: settings.layout-preview-inset;
+    private property <length> home-height: root.home-height-for-width(root.viewport-width);
+    private property <length> layout-editor-height: root.layout-editing ? settings.layout-editor-height : 0px;
     in property <[LauncherItem]> pinned-items;
     in property <[LauncherItem]> frequent-items;
     in property <[LauncherItem]> system-items;
@@ -177,8 +167,8 @@ export component AppWindow inherits Window {
     in-out property <bool> disable-hotkey-fullscreen: true;
     in property <bool> keep-open-on-blur: false;
     in property <bool> show-on-cursor-monitor: true;
-    out property <bool> input-has-focus: input.has-focus;
-    out property <bool> has-preedit: input.preedit-text != "";
+    out property <bool> input-has-focus: launcher-header.input-has-focus;
+    out property <bool> has-preedit: launcher-header.has-preedit;
     in-out property <length> home-scroll-y <=> home.content-y;
     in-out property <length> result-scroll-y <=> results.content-y;
     in-out property <length> import-scroll-y <=> custom-panel.scroll-y;
@@ -233,8 +223,13 @@ export component AppWindow inherits Window {
     callback workspace-environment-changed();
     callback workspace-input-suspended(bool);
     public pure function columns-for-width(width: float) -> int {
-        // Allow for the result grid's side insets and scrollbar before adding a column.
-        return max(1, min(8, Math.floor((width - 39) / 96)));
+        return LauncherMetrics.columns(width * 1px);
+    }
+    public pure function home-height-for-width(width: float) -> length {
+        return LauncherMetrics.height(home.height-for-columns(root.columns-for-width(width)), !home.has-modules);
+    }
+    public pure function layout-height-for-width(width: float) -> length {
+        return settings.layout-height-for-width(width * 1px);
     }
     public pure function result-grid-content-height(columns: int) -> length {
         return 28px + Math.ceil(root.result-items.length / columns) * (root.result-grid-tile-height + root.result-grid-gap);
@@ -243,11 +238,6 @@ export component AppWindow inherits Window {
         return root.grid-results
             ? root.result-grid-inset + Math.floor(index / root.grid-columns) * (root.result-grid-tile-height + root.result-grid-gap)
             : 6px + index * 54px;
-    }
-    function home-tile-top(group: int, index: int) -> length {
-        return group == 0 ? pinned.y + pinned.tile-top(index)
-            : group == 1 ? frequent.y + frequent.tile-top(index)
-            : system.y + system.tile-top(index);
     }
     public function menu-item-bounds(group: int, index: int) -> ControlBounds {
         if group == 4 {
@@ -260,9 +250,9 @@ export component AppWindow inherits Window {
             return {x: x / 1px, y: y / 1px, height: root.grid-results ? root.result-grid-tile-height / 1px : 52};
         }
         if group >= 0 {
-            let tile-x = group == 0 ? pinned.tile-left(index) : group == 1 ? frequent.tile-left(index) : system.tile-left(index);
-            let tile-y = root.home-tile-top(group, index) + home.content-y;
-            return {x: (28px + tile-x) / 1px, y: (home.y + max(0px, tile-y)) / 1px, height: pinned.tile-height / 1px};
+            let tile-x = home.tile-left(group, index);
+            let tile-y = home.tile-top(group, index) + home.content-y;
+            return {x: (28px + tile-x) / 1px, y: (home.y + max(0px, tile-y)) / 1px, height: home.tile-height / 1px};
         }
         return {x: 70, y: 18, height: 44};
     }
@@ -272,20 +262,19 @@ export component AppWindow inherits Window {
     public function icon-visible(group: int, index: int) -> bool {
         if group == 5 { return root.presented && root.groups-open && groups-panel.icon-visible(index); }
         if group == 4 { return root.presented && root.import-open && custom-panel.icon-visible(index); }
+        if root.presented && root.layout-editing && group >= 0 && group <= 2 { return settings.layout-icon-visible(group, index); }
         if !root.presented || root.file-mode || root.appearance-open || root.import-open || root.groups-open { return false; }
         if group == 3 {
             return !root.is-home && root.result-top(index) + (root.grid-results ? root.result-grid-tile-height : 54px) > -results.content-y
                 && root.result-top(index) < -results.content-y + results.height;
         }
-        if !root.is-home { return false; }
-        return root.home-tile-top(group, index) + pinned.tile-height > -home.content-y
-            && root.home-tile-top(group, index) < -home.content-y + home.height;
+        return root.is-home && home.icon-visible(group, index);
     }
     public function focus-input() {
         if root.presented && !root.native-dialog-active {
             if root.groups-open { groups-panel.focus-panel(); }
             else if root.import-open { custom-panel.focus-panel(); }
-            else if !root.appearance-open { input.focus(); }
+            else if !root.appearance-open { launcher-header.focus-input(); }
         }
     }
     public function focus-confirmation() { dialog.focus-default(); }
@@ -299,7 +288,7 @@ export component AppWindow inherits Window {
         }
     }
     public function suspend-input() { parking-focus.focus(); }
-    public function finish-pin-reorder() { pinned.reset-reorder(); }
+    public function finish-pin-reorder() { home.reset-reorder(); }
     public function settings-geometry() -> [ControlBounds] { return settings.control-bounds(); }
     public function show-licenses(open: bool) { settings.show-licenses(open); }
     public function workspace-save-shortcut(repeat: bool) -> bool {
@@ -318,7 +307,7 @@ export component AppWindow inherits Window {
         }
         if open { root.import-open = false; root.groups-open = false; }
         root.appearance-open = open;
-        if open { if root.business-enabled { settings.focus-panel(); } else { appearance-focus.focus(); } } else { input.focus(); }
+        if open { if root.business-enabled { settings.focus-panel(); } else { appearance-focus.focus(); } } else { launcher-header.focus-input(); }
     }
     public function show-workspace-editor(open: bool) {
         if open {
@@ -334,7 +323,9 @@ export component AppWindow inherits Window {
     }
     public function go-back-settings() {
         if root.management-busy || WorkspaceEditorState.busy { return; }
-        if root.workspace-editor-open { root.show-workspace-editor(false); } else { root.show-appearance(false); }
+        if root.layout-editing { settings.close-layout-editor(); }
+        else if root.workspace-editor-open { root.show-workspace-editor(false); }
+        else { root.show-appearance(false); }
     }
     public function show-import(open: bool) {
         if open { root.appearance-open = false; root.groups-open = false; root.hotkey-record(false); }
@@ -355,18 +346,12 @@ export component AppWindow inherits Window {
         root.input-text = "";
         if root.file-mode { root.file-query = ""; } else { root.app-query = ""; }
         root.input-edited("");
-        input.focus();
+        launcher-header.focus-input();
     }
     public function ensure-selection-visible(index: int) {
         if root.file-mode { file-results.ensure-visible(6px + index * 58px, 58px); return; }
         if root.is-home {
-            if index < root.pinned-items.length {
-                home.ensure-visible(root.home-tile-top(0, index), pinned.tile-height);
-            } else if index < root.pinned-items.length + root.frequent-items.length {
-                home.ensure-visible(root.home-tile-top(1, index - root.pinned-items.length), frequent.tile-height);
-            } else {
-                home.ensure-visible(root.home-tile-top(2, index - root.pinned-items.length - root.frequent-items.length), system.tile-height);
-            }
+            home.show-selection(index);
         } else {
             results.ensure-visible(root.result-top(index), root.grid-results ? root.result-grid-tile-height : 54px);
         }
@@ -396,6 +381,7 @@ export component AppWindow inherits Window {
     changed input-has-focus => { root.input-focus-changed(root.input-has-focus); }
     changed appearance-open => {
         if !root.appearance-open {
+            settings.close-layout-editor();
             root.hotkey-record(false);
             if root.workspace-editor-open {
                 root.workspace-editor-open = false;
@@ -416,6 +402,13 @@ export component AppWindow inherits Window {
     changed group-aliases => { root.group-draft-changed(); }
     changed presented => { root.icon-viewport-changed(); }
     changed file-active => { root.file-presentation-changed(root.file-active); }
+    changed search-only-home => { root.layout-changed(); }
+    changed home-height => { if root.is-home && !root.appearance-open { root.layout-changed(); } }
+    changed layout-editing => { root.layout-changed(); }
+    changed layout-editor-height => { if root.layout-editing { root.layout-changed(); } }
+    changed show-pinned-projects => { root.icon-viewport-changed(); }
+    changed show-frequent-projects => { root.icon-viewport-changed(); }
+    changed show-system-shortcuts => { root.icon-viewport-changed(); }
     changed home-scroll-y => { root.icon-viewport-changed(); }
     changed result-scroll-y => { root.icon-viewport-changed(); }
     changed grid-results => { root.icon-viewport-changed(); }
@@ -429,8 +422,8 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
-            if pinned.dragging {
-                if event.text == Key.Escape { pinned.cancel-drag(); }
+            if home.dragging {
+                if event.text == Key.Escape { home.cancel-drag(); }
                 return accept;
             }
             if root.key-requested(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta, event.repeat) {
@@ -450,161 +443,52 @@ export component AppWindow inherits Window {
         }
         parking-focus := FocusScope { focus-on-click: false; focus-on-tab-navigation: false; }
 
-        launcher-header := Rectangle {
+        launcher-header := LauncherHeader {
             x: 0px; y: 0px; width: parent.width;
-            height: 79px; background: Theme.surface;
-            // Background only: later input/buttons consume their own pointer events.
-            TouchArea {
-                enabled: root.lifecycle-enabled && !root.appearance-open && !root.import-open;
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.drag-requested(); }
-                }
+            show-divider: !root.search-only-home;
+            draggable: root.lifecycle-enabled && self.interactive;
+            interactive: root.presented && !root.appearance-open && !root.import-open && !root.groups-open && !root.native-dialog-active;
+            business-enabled: root.business-enabled; everything-enabled: root.everything-enabled;
+            file-mode: root.file-mode; settings-open: root.appearance-open;
+            input-text <=> root.input-text;
+            input-edited(text) => {
+                if root.file-mode { root.file-query = text; }
+                else { root.app-query = text; }
+                root.input-edited(text);
             }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
-            Image {
-                x: (search-field.x - self.width) / 2;
-                // Center the visible mark, which sits below the bitmap's midpoint.
-                y: search-field.y + (search-field.height - self.height) / 2 - 2px;
-                width: 40px;
-                height: self.width;
-                source: @image-url("assets/logo.png");
-                image-fit: contain;
-            }
-            search-field := Rectangle {
-                x: 70px; y: 18px; width: parent.width - 136px; height: 44px;
-                border-radius: 10px;
-                border-width: 1px;
-                border-color: input.has-focus ? Theme.accent : Theme.border;
-                background: Theme.field;
-                if input.has-focus: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 13px; border-width: 3px; border-color: Theme.selected; }
-                animate border-color { duration: Theme.reduce-motion ? 0ms : 180ms; }
-                Glyph { x: 12px; y: (parent.height - self.height) / 2; width: 17px; height: 17px; icon-key: root.file-mode ? "folder" : "search"; }
-                Text {
-                    x: input.x; y: input.y; width: input.width; height: input.height;
-                    text: input.text == "" && input.preedit-text == "" ? (root.file-mode ? "搜索文件与文件夹…" : "搜索应用与系统功能…") : "";
-                    font-size: input.font-size; color: Theme.muted; vertical-alignment: center;
-                }
-                input := TextInput {
-                    x: root.file-mode ? 74px : 39px; y: 0px; width: parent.width - (root.file-mode ? 144px : root.everything-enabled ? 109px : 92px); height: parent.height;
-                    text <=> root.input-text;
-                    single-line: true;
-                    enabled: root.presented && !root.appearance-open && !root.import-open && !root.native-dialog-active;
-                    font-size: 15px; color: Theme.fg; vertical-alignment: center;
-                    selection-background-color: Theme.selected;
-                    selection-foreground-color: Theme.fg;
-                    edited => {
-                        if root.file-mode { root.file-query = self.text; }
-                        else { root.app-query = self.text; }
-                        root.input-edited(self.text);
-                    }
-                    accessible-label: root.file-mode ? "搜索文件与文件夹" : "搜索应用与系统功能";
-                }
-                if root.file-mode: Text {
-                    x: 36px; y: 0px; width: 32px; height: 44px; text: "文件";
-                    color: Theme.accent; font-size: 12px; vertical-alignment: center;
-                }
-                if !root.business-enabled && root.input-text != "": ActionButton {
-                    x: parent.width - 42px; y: 9px; width: 32px; height: 26px;
-                    text: "清空";
-                    enabled: !root.appearance-open;
-                    activated => { root.clear-input(); }
-                }
-                if root.everything-enabled: ActionButton {
-                    x: parent.width - 66px; y: 9px; width: 62px; height: 26px;
-                    text: root.file-mode ? "应用 Tab" : "文件 Tab"; text-size: 10px; flat: true;
-                    activated => { root.file-mode = !root.file-mode; }
-                }
-                if !root.everything-enabled && (root.business-enabled || root.input-text == ""): Text {
-                    x: parent.width - 39px; y: 0px; width: 30px; height: parent.height;
-                    text: "搜索"; font-size: 10px; color: Theme.muted;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-            ActionButton {
-                x: parent.width - 54px; y: 23px; width: 34px; height: 34px;
-                text: root.business-enabled ? "设置" : "外观与关于"; icon-key: "settings";
-                rotate-on-hover: true; flat: root.business-enabled;
-                checked: root.appearance-open;
-                enabled: !root.appearance-open;
-                activated => { root.show-appearance(!root.appearance-open); }
-            }
+            clear => { root.clear-input(); }
+            switch-mode => { root.file-mode = !root.file-mode; }
+            open-settings => { root.show-appearance(true); }
+            drag => { root.drag-requested(); }
         }
 
-        home := ContentScroll {
-            reserve-scrollbar: true;
-            visible: root.is-home && !root.file-mode;
+        home := LauncherHome {
+            visible: root.is-home && !root.file-mode && self.has-modules;
             private property <float> entry: root.presented && root.is-home ? 1 : 0;
             animate entry { duration: Theme.reduce-motion ? 0ms : 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             opacity: Theme.reduce-motion ? 1 : self.entry;
-            x: 0px; y: 79px + (Theme.reduce-motion ? 0px : (1 - self.entry) * 5px); width: parent.width; height: parent.height - 122px;
-            content-height: home-body.height;
-            Timer {
-                interval: 16ms;
-                running: pinned.drag-scroll != 0px;
-                triggered => { home.scroll-by(pinned.drag-scroll); }
-            }
-            home-body := Rectangle {
-                // Flickable centers an undersized child unless its origin is
-                // explicit; removing a pinned group must not move the heading.
-                x: 0px; y: 0px;
-                width: home.visible-width;
-                height: system.y + system.height + 18px;
-                background: transparent;
-                Text { x: 24px; y: 25px; text: "VELO / 快速启动"; font-size: 9px; font-weight: 600; color: Theme.muted; letter-spacing: 1.8px; }
-                Text { x: 24px; y: 44px; text: "即刻，开启所想"; font-size: 23px; font-weight: 600; color: Theme.fg; }
-                Text { x: 185px; y: 44px; text: "."; font-size: 23px; font-weight: 600; color: Theme.accent; }
-                if root.business-enabled: ActionButton {
-                    x: parent.width - 120px; y: 35px; width: 96px; height: 32px;
-                    text: "+ 自定义项目"; show-shadow: true;
-                    activated => { root.show-import(true); }
-                }
-                if root.business-enabled: ActionButton { x: parent.width - 228px; y: 35px; width: 98px; height: 32px; text: "启动组合"; activated => { root.show-groups(true); } }
-                pinned := HomeSection {
-                    x: 22px; y: 98px; width: parent.width - 44px;
-                    title: "已固定"; items: root.pinned-items;
-                    hint: root.business-enabled && root.pinned-items.length > 1 ? "拖动调整顺序" : "";
-                    columns: root.grid-columns;
-                    visible: root.pinned-items.length > 0;
-                    selected-id: root.selected-id;
-                    entered: root.presented && root.is-home;
-                    reorder-enabled: root.business-enabled && root.is-home && root.file-active && !root.file-mode
-                        && (!root.lifecycle-enabled || root.native-focused) && !root.native-dialog-active
-                        && !root.confirmation-open && !root.management-busy;
-                    viewport-top: home.absolute-position.y;
-                    viewport-bottom: home.absolute-position.y + home.height;
-                    reordered(id, target) => { return root.pinned-item-moved(id, target); }
-                    hovered(id) => { root.selected-id = id; }
-                    chosen(id) => { root.item-chosen(id); }
-                    context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
-                    pin-toggled(id) => { root.item-pin-toggled(id); }
-                }
-                frequent := HomeSection {
-                    x: 22px; y: pinned.y + pinned.height + (root.pinned-items.length > 0 ? 20px : 0px); width: parent.width - 44px;
-                    columns: root.grid-columns;
-                    title: "常用项目"; hint: "根据使用习惯与项目来源排序";
-                    empty-message: root.scanning ? "正在发现本机应用…" : "搜索应用，或拖入应用和文件夹。";
-                    items: root.frequent-items; selected-id: root.selected-id;
-                    entered: root.presented && root.is-home;
-                    hovered(id) => { root.selected-id = id; }
-                    chosen(id) => { root.item-chosen(id); }
-                    context-menu(id) => { root.selected-id = id; root.application-menu(id, true, false); }
-                    pin-toggled(id) => { root.item-pin-toggled(id); }
-                }
-                system := HomeSection {
-                    x: 22px; y: frequent.y + frequent.height + 20px; width: parent.width - 44px;
-                    columns: root.grid-columns;
-                    title: "系统快捷";
-                    expandable: root.business-enabled && root.system-total-count > 12; expanded: root.all-system-tools; total-count: root.business-enabled ? root.system-total-count : root.system-items.length;
-                    expansion-toggled => { root.all-system-tools = !root.all-system-tools; }
-                    items: root.system-items; selected-id: root.selected-id;
-                    entered: root.presented && root.is-home;
-                    hovered(id) => { root.selected-id = id; }
-                    chosen(id) => { root.item-chosen(id); }
-                    context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
-                    pin-toggled(id) => { root.item-pin-toggled(id); }
-                }
-            }
+            x: 0px; y: launcher-header.height + (Theme.reduce-motion ? 0px : (1 - self.entry) * 5px);
+            width: parent.width; height: max(0px, parent.height - launcher-header.height - LauncherMetrics.footer-height);
+            columns: root.grid-columns;
+            entered: root.presented && root.is-home;
+            business-enabled: root.business-enabled; scanning: root.scanning;
+            show-pinned-projects: root.show-pinned-projects;
+            show-frequent-projects: root.show-frequent-projects;
+            show-system-shortcuts: root.show-system-shortcuts;
+            pinned-items: root.pinned-items; frequent-items: root.frequent-items; system-items: root.system-items;
+            system-total-count: root.system-total-count; all-system-tools: root.all-system-tools;
+            selected-id: root.selected-id;
+            reorder-enabled: root.business-enabled && root.is-home && root.file-active && !root.file-mode
+                && (!root.lifecycle-enabled || root.native-focused) && !root.native-dialog-active
+                && !root.confirmation-open && !root.management-busy;
+            custom => { root.show-import(true); }
+            groups => { root.show-groups(true); }
+            expansion-toggled => { root.all-system-tools = !root.all-system-tools; }
+            reordered(id, target) => { return root.pinned-item-moved(id, target); }
+            hovered(id) => { root.selected-id = id; }
+            chosen(id) => { root.item-chosen(id); }
+            context-menu(id, frequent) => { root.selected-id = id; root.application-menu(id, frequent, false); }
+            pin-toggled(id) => { root.item-pin-toggled(id); }
         }
 
         results := ContentScroll {
@@ -613,7 +497,7 @@ export component AppWindow inherits Window {
             private property <float> entry: root.presented && !root.is-home ? 1 : 0;
             animate entry { duration: Theme.reduce-motion ? 0ms : 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             opacity: Theme.reduce-motion ? 1 : self.entry;
-            x: 0px; y: 79px + (Theme.reduce-motion ? 0px : (1 - self.entry) * 5px); width: parent.width; height: parent.height - 122px;
+            x: 0px; y: launcher-header.height + (Theme.reduce-motion ? 0px : (1 - self.entry) * 5px); width: parent.width; height: max(0px, parent.height - launcher-header.height - LauncherMetrics.footer-height);
             content-height: root.grid-results ? root.result-grid-content-height(root.grid-columns) : root.result-items.length * 54px + 12px;
             if !root.grid-results: Rectangle {
             x: 0px; y: 0px;
@@ -647,7 +531,7 @@ export component AppWindow inherits Window {
 
         file-results := ContentScroll {
             visible: root.file-mode && root.file-items.length > 0;
-            x: 0px; y: 79px; width: parent.width; height: parent.height - 122px;
+            x: 0px; y: launcher-header.height; width: parent.width; height: max(0px, parent.height - launcher-header.height - LauncherMetrics.footer-height);
             reserve-scrollbar: true;
             content-height: root.file-items.length * 58px + (root.file-total > root.file-items.length && root.file-items.length < 200 ? 50px : 12px);
             Rectangle {
@@ -667,7 +551,7 @@ export component AppWindow inherits Window {
             }
         }
         if root.file-mode && root.file-items.length == 0: Rectangle {
-            x: 24px; y: 79px; width: parent.width - 48px; height: parent.height - 122px;
+            x: 24px; y: launcher-header.height; width: parent.width - 48px; height: max(0px, parent.height - launcher-header.height - LauncherMetrics.footer-height);
             Text {
                 y: 16px; width: parent.width; height: 46px;
                 text: root.file-status == "" ? "输入名称，查找本机文件" : root.file-status;
@@ -681,39 +565,26 @@ export component AppWindow inherits Window {
             }
         }
         if !root.file-mode && !root.is-home && root.result-items.length == 0: Rectangle {
-            x: 0px; y: 79px; width: parent.width; height: parent.height - 122px;
+            x: 0px; y: launcher-header.height; width: parent.width; height: max(0px, parent.height - launcher-header.height - LauncherMetrics.footer-height);
             background: transparent;
             if !root.business-enabled: Glyph { x: 24px; y: 16px; width: 24px; height: 24px; icon-key: "search"; }
             Text { y: 10px; height: 26px; width: parent.width; text: "没有找到匹配的应用"; font-size: 13px; color: Theme.muted; horizontal-alignment: center; }
             if !root.business-enabled: ActionButton { x: (parent.width - 100px) / 2; y: 44px; width: 100px; height: 28px; text: "清空搜索"; activated => { root.clear-input(); } }
         }
 
-        Rectangle {
-            x: 0px; y: parent.height - 43px; width: parent.width; height: 43px; background: Theme.surface;
-            Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.border; }
-            Rectangle { x: 20px; y: 19px; width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
-            FooterHint { x: 31px; height: parent.height; width: max(0px, footer-actions.x - self.x - 12px); overflow: elide;
-                text: root.file-mode ? (root.selection-notice != "" ? root.selection-notice : root.file-items.length > 0 ? root.file-items.length + " / " + root.file-total + " 个结果" : root.file-status) : root.platform-error != "" ? root.platform-error : root.hotkey-error != "" ? "快捷键不可用，请打开设置" : root.selection-notice != "" ? root.selection-notice : root.workspace-notice != "" ? root.workspace-notice : root.scanning ? "正在更新索引…" : root.item-count + " 个应用就绪"; }
-            // Reserve each visible group's natural width before the status elides.
-            // Space and custom-app actions must not share a fixed right offset.
-            footer-actions := HorizontalLayout {
-                x: parent.width - self.width - 20px; y: 10px;
-                width: self.preferred-width; height: 22px; spacing: 12px;
-                HorizontalLayout {
-                    width: self.preferred-width; height: 22px; spacing: 4px;
-                    for key in (!root.file-mode && !root.is-home && root.grid-results ? ["↑", "↓", "←", "→"] : ["↑", "↓"]): FooterKey { label: key; }
-                    FooterHint { text: "选择"; }
-                    FooterKey { icon-key: "enter"; }
-                    if root.space-launch && !root.file-mode: FooterKey { width: 42px; label: "Space"; }
-                    FooterHint { text: root.file-mode ? "打开" : "启动"; }
-                    if root.file-mode: FooterHint { text: "Ctrl+↵ 定位"; }
-                    FooterKey { width: 28px; label: "Esc"; }
-                    FooterHint { text: pinned.dragging ? "取消拖动" : root.input-text == "" ? (root.file-mode ? "返回" : "隐藏") : "清空"; }
-                }
-                if !root.file-mode && !root.is-home: ActionButton { width: 70px; height: 22px; text: "自定义项目"; text-size: 12px; flat: true; activated => { root.show-import(true); } }
-                if root.file-mode && root.file-total > root.file-items.length && root.file-items.length < 200: ActionButton { width: 62px; height: 22px; text: "更多结果"; text-size: 12px; flat: true; activated => { root.file-load-more(); } }
-                if !root.file-mode: ActionButton { width: 20px; height: 22px; text: "刷新索引"; icon-key: "refresh"; flat: true; spinning: root.scanning && !root.appearance-open && !root.import-open; activated => { root.refresh-requested(); } }
-            }
+        if !root.search-only-home: LauncherFooter {
+            x: 0px; y: parent.height - self.height; width: parent.width;
+            status: root.file-mode ? (root.selection-notice != "" ? root.selection-notice : root.file-items.length > 0 ? root.file-items.length + " / " + root.file-total + " 个结果" : root.file-status) : root.platform-error != "" ? root.platform-error : root.hotkey-error != "" ? "快捷键不可用，请打开设置" : root.selection-notice != "" ? root.selection-notice : root.workspace-notice != "" ? root.workspace-notice : root.scanning ? "正在更新索引…" : root.item-count + " 个应用就绪";
+            escape-label: home.dragging ? "取消拖动" : root.input-text == "" ? (root.file-mode ? "返回" : "隐藏") : "清空";
+            space-launch: root.space-launch; file-mode: root.file-mode;
+            grid-navigation: !root.file-mode && !root.is-home && root.grid-results;
+            show-custom: !root.file-mode && !root.is-home;
+            show-more-files: root.file-mode && root.file-total > root.file-items.length && root.file-items.length < 200;
+            refreshing: root.scanning && !root.appearance-open && !root.import-open;
+            interactive: root.file-active && !root.native-dialog-active;
+            custom => { root.show-import(true); }
+            more-files => { root.file-load-more(); }
+            refresh => { root.refresh-requested(); }
         }
 
         PageTransition {
@@ -839,7 +710,15 @@ export component AppWindow inherits Window {
             update-message: root.update-message; update-notes: root.update-notes; update-release-label: root.update-release-label;
             update-available: root.update-available; update-busy: root.update-busy;
             update-progress: root.update-progress; update-progress-visible: root.update-progress-visible; update-progress-detail: root.update-progress-detail;
-            close => { root.go-back-settings(); }
+            pinned-items: root.pinned-items; frequent-items: root.frequent-items; system-items: root.system-items;
+            system-total-count: root.system-total-count; all-system-tools: root.all-system-tools;
+            everything-enabled: root.everything-enabled;
+            space-launch: root.settings-draft.space; scanning: root.scanning;
+            icon-viewport-changed => { root.icon-viewport-changed(); }
+            close => {
+                if root.layout-editing { root.show-appearance(false); }
+                else { root.go-back-settings(); }
+            }
             edit-workspace => { root.show-workspace-editor(true); }
             save => { root.settings-save(); }
             copy-text(text) => { return root.copy-text(text); }
@@ -869,5 +748,5 @@ export component AppWindow inherits Window {
         border-width: 1px;
         border-color: Theme.window-border;
     }
-    forward-focus: input;
+    forward-focus: launcher-header;
 }

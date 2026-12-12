@@ -1,5 +1,6 @@
 import { AboutSlint } from "std-widgets.slint";
-import { ActionButton, ContentScroll, Glyph, SurfaceBackground, Theme } from "components.slint";
+import { ActionButton, ContentScroll, Glyph, LauncherItem, SurfaceBackground, Theme } from "components.slint";
+import { LauncherPreview } from "launcher-home.slint";
 import { HotkeyCaps, LicenseEntry, SettingField, SettingHeading, SettingHint, SettingLabel, SettingRow, SettingSelect, SettingSwitch, ThemePreview } from "settings-controls.slint";
 import { WorkspaceEditorState, WorkspaceSettings } from "workspace-settings.slint";
 export { LicenseEntry } from "settings-controls.slint";
@@ -8,6 +9,7 @@ export struct SettingsDraft {
     startup: bool, keep-open-on-blur: bool, show-on-cursor-monitor: bool, space: bool, maximum: string,
     fullscreen: bool, everything: bool, everything-executable: string,
     theme: int, layout: int, fuzzy: bool, weight: string,
+    show-pinned-projects: bool, show-frequent-projects: bool, show-system-shortcuts: bool,
     program-files: bool, noise: bool, directories: string, refresh: string, updates: bool,
 }
 export struct ControlBounds { name: string, x: float, y: float, width: float, height: float }
@@ -47,11 +49,45 @@ component Divider inherits Rectangle {
     background: Theme.border;
 }
 
+component ModuleToggle inherits ActionButton {
+    show-text: false;
+    checkable: true;
+    focus-ring: true;
+    height: 34px;
+
+    HorizontalLayout {
+        spacing: 6px; alignment: center;
+        Rectangle {
+            width: 15px;
+            Glyph {
+                y: (parent.height - self.height) / 2; width: 15px; height: 15px;
+                icon-key: root.checked ? "check" : "plus";
+                colorize: root.checked ? Theme.accent : Theme.muted;
+            }
+        }
+        Text {
+            text: root.text; font-size: 12px; font-weight: root.checked ? 600 : 400;
+            color: root.checked ? Theme.accent : Theme.fg; vertical-alignment: center;
+        }
+    }
+}
+
 export component SettingsPanel inherits FocusScope {
     in-out property <SettingsDraft> draft;
     in property <[string]> hotkey-keys;
     in-out property <int> tab: 0;
     in-out property <length> scroll-y <=> body.content-y;
+    out property <bool> layout-editing: false;
+    out property <length> layout-preview-inset: 29px;
+    out property <length> layout-editor-height: root.layout-height-for-width(root.width);
+    in property <[LauncherItem]> pinned-items;
+    in property <[LauncherItem]> frequent-items;
+    in property <[LauncherItem]> system-items;
+    in property <int> system-total-count;
+    in property <bool> all-system-tools;
+    in property <bool> everything-enabled;
+    in property <bool> space-launch;
+    in property <bool> scanning;
     in property <bool> workspace-editing;
     in property <bool> workspace-enabled;
     in property <string> hotkey-error;
@@ -83,13 +119,30 @@ export component SettingsPanel inherits FocusScope {
     private property <bool> workspace-overview: root.tab == 7 && !root.workspace-editing;
     private property <bool> footer-visible: !root.workspace-overview || root.dirty;
     private property <int> editor-section: WorkspaceEditorState.section;
-    private property <length> rail-width: root.workspace-editing ? 0px : root.width < 690px ? 132px : 162px;
-    private property <length> gutter: root.width < 690px ? 20px : 28px;
+    private property <length> rail-width: root.workspace-editing || root.layout-editing ? 0px : root.width < 690px ? 132px : 162px;
+    private property <length> gutter: root.gutter-for-width(root.width);
+    private property <length> layout-top-padding: 24px;
+    private property <length> layout-bottom-padding: 24px;
+    private property <int> layout-mask: (root.draft.show-pinned-projects ? 1 : 0)
+        + (root.draft.show-frequent-projects ? 2 : 0) + (root.draft.show-system-shortcuts ? 4 : 0);
     out property <bool> licenses-expanded: root.licenses-open;
     callback close(); callback save(); callback record(bool); callback manage(); callback groups(); callback edit-workspace();
     callback choose-everything();
     callback copy-text(string) -> bool;
     callback refresh(); callback backup(); callback open-backups(); callback check-update(); callback install-update(); callback drag();
+    callback icon-viewport-changed();
+
+    pure function gutter-for-width(width: length) -> length {
+        return width < 690px ? 20px : root.layout-preview-inset - 1px;
+    }
+    public pure function layout-height-for-width(width: length) -> length {
+        let preview-width = max(1px, width - 2 * root.gutter-for-width(width) - 2px);
+        return header.height + root.layout-top-padding + layout-stage.y
+            + root.layout-preview-height(preview-width) + root.layout-bottom-padding + actions.height;
+    }
+    pure function layout-preview-height(width: length) -> length {
+        return min(662px, layout-preview.height-for-width(width) + 2px);
+    }
 
     focus-on-click: false; focus-on-tab-navigation: false;
     public function focus-panel() { root.focus(); }
@@ -97,10 +150,44 @@ export component SettingsPanel inherits FocusScope {
     public function save-workspace() {
         if root.can-save && root.workspace-editing { WorkspaceEditorState.save(); }
     }
-    changed tab => { root.scroll-y = 0px; root.licenses-open = false; root.about-action-notice = ""; }
+    public function close-layout-editor() {
+        if !root.layout-editing { return; }
+        root.layout-editing = false;
+        if root.enabled && root.tab == 2 { layout-open.focus(); }
+    }
+    public function layout-icon-visible(group: int, index: int) -> bool {
+        return root.layout-editing && root.enabled && layout-preview.icon-visible(group, index);
+    }
+    function set-layout-modules(visible: bool) {
+        root.draft.show-pinned-projects = visible;
+        root.draft.show-frequent-projects = visible;
+        root.draft.show-system-shortcuts = visible;
+    }
+    function hide-layout-module(group: int) {
+        if group == 0 { root.draft.show-pinned-projects = false; layout-toggle-pinned.focus(); }
+        if group == 1 { root.draft.show-frequent-projects = false; layout-toggle-frequent.focus(); }
+        if group == 2 { root.draft.show-system-shortcuts = false; layout-toggle-system.focus(); }
+    }
+    function preview-module-control(group: int) -> ControlBounds {
+        let bounds = layout-preview.module-bounds(group);
+        let top = max(bounds.y, body.absolute-position.y);
+        let bottom = min(bounds.y + bounds.height, body.absolute-position.y + body.height);
+        return {name: "layout-module-" + group, x: (bounds.x - root.absolute-position.x) / 1px,
+            y: (top - root.absolute-position.y) / 1px, width: bounds.width / 1px, height: max(0px, bottom - top) / 1px};
+    }
+    changed tab => {
+        root.layout-editing = false;
+        root.scroll-y = 0px;
+        root.licenses-open = false;
+        root.about-action-notice = "";
+        navigation.ensure-visible(16px + root.tab * 41px, 37px);
+    }
     changed enabled => { if !root.enabled { root.about-action-notice = ""; } }
-    changed workspace-editing => { root.scroll-y = 0px; }
+    changed workspace-editing => { if root.workspace-editing { root.layout-editing = false; } root.scroll-y = 0px; }
     changed editor-section => { if root.workspace-editing { root.scroll-y = 0px; } }
+    changed layout-editing => { root.scroll-y = 0px; root.icon-viewport-changed(); }
+    changed layout-mask => { if root.layout-editing { root.icon-viewport-changed(); } }
+    changed scroll-y => { if root.layout-editing { root.icon-viewport-changed(); } }
 
     // Export rectangles for native component captures.
     public function control-bounds() -> [ControlBounds] {
@@ -114,6 +201,14 @@ export component SettingsPanel inherits FocusScope {
             {name: "weight", x: (body.x + search.x + 1px + weight-row.control-x) / 1px, y: (body.y + body.content-y + search.y + search-group.y + weight-row.y + weight-row.control-y) / 1px, width: weight.width / 1px, height: weight.height / 1px},
             {name: "theme", x: (body.x + appearance.x + 1px + theme-row.control-x) / 1px, y: (body.y + body.content-y + appearance.y + appearance-group.y + theme-row.y + theme-row.control-y) / 1px, width: theme-select.width / 1px, height: theme-select.height / 1px},
             {name: "layout", x: (body.x + appearance.x + 1px + layout-row.control-x) / 1px, y: (body.y + body.content-y + appearance.y + appearance-group.y + layout-row.y + layout-row.control-y) / 1px, width: layout-select.width / 1px, height: layout-select.height / 1px},
+            {name: "layout-open", x: (layout-open.absolute-position.x - root.absolute-position.x) / 1px, y: (layout-open.absolute-position.y - root.absolute-position.y) / 1px, width: layout-open.width / 1px, height: layout-open.height / 1px},
+            {name: "layout-back", x: header-back.x / 1px, y: header-back.y / 1px, width: header-back.width / 1px, height: header-back.height / 1px},
+            {name: "layout-minimal", x: (layout-minimal.absolute-position.x - root.absolute-position.x) / 1px, y: (layout-minimal.absolute-position.y - root.absolute-position.y) / 1px, width: layout-minimal.width / 1px, height: layout-minimal.height / 1px},
+            {name: "layout-restore", x: (layout-restore.absolute-position.x - root.absolute-position.x) / 1px, y: (layout-restore.absolute-position.y - root.absolute-position.y) / 1px, width: layout-restore.width / 1px, height: layout-restore.height / 1px},
+            {name: "layout-toggle-0", x: (layout-toggle-pinned.absolute-position.x - root.absolute-position.x) / 1px, y: (layout-toggle-pinned.absolute-position.y - root.absolute-position.y) / 1px, width: layout-toggle-pinned.width / 1px, height: layout-toggle-pinned.height / 1px},
+            {name: "layout-toggle-1", x: (layout-toggle-frequent.absolute-position.x - root.absolute-position.x) / 1px, y: (layout-toggle-frequent.absolute-position.y - root.absolute-position.y) / 1px, width: layout-toggle-frequent.width / 1px, height: layout-toggle-frequent.height / 1px},
+            {name: "layout-toggle-2", x: (layout-toggle-system.absolute-position.x - root.absolute-position.x) / 1px, y: (layout-toggle-system.absolute-position.y - root.absolute-position.y) / 1px, width: layout-toggle-system.width / 1px, height: layout-toggle-system.height / 1px},
+            root.preview-module-control(0), root.preview-module-control(1), root.preview-module-control(2),
             {name: "copy-qq", x: (copy-qq.absolute-position.x - root.absolute-position.x) / 1px, y: (copy-qq.absolute-position.y - root.absolute-position.y) / 1px, width: copy-qq.width / 1px, height: copy-qq.height / 1px},
             {name: "directories", x: (body.x + index-page.x + directories.x) / 1px, y: (body.y + body.content-y + index-page.y + locations.y + directories.y) / 1px, width: directories.width / 1px, height: directories.height / 1px}
         ];
@@ -126,52 +221,67 @@ export component SettingsPanel inherits FocusScope {
         x: 0px; y: 0px; width: parent.width; height: 72px; background: Theme.surface;
         TouchArea { enabled: root.enabled; pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.drag(); } } }
         Image { x: 22px; y: 20px; width: 32px; height: 32px; source: @image-url("assets/logo.png"); image-fit: contain; }
-        Text { x: 64px; y: 0px; height: parent.height; text: root.workspace-editing ? "设置 / 工作台配置" : "Velo 设置"; color: Theme.fg; font-size: 19px; font-weight: 600; vertical-alignment: center; }
-        ActionButton {
+        Text { x: 64px; y: 0px; height: parent.height; text: root.layout-editing ? "首页布局" : root.workspace-editing ? "设置 / 工作台配置" : "Velo 设置"; color: Theme.fg; font-size: 19px; font-weight: 600; vertical-alignment: center; }
+        header-back := ActionButton {
             enabled: root.enabled && !root.busy && !WorkspaceEditorState.busy;
             x: parent.width - 124px; y: 19px; width: 102px; height: 34px;
-            text: root.workspace-editing ? "返回概览" : "返回启动器"; text-size: 13px;
-            activated => { root.close(); }
+            text: root.layout-editing ? "返回外观" : root.workspace-editing ? "返回概览" : "返回启动器"; text-size: 13px;
+            activated => { if root.layout-editing { root.close-layout-editor(); } else { root.close(); } }
         }
         Divider { y: parent.height - 1px; width: parent.width; }
     }
 
-    if !root.workspace-editing: Rectangle {
-        x: 0px; y: header.height; width: root.rail-width; height: root.height - self.y;
+    Rectangle {
+        visible: root.rail-width > 0px;
+        x: 0px; y: header.height; width: root.rail-width; height: max(1px, root.height - self.y);
         background: Theme.surface;
         Rectangle { x: parent.width - 1px; width: 1px; height: parent.height; background: Theme.border; }
-        Rectangle {
-            x: 12px; y: 16px + root.tab * 41px; width: parent.width - 24px; height: 37px;
-            border-radius: 7px; background: Theme.selected;
-            animate y { duration: Theme.reduce-motion || !Theme.presented ? 0ms : 205ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            Rectangle { x: 0px; y: 9px; width: 3px; height: 19px; border-radius: 2px; background: Theme.accent; }
-        }
-        for entry[index] in [
-            {title: "常规", icon: "settings"}, {title: "快捷键", icon: "keyboard"},
-            {title: "外观", icon: "image"}, {title: "搜索", icon: "search"},
-            {title: "索引", icon: "apps"}, {title: "备份", icon: "folder"},
-            {title: "关于", icon: "info"}, {title: "工作台", icon: "board"}
-        ]: Rectangle {
-            x: 12px; y: 16px + index * 41px; width: parent.width - 24px; height: 37px;
-            border-radius: 7px;
-            background: nav.has-hover && root.tab != index ? Theme.hover : transparent;
-            animate background { duration: Theme.reduce-motion ? 0ms : 120ms; }
-            nav := ActionButton {
-                width: parent.width; height: parent.height;
-                enabled: root.enabled; text: entry.title; show-text: false; flat: true; focus-ring: true;
-                checkable: true; accessible-checked: root.tab == index;
-                activated => { if root.tab != index { root.record(false); root.tab = index; } }
+        navigation := ContentScroll {
+            width: parent.width; height: parent.height;
+            enabled: root.enabled && root.rail-width > 0px;
+            private property <[{ title: string, icon: string }]> categories: [
+                {title: "常规", icon: "settings"}, {title: "快捷键", icon: "keyboard"},
+                {title: "外观", icon: "image"}, {title: "搜索", icon: "search"},
+                {title: "索引", icon: "apps"}, {title: "备份", icon: "folder"},
+                {title: "关于", icon: "info"}, {title: "工作台", icon: "board"}
+            ];
+            content-height: 16px + (self.categories.length - 1) * 41px + 37px + 16px;
+            changed height => {
+                self.scroll-by(0px);
+                self.ensure-visible(16px + root.tab * 41px, 37px);
             }
-            Glyph { x: 12px; y: 10px; width: 17px; height: 17px; icon-key: entry.icon; colorize: root.tab == index ? Theme.accent : Theme.muted; }
-            Text { x: 39px; height: parent.height; text: entry.title; font-size: 13px; color: root.tab == index ? Theme.accent : Theme.fg; font-weight: root.tab == index ? 600 : 400; vertical-alignment: center; }
+            Rectangle {
+                x: 12px; y: 16px + root.tab * 41px; width: navigation.width - 24px; height: 37px;
+                border-radius: 7px; background: Theme.selected;
+                animate y { duration: Theme.reduce-motion || !Theme.presented ? 0ms : 205ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                Rectangle { x: 0px; y: 9px; width: 3px; height: 19px; border-radius: 2px; background: Theme.accent; }
+            }
+            for entry[index] in navigation.categories: Rectangle {
+                x: 12px; y: 16px + index * 41px; width: navigation.width - 24px; height: 37px;
+                border-radius: 7px;
+                background: nav.has-hover && root.tab != index ? Theme.hover : transparent;
+                animate background { duration: Theme.reduce-motion ? 0ms : 120ms; }
+                nav := ActionButton {
+                    width: parent.width; height: parent.height;
+                    enabled: navigation.enabled; text: entry.title; show-text: false; flat: true; focus-ring: true;
+                    checkable: true; accessible-checked: root.tab == index;
+                    activated => { if root.tab != index { root.record(false); root.tab = index; } }
+                    changed has-keyboard-focus => {
+                        if self.has-keyboard-focus { navigation.ensure-visible(16px + index * 41px, 37px); }
+                    }
+                }
+                Glyph { x: 12px; y: 10px; width: 17px; height: 17px; icon-key: entry.icon; colorize: root.tab == index ? Theme.accent : Theme.muted; }
+                Text { x: 39px; height: parent.height; text: entry.title; font-size: 13px; color: root.tab == index ? Theme.accent : Theme.fg; font-weight: root.tab == index ? 600 : 400; vertical-alignment: center; }
+            }
         }
     }
 
     body := ContentScroll {
         enabled: root.enabled; x: root.rail-width; y: header.height; width: parent.width - self.x;
         height: max(1px, parent.height - self.y - (root.footer-visible ? actions.height : 0px));
-        content-height: root.workspace-editing ? WorkspaceEditorState.section == 0 ? 478px : WorkspaceEditorState.section == 1 ? 487px : WorkspaceEditorState.section == 2 ? 547px : WorkspaceEditorState.action.kind == 2 ? 665px : 559px
-            : (root.tab == 6 ? 36px : 48px) + (root.tab == 0 ? general-group.y + general-group.height
+        content-height: root.layout-editing ? root.layout-top-padding + layout-stage.y + layout-stage.height + root.layout-bottom-padding
+            : root.workspace-editing ? WorkspaceEditorState.section == 0 ? 478px : WorkspaceEditorState.section == 1 ? 487px : WorkspaceEditorState.section == 2 ? 547px : WorkspaceEditorState.action.kind == 2 ? 665px : 559px
+            : (root.tab == 6 ? 36px : root.tab == 2 ? 44px : 48px) + (root.tab == 0 ? general-group.y + general-group.height
             : root.tab == 1 ? hotkey-detail.y + hotkey-detail.height
             : root.tab == 2 ? appearance-group.y + appearance-group.height
             : root.tab == 3 ? file-detail.y + file-detail.height
@@ -253,11 +363,28 @@ export component SettingsPanel inherits FocusScope {
             }
 
             appearance := SettingPage {
-                current: root.tab == 2 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
-                PageTitle { width: parent.width; title: "外观"; detail: "预览主题，选择搜索结果的排列方式。"; }
-                ThemePreview { x: 0px; y: 78px; width: parent.width; theme: root.draft.theme; }
+                current: root.tab == 2 && !root.workspace-editing && !root.layout-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
+                PageTitle { width: parent.width; title: "外观"; detail: "调整首页布局、主题和搜索结果的排列方式。"; }
+                home-layout-entry := SettingGroup {
+                    x: 0px; y: 78px; width: parent.width;
+                    SettingRow {
+                        title: "首页布局";
+                        detail: root.layout-mask == 0 ? "仅显示搜索框。" : "选择搜索框下方显示的模块。";
+                        control-width: 98px; control-height: 36px;
+                        layout-open := ActionButton {
+                            width: parent.control-width; height: parent.control-height;
+                            text: "编辑布局"; text-size: 13px; enabled: root.enabled && !root.busy;
+                            activated => {
+                                layout-preview.reset-scroll();
+                                root.layout-editing = true;
+                                layout-toggle-pinned.focus();
+                            }
+                        }
+                    }
+                }
+                theme-preview := ThemePreview { x: 0px; y: home-layout-entry.y + home-layout-entry.height + 16px; width: parent.width; theme: root.draft.theme; }
                 appearance-group := SettingGroup {
-                    x: 0px; y: 266px; width: parent.width;
+                    x: 0px; y: theme-preview.y + theme-preview.height + 16px; width: parent.width;
                     theme-row := SettingRow {
                         title: "主题"; detail: "控制整个 Velo 窗口的配色。"; control-width: 152px; control-height: 40px;
                         theme-select := SettingSelect { width: parent.control-width; height: parent.control-height; enabled: root.enabled; label: "主题"; options: ["跟随系统", "浅色", "深色"]; descriptions: ["使用 Windows 主题", "浅蓝和白色表面", "炭灰表面"]; current-index <=> root.draft.theme; above: true; }
@@ -266,6 +393,81 @@ export component SettingsPanel inherits FocusScope {
                     layout-row := SettingRow {
                         title: "结果排列"; detail: "列表显示更多信息，网格突出应用图标。"; control-width: 152px; control-height: 40px;
                         layout-select := SettingSelect { width: parent.control-width; height: parent.control-height; enabled: root.enabled; label: "结果排列"; options: ["列表", "网格"]; descriptions: ["显示名称与路径", "以图标和名称排列"]; current-index <=> root.draft.layout; above: true; }
+                    }
+                }
+            }
+
+            layout-editor := SettingPage {
+                current: root.layout-editing; x: root.gutter; y: root.layout-top-padding;
+                width: parent.pane-width; height: parent.height;
+                private property <bool> narrow: self.width < 475px;
+                private property <bool> editing-enabled: root.enabled && root.layout-editing && !root.busy;
+
+                layout-help := SettingHint {
+                    x: 0px; y: 0px; width: max(1px, parent.width - (layout-editor.narrow ? 0px : layout-presets.width + 12px));
+                    height: max(34px, self.preferred-height); vertical-alignment: center; line-height-factor: 1.4;
+                    text: layout-preview.search-only ? "点击下方按钮，将模块加回首页。"
+                        : "点击预览中的模块可隐藏，也可用下方按钮切换显示。";
+                }
+                layout-presets := HorizontalLayout {
+                    x: layout-editor.narrow ? 0px : parent.width - self.width;
+                    y: layout-editor.narrow ? layout-help.height + 6px : 0px;
+                    width: self.preferred-width; height: 34px; spacing: 8px;
+                    layout-minimal := ActionButton {
+                        width: 98px; height: parent.height; text: "仅搜索框"; text-size: 12px;
+                        checkable: true; checked: root.layout-mask == 0; enabled: layout-editor.editing-enabled;
+                        activated => { root.set-layout-modules(false); }
+                    }
+                    layout-restore := ActionButton {
+                        width: 88px; height: parent.height; text: "恢复默认"; text-size: 12px;
+                        flat: root.layout-mask == 7; enabled: layout-editor.editing-enabled;
+                        activated => { root.set-layout-modules(true); }
+                    }
+                }
+                layout-modules := HorizontalLayout {
+                    y: max(layout-help.height, layout-presets.y + layout-presets.height) + 8px;
+                    width: parent.width; height: 34px; spacing: 8px; alignment: start;
+                    private property <length> button-width: max(1px, min(105px, (self.width - 16px) / 3));
+                    layout-toggle-pinned := ModuleToggle {
+                        width: parent.button-width; text: "固定项目";
+                        checked: root.draft.show-pinned-projects; enabled: layout-editor.editing-enabled;
+                        activated => { root.draft.show-pinned-projects = !root.draft.show-pinned-projects; }
+                    }
+                    layout-toggle-frequent := ModuleToggle {
+                        width: parent.button-width; text: "常用项目";
+                        checked: root.draft.show-frequent-projects; enabled: layout-editor.editing-enabled;
+                        activated => { root.draft.show-frequent-projects = !root.draft.show-frequent-projects; }
+                    }
+                    layout-toggle-system := ModuleToggle {
+                        width: parent.button-width; text: "系统快捷";
+                        checked: root.draft.show-system-shortcuts; enabled: layout-editor.editing-enabled;
+                        activated => { root.draft.show-system-shortcuts = !root.draft.show-system-shortcuts; }
+                    }
+                }
+                pinned-help := SettingHint {
+                    x: 0px; y: layout-modules.y + layout-modules.height + 8px;
+                    width: parent.width; height: self.preferred-height; line-height-factor: 1.4;
+                    text: "固定项目是你手动固定到首页的应用、文件夹、系统快捷或启动组合。右键项目可添加。";
+                }
+                layout-stage := Rectangle {
+                    y: pinned-help.y + pinned-help.height + 14px; width: parent.width;
+                    height: min(root.layout-preview-height(max(1px, self.width - 2px)),
+                        max(148px, body.height - root.layout-top-padding - self.y - root.layout-bottom-padding));
+                    border-radius: 13px; border-width: 1px; border-color: Theme.accent-line;
+                    background: Theme.surface; clip: true;
+                    animate height { duration: Theme.reduce-motion || !Theme.presented ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                    layout-preview := LauncherPreview {
+                        x: 1px; y: 1px; width: max(1px, parent.width - 2px); height: max(1px, parent.height - 2px);
+                        enabled: layout-editor.editing-enabled;
+                        show-pinned-projects: root.draft.show-pinned-projects;
+                        show-frequent-projects: root.draft.show-frequent-projects;
+                        show-system-shortcuts: root.draft.show-system-shortcuts;
+                        pinned-items: root.pinned-items; frequent-items: root.frequent-items; system-items: root.system-items;
+                        all-system-tools: root.all-system-tools; system-total-count: root.system-total-count;
+                        item-count: root.count; everything-enabled: root.everything-enabled; space-launch: root.space-launch; scanning: root.scanning;
+                        hide-module(group) => { root.hide-layout-module(group); }
+                        viewport-changed => { if root.layout-editing { root.icon-viewport-changed(); } }
                     }
                 }
             }

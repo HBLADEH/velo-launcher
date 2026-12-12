@@ -65,6 +65,9 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         assert!(!data.config.snapshot().unwrap().space_launch);
         assert!(!data.config.snapshot().unwrap().keep_open_on_blur);
         assert!(data.config.snapshot().unwrap().show_on_cursor_monitor);
+        assert!(data.config.snapshot().unwrap().show_pinned_projects);
+        assert!(data.config.snapshot().unwrap().show_frequent_projects);
+        assert!(data.config.snapshot().unwrap().show_system_shortcuts);
         assert_eq!(data.config.snapshot().unwrap().search.history_weight, 1.0);
         assert!(!data.config.snapshot().unwrap().everything.enabled);
     }
@@ -75,6 +78,9 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
             next.theme = "dark".into();
             next.keep_open_on_blur = true;
             next.show_on_cursor_monitor = false;
+            next.show_pinned_projects = false;
+            next.show_frequent_projects = false;
+            next.show_system_shortcuts = false;
             Ok(next)
         })
         .unwrap();
@@ -94,6 +100,9 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
     assert_eq!(reopened.theme, "dark");
     assert!(reopened.keep_open_on_blur);
     assert!(!reopened.show_on_cursor_monitor);
+    assert!(!reopened.show_pinned_projects);
+    assert!(!reopened.show_frequent_projects);
+    assert!(!reopened.show_system_shortcuts);
 }
 
 #[test]

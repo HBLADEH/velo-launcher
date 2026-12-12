@@ -1,0 +1,423 @@
+import { ActionButton, ContentScroll, Glyph, HomeSection, LauncherItem, SurfaceBackground, Theme } from "components.slint";
+
+export global LauncherMetrics {
+    out property <length> header-height: 79px;
+    out property <length> footer-height: 43px;
+
+    public pure function columns(width: length) -> int {
+        // Account for the grid insets and the scrollbar before adding a column.
+        return max(1, min(8, Math.floor((width - 39px) / 96px)));
+    }
+    public pure function height(body: length, search-only: bool) -> length {
+        return root.header-height + (search-only ? 0px : body + root.footer-height);
+    }
+}
+
+export component LauncherHeader inherits Rectangle {
+    in property <bool> interactive: true;
+    in property <bool> preview: false;
+    in property <bool> show-divider: true;
+    in property <bool> draggable: false;
+    in property <bool> business-enabled: false;
+    in property <bool> file-mode: false;
+    in property <bool> everything-enabled: false;
+    in property <bool> settings-open: false;
+    in-out property <string> input-text;
+    out property <bool> input-has-focus: input.has-focus;
+    out property <bool> has-preedit: input.preedit-text != "";
+    private property <bool> highlight-input: root.input-has-focus || root.preview;
+    callback input-edited(string);
+    callback clear();
+    callback switch-mode();
+    callback open-settings();
+    callback drag();
+
+    public function focus-input() { input.focus(); }
+    forward-focus: input;
+    height: LauncherMetrics.header-height;
+    background: Theme.surface;
+    // The empty header area is the only part that starts a native drag.
+    TouchArea {
+        enabled: root.draggable;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.drag(); }
+        }
+    }
+    if root.show-divider: Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+    Image {
+        x: (search-field.x - self.width) / 2;
+        // The visible mark sits below the middle of the bitmap.
+        y: search-field.y + (search-field.height - self.height) / 2 - 2px;
+        width: 40px;
+        height: self.width;
+        source: @image-url("assets/logo.png");
+        image-fit: contain;
+    }
+    search-field := Rectangle {
+        x: 70px;
+        y: 18px;
+        width: parent.width - 136px;
+        height: 44px;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: root.highlight-input ? Theme.accent : Theme.border;
+        background: Theme.field;
+        if root.highlight-input: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 13px; border-width: 3px; border-color: Theme.selected; }
+        animate border-color { duration: Theme.reduce-motion ? 0ms : 180ms; }
+        Glyph { x: 12px; y: (parent.height - self.height) / 2; width: 17px; height: 17px; icon-key: root.file-mode ? "folder" : "search"; }
+        Text {
+            x: input.x; y: input.y; width: input.width; height: input.height;
+            text: input.text == "" && input.preedit-text == "" ? (root.file-mode ? "搜索文件与文件夹…" : "搜索应用与系统功能…") : "";
+            font-size: input.font-size; color: Theme.muted; vertical-alignment: center; overflow: elide;
+        }
+        input := TextInput {
+            x: root.file-mode ? 74px : 39px; y: 0px;
+            width: max(1px, parent.width - (root.file-mode ? 144px : root.everything-enabled ? 109px : 92px));
+            height: parent.height;
+            text <=> root.input-text;
+            single-line: true; enabled: root.interactive;
+            font-size: 15px; color: Theme.fg; vertical-alignment: center;
+            selection-background-color: Theme.selected;
+            selection-foreground-color: Theme.fg;
+            edited => { root.input-edited(self.text); }
+            accessible-label: root.file-mode ? "搜索文件与文件夹" : "搜索应用与系统功能";
+        }
+        if root.file-mode: Text {
+            x: 36px; y: 0px; width: 32px; height: 44px; text: "文件";
+            color: Theme.accent; font-size: 12px; vertical-alignment: center;
+        }
+        if !root.business-enabled && root.input-text != "": ActionButton {
+            x: parent.width - 42px; y: 9px; width: 32px; height: 26px;
+            text: "清空"; enabled: root.interactive;
+            activated => { root.clear(); }
+        }
+        if root.everything-enabled: ActionButton {
+            x: parent.width - 66px; y: 9px; width: 62px; height: 26px;
+            text: root.file-mode ? "应用 Tab" : "文件 Tab"; text-size: 10px; flat: true;
+            enabled: root.interactive;
+            activated => { root.switch-mode(); }
+        }
+        if !root.everything-enabled && (root.business-enabled || root.input-text == ""): Text {
+            x: parent.width - 39px; y: 0px; width: 30px; height: parent.height;
+            text: "搜索"; font-size: 10px; color: Theme.muted;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    ActionButton {
+        x: parent.width - 54px;
+        y: search-field.y + (search-field.height - self.height) / 2; width: 34px; height: 34px;
+        text: root.business-enabled ? "设置" : "外观与关于"; icon-key: "settings";
+        rotate-on-hover: true; flat: root.business-enabled;
+        checked: root.settings-open;
+        enabled: root.interactive;
+        activated => { root.open-settings(); }
+    }
+}
+
+component FooterHint inherits Text {
+    color: Theme.muted.mix(Theme.fg, 0.35);
+    font-size: 12px;
+    font-weight: 500;
+    vertical-alignment: center;
+    horizontal-stretch: 0;
+}
+
+component FooterKey inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-key;
+    width: 20px; height: 22px;
+    border-radius: 4px; border-width: 1px; border-color: Theme.border;
+    background: Theme.field;
+    if root.icon-key == "": FooterHint { text: root.label; horizontal-alignment: center; }
+    if root.icon-key != "": Glyph {
+        width: 14px; height: 14px;
+        icon-key: root.icon-key; colorize: Theme.muted.mix(Theme.fg, 0.35);
+    }
+}
+
+export component LauncherFooter inherits Rectangle {
+    in property <string> status;
+    in property <string> escape-label;
+    in property <bool> space-launch;
+    in property <bool> file-mode;
+    in property <bool> grid-navigation;
+    in property <bool> show-custom;
+    in property <bool> show-more-files;
+    in property <bool> refreshing;
+    in property <bool> interactive: true;
+    callback custom();
+    callback more-files();
+    callback refresh();
+
+    height: LauncherMetrics.footer-height;
+    background: Theme.surface;
+    Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+    Rectangle { x: 20px; y: 19px; width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
+    FooterHint { x: 31px; height: parent.height; width: max(0px, actions.x - self.x - 12px); overflow: elide; text: root.status; }
+    // Keep the key groups intact and elide the status first.
+    actions := HorizontalLayout {
+        x: parent.width - self.width - 20px; y: 10px;
+        width: self.preferred-width; height: 22px; spacing: 12px;
+        HorizontalLayout {
+            width: self.preferred-width; height: 22px; spacing: 4px;
+            for key in (root.grid-navigation ? ["↑", "↓", "←", "→"] : ["↑", "↓"]): FooterKey { label: key; }
+            FooterHint { text: "选择"; }
+            FooterKey { icon-key: "enter"; }
+            if root.space-launch && !root.file-mode: FooterKey { width: 42px; label: "Space"; }
+            FooterHint { text: root.file-mode ? "打开" : "启动"; }
+            if root.file-mode: FooterHint { text: "Ctrl+↵ 定位"; }
+            FooterKey { width: 28px; label: "Esc"; }
+            FooterHint { text: root.escape-label; }
+        }
+        if root.show-custom: ActionButton { width: 70px; height: 22px; text: "自定义项目"; text-size: 12px; flat: true; enabled: root.interactive; activated => { root.custom(); } }
+        if root.show-more-files: ActionButton { width: 62px; height: 22px; text: "更多结果"; text-size: 12px; flat: true; enabled: root.interactive; activated => { root.more-files(); } }
+        if !root.file-mode: ActionButton { width: 20px; height: 22px; text: "刷新索引"; icon-key: "refresh"; flat: true; enabled: root.interactive; spinning: root.refreshing; activated => { root.refresh(); } }
+    }
+}
+
+component ModuleTarget inherits Rectangle {
+    in property <bool> enabled;
+    in property <string> title;
+    callback hide();
+    border-width: touch.has-hover ? 1px : 0px;
+    border-color: Theme.accent;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.selected.transparentize(0.8) : transparent;
+    animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
+    if touch.has-hover: Rectangle {
+        x: parent.width - 64px; y: 4px;
+        width: 54px; height: 24px; border-radius: 6px; background: Theme.primary;
+        Text { text: "隐藏"; font-size: 11px; font-weight: 600; color: Theme.primary-ink; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.hide(); } }
+    accessible-role: button;
+    accessible-label: "隐藏" + root.title;
+    accessible-action-default => { if root.enabled { root.hide(); } }
+}
+
+export component LauncherHome inherits ContentScroll {
+    in property <int> columns: 8;
+    in property <bool> entered;
+    in property <bool> preview;
+    in property <bool> business-enabled;
+    in property <bool> scanning;
+    in property <bool> show-pinned-projects: true;
+    in property <bool> show-frequent-projects: true;
+    in property <bool> show-system-shortcuts: true;
+    in property <[LauncherItem]> pinned-items;
+    in property <[LauncherItem]> frequent-items;
+    in property <[LauncherItem]> system-items;
+    in property <int> system-total-count;
+    in property <bool> all-system-tools;
+    in property <string> selected-id;
+    in property <bool> reorder-enabled;
+    out property <bool> has-modules: pinned.visible || frequent.visible || system.visible;
+    out property <bool> dragging: pinned.dragging;
+    out property <length> tile-height: pinned.tile-height;
+    private property <length> module-gap: 20px;
+    private property <length> modules-top: intro.height;
+    callback custom();
+    callback groups();
+    callback expansion-toggled();
+    callback hovered(string);
+    callback chosen(string);
+    callback context-menu(string, bool);
+    callback pin-toggled(string);
+    callback reordered(string, string) -> bool;
+    callback hide-module(int);
+
+    public function reset-reorder() { pinned.reset-reorder(); }
+    public function cancel-drag() { pinned.cancel-drag(); }
+    public pure function height-for-columns(columns: int) -> length {
+        if !root.has-modules { return 0px; }
+        let count = (pinned.visible ? 1 : 0) + (frequent.visible ? 1 : 0) + (system.visible ? 1 : 0);
+        return root.modules-top + (count - 1) * root.module-gap + 18px
+            + pinned.height-for-columns(columns) + frequent.height-for-columns(columns) + system.height-for-columns(columns);
+    }
+    public function tile-left(group: int, index: int) -> length {
+        return group == 0 ? pinned.tile-left(index) : group == 1 ? frequent.tile-left(index) : system.tile-left(index);
+    }
+    public function tile-top(group: int, index: int) -> length {
+        return group == 0 ? pinned.y + pinned.tile-top(index) : group == 1 ? frequent.y + frequent.tile-top(index) : system.y + system.tile-top(index);
+    }
+    public function show-selection(index: int) {
+        let pinned-count = pinned.items.length;
+        let frequent-count = frequent.items.length;
+        if index < pinned-count {
+            root.ensure-visible(root.tile-top(0, index), pinned.tile-height);
+        } else if index < pinned-count + frequent-count {
+            root.ensure-visible(root.tile-top(1, index - pinned-count), frequent.tile-height);
+        } else if index < pinned-count + frequent-count + system.items.length {
+            root.ensure-visible(root.tile-top(2, index - pinned-count - frequent-count), system.tile-height);
+        }
+    }
+    public function icon-visible(group: int, index: int) -> bool {
+        if !root.visible || !(group == 0 ? pinned.visible : group == 1 ? frequent.visible : system.visible) { return false; }
+        let top = root.tile-top(group, index) + root.content-y;
+        return top + pinned.tile-height > 0px && top < root.height;
+    }
+    public function module-bounds(group: int) -> {x: length, y: length, width: length, height: length} {
+        let top = (group == 0 ? pinned.y : group == 1 ? frequent.y : system.y) + root.content-y;
+        let height = group == 0 ? pinned.height : group == 1 ? frequent.height : system.height;
+        return { x: root.absolute-position.x + 22px, y: root.absolute-position.y + max(0px, top),
+            width: pinned.width, height: max(0px, min(root.height, top + height) - max(0px, top)) };
+    }
+
+    reserve-scrollbar: true;
+    content-height: root.height-for-columns(root.columns);
+    changed content-height => { root.scroll-by(0px); }
+    changed height => { root.scroll-by(0px); }
+    Timer {
+        interval: 16ms;
+        running: pinned.drag-scroll != 0px;
+        triggered => { root.scroll-by(pinned.drag-scroll); }
+    }
+    home-body := Rectangle {
+        // An explicit origin keeps Flickable from centering a shorter home.
+        x: 0px; y: 0px;
+        width: root.visible-width;
+        height: root.content-height;
+        intro := Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: 98px;
+            Text { x: 24px; y: 25px; text: "VELO / 快速启动"; font-size: 9px; font-weight: 600; color: Theme.muted; letter-spacing: 1.8px; }
+            Text { x: 24px; y: 44px; text: "即刻，开启所想"; font-size: 23px; font-weight: 600; color: Theme.fg; }
+            Text { x: 185px; y: 44px; text: "."; font-size: 23px; font-weight: 600; color: Theme.accent; }
+            if root.business-enabled: ActionButton {
+                x: parent.width - 120px; y: 35px; width: 96px; height: 32px;
+                text: "+ 自定义项目"; show-shadow: true; enabled: !root.preview;
+                activated => { root.custom(); }
+            }
+            if root.business-enabled: ActionButton {
+                x: parent.width - 228px; y: 35px; width: 98px; height: 32px;
+                text: "启动组合"; enabled: !root.preview;
+                activated => { root.groups(); }
+            }
+        }
+        pinned := HomeSection {
+            x: 22px; y: root.modules-top; width: parent.width - 44px;
+            title: "固定项目"; items: root.show-pinned-projects ? root.pinned-items : [];
+            hint: root.business-enabled && root.pinned-items.length > 1 ? "长按拖动排序" : "";
+            columns: root.columns;
+            visible: self.items.length > 0;
+            interactive: !root.preview;
+            selected-id: root.selected-id; entered: root.entered;
+            reorder-enabled: root.reorder-enabled;
+            viewport-top: root.absolute-position.y;
+            viewport-bottom: root.absolute-position.y + root.height;
+            reordered(id, target) => { return root.reordered(id, target); }
+            hovered(id) => { root.hovered(id); }
+            chosen(id) => { root.chosen(id); }
+            context-menu(id) => { root.context-menu(id, false); }
+            pin-toggled(id) => { root.pin-toggled(id); }
+        }
+        frequent := HomeSection {
+            x: 22px; y: pinned.y + pinned.height + (pinned.visible ? root.module-gap : 0px); width: parent.width - 44px;
+            title: "常用项目"; hint: "根据使用习惯与项目来源排序";
+            empty-message: root.scanning ? "正在发现本机应用…" : "搜索应用，或拖入应用和文件夹。";
+            columns: root.columns;
+            visible: root.show-frequent-projects;
+            interactive: !root.preview;
+            items: self.visible ? root.frequent-items : [];
+            selected-id: root.selected-id; entered: root.entered;
+            hovered(id) => { root.hovered(id); }
+            chosen(id) => { root.chosen(id); }
+            context-menu(id) => { root.context-menu(id, true); }
+            pin-toggled(id) => { root.pin-toggled(id); }
+        }
+        system := HomeSection {
+            x: 22px;
+            y: frequent.y + frequent.height + (frequent.visible ? root.module-gap : 0px);
+            width: parent.width - 44px;
+            title: "系统快捷"; columns: root.columns;
+            visible: root.show-system-shortcuts;
+            interactive: !root.preview;
+            expandable: root.business-enabled && root.system-total-count > 12;
+            expanded: root.all-system-tools;
+            total-count: root.business-enabled ? root.system-total-count : root.system-items.length;
+            items: self.visible ? root.system-items : [];
+            selected-id: root.selected-id; entered: root.entered;
+            expansion-toggled => { root.expansion-toggled(); }
+            hovered(id) => { root.hovered(id); }
+            chosen(id) => { root.chosen(id); }
+            context-menu(id) => { root.context-menu(id, false); }
+            pin-toggled(id) => { root.pin-toggled(id); }
+        }
+        if root.preview && pinned.visible: ModuleTarget {
+            x: pinned.x - 6px; y: pinned.y - 6px; width: pinned.width + 12px; height: pinned.height + 12px;
+            title: pinned.title; enabled: root.enabled; hide => { root.hide-module(0); }
+        }
+        if root.preview && frequent.visible: ModuleTarget {
+            x: frequent.x - 6px; y: frequent.y - 6px; width: frequent.width + 12px; height: frequent.height + 12px;
+            title: frequent.title; enabled: root.enabled; hide => { root.hide-module(1); }
+        }
+        if root.preview && system.visible: ModuleTarget {
+            x: system.x - 6px; y: system.y - 6px; width: system.width + 12px; height: system.height + 12px;
+            title: system.title; enabled: root.enabled; hide => { root.hide-module(2); }
+        }
+    }
+}
+
+export component LauncherPreview inherits Rectangle {
+    in property <bool> enabled;
+    in property <bool> show-pinned-projects;
+    in property <bool> show-frequent-projects;
+    in property <bool> show-system-shortcuts;
+    in property <[LauncherItem]> pinned-items;
+    in property <[LauncherItem]> frequent-items;
+    in property <[LauncherItem]> system-items;
+    in property <int> system-total-count;
+    in property <int> item-count;
+    in property <bool> everything-enabled;
+    in property <bool> space-launch;
+    in property <bool> scanning;
+    in property <bool> all-system-tools;
+    out property <bool> search-only: !home.has-modules;
+    callback hide-module(int);
+    callback viewport-changed();
+
+    public function reset-scroll() { home.content-y = 0px; }
+    public pure function height-for-width(width: length) -> length {
+        return LauncherMetrics.height(home.height-for-columns(LauncherMetrics.columns(width)), root.search-only);
+    }
+    public function module-bounds(group: int) -> {x: length, y: length, width: length, height: length} {
+        return home.module-bounds(group);
+    }
+    public function icon-visible(group: int, index: int) -> bool {
+        return root.enabled && home.icon-visible(group, index);
+    }
+
+    changed height => { root.viewport-changed(); }
+    changed width => { root.viewport-changed(); }
+    clip: true;
+    border-radius: 12px;
+    SurfaceBackground { width: parent.width; height: parent.height; }
+    header := LauncherHeader {
+        x: 0px; y: 0px; width: parent.width;
+        business-enabled: true;
+        everything-enabled: root.everything-enabled;
+        interactive: false;
+        preview: true;
+        show-divider: !root.search-only;
+    }
+    home := LauncherHome {
+        x: 0px; y: header.height; width: parent.width; height: max(0px, parent.height - self.y - LauncherMetrics.footer-height);
+        enabled: root.enabled; visible: !root.search-only;
+        columns: LauncherMetrics.columns(root.width); entered: true; preview: true; business-enabled: true;
+        scanning: root.scanning; all-system-tools: root.all-system-tools;
+        show-pinned-projects: root.show-pinned-projects;
+        show-frequent-projects: root.show-frequent-projects;
+        show-system-shortcuts: root.show-system-shortcuts;
+        pinned-items: root.pinned-items; frequent-items: root.frequent-items; system-items: root.system-items;
+        system-total-count: root.system-total-count;
+        hide-module(group) => { root.hide-module(group); }
+        changed content-y => { root.viewport-changed(); }
+    }
+    if !root.search-only: LauncherFooter {
+        x: 0px; y: parent.height - self.height; width: parent.width;
+        interactive: false;
+        space-launch: root.space-launch;
+        status: root.scanning ? "正在更新索引…" : root.item-count + " 个应用就绪";
+        escape-label: "隐藏";
+    }
+    Rectangle { width: parent.width; height: parent.height; border-radius: parent.border-radius; border-width: 1px; border-color: Theme.window-border; }
+}

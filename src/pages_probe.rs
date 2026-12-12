@@ -1,8 +1,14 @@
 //! Opt-in component verification against a real isolated store. This exercises
 //! callbacks and persistence; it is deliberately not native keyboard/IME proof.
-use crate::{AppWindow, business_probe::QUERY, platform::windows::interaction};
+use crate::{
+    AppWindow,
+    business_probe::QUERY,
+    platform::windows::{geometry, interaction, window::NativeWindow},
+};
 use image::ImageEncoder;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::platform::Key;
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -12,6 +18,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 type Picture = (String, u32, u32, Vec<u8>);
+
+// Includes a stacked editor toolbar on a narrower display.
+const MAX_MINIMAL_EDITOR_HEIGHT: f32 = 435.0;
+const MAX_SEARCH_HEADER_HEIGHT: f32 = 80.0;
+
 pub struct Controller {
     app: slint::Weak<AppWindow>,
     timer: slint::Timer,
@@ -20,6 +31,11 @@ pub struct Controller {
     passed: Cell<bool>,
     restart: bool,
     selected: RefCell<slint::SharedString>,
+    full_layout_height: Cell<f32>,
+    partial_layout_height: Cell<f32>,
+    minimal_layout_height: Cell<f32>,
+    module_launcher_origin: Cell<Option<slint::PhysicalPosition>>,
+    minimal_launcher_origin: Cell<Option<slint::PhysicalPosition>>,
     manual: String,
     sender: RefCell<Option<SyncSender<Picture>>>,
     writer: RefCell<Option<JoinHandle<std::io::Result<()>>>>,
@@ -53,6 +69,11 @@ impl Controller {
             passed: Cell::new(false),
             restart,
             selected: RefCell::default(),
+            full_layout_height: Cell::default(),
+            partial_layout_height: Cell::default(),
+            minimal_layout_height: Cell::default(),
+            module_launcher_origin: Cell::default(),
+            minimal_launcher_origin: Cell::default(),
             manual,
             sender: RefCell::new(Some(sender)),
             writer: RefCell::new(Some(writer)),
@@ -108,6 +129,74 @@ impl Controller {
         app.window()
             .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
     }
+    fn setting_center(app: &AppWindow, name: &str) -> Result<(f32, f32), String> {
+        let bounds = app
+            .invoke_settings_geometry()
+            .iter()
+            .find(|control| control.name == name && control.width > 0.0 && control.height > 0.0)
+            .ok_or_else(|| format!("missing visible setting: {name}"))?;
+        let center = (
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        );
+        let size = app.window().size().to_logical(app.window().scale_factor());
+        if center.0 < 0.0 || center.0 >= size.width || center.1 < 0.0 || center.1 >= size.height {
+            return Err(format!("setting outside the window: {name}"));
+        }
+        Ok(center)
+    }
+    fn click_setting(app: &AppWindow, name: &str) -> Result<(), String> {
+        let (x, y) = Self::setting_center(app, name)?;
+        crate::interaction_probe::click(app, x, y);
+        Ok(())
+    }
+    fn window_height(app: &AppWindow) -> f32 {
+        app.window()
+            .size()
+            .to_logical(app.window().scale_factor())
+            .height
+    }
+    fn has_default_launcher_origin(app: &AppWindow) -> Result<bool, String> {
+        let work = app
+            .window()
+            .with_winit_window(|native| {
+                let RawWindowHandle::Win32(handle) = native.window_handle().ok()?.as_raw() else {
+                    return None;
+                };
+                geometry::launcher_work_area_for_window(NativeWindow::new(handle.hwnd.get()))
+            })
+            .flatten()
+            .ok_or("could not measure launcher work area")?;
+        let window = app.window();
+        let size = window.size();
+        let x = work.x + (work.width - size.width as i32) / 2;
+        let (top, minimum_height) = if app.get_home_has_modules() {
+            (work.height / 5, 160.0)
+        } else {
+            (
+                (work.height - size.height as i32) / 3,
+                app.get_launcher_header_height(),
+            )
+        };
+        let minimum_height = (minimum_height * window.scale_factor()).round() as i32;
+        let y = work.y + top.min((work.height - minimum_height).max(0));
+        Ok(window.position() == slint::PhysicalPosition::new(x, y))
+    }
+    fn layout_visibility(app: &AppWindow) -> [bool; 3] {
+        [
+            app.get_show_pinned_projects(),
+            app.get_show_frequent_projects(),
+            app.get_show_system_shortcuts(),
+        ]
+    }
+    fn layout_draft_visibility(app: &AppWindow) -> [bool; 3] {
+        let draft = app.get_settings_draft();
+        [
+            draft.show_pinned_projects,
+            draft.show_frequent_projects,
+            draft.show_system_shortcuts,
+        ]
+    }
     fn tick(&self) {
         let Some(app) = self.app.upgrade() else {
             self.timer.stop();
@@ -151,6 +240,10 @@ impl Controller {
                         "saved_cursor_monitor_setting_reloaded",
                     )?;
                     self.check(
+                        Self::layout_visibility(app) == [false; 3],
+                        "saved_minimal_layout_reloaded",
+                    )?;
+                    self.check(
                         app.get_result_items().row_data(0).is_some_and(|i| i.pinned),
                         "pin_survives_restart",
                     )?;
@@ -166,6 +259,12 @@ impl Controller {
                     app.invoke_item_chosen(app.get_selected_id());
                     self.stage.set(42);
                 } else {
+                    self.check(
+                        app.get_home_has_modules() && Self::has_default_launcher_origin(app)?,
+                        "module_launcher_uses_original_default_origin",
+                    )?;
+                    self.module_launcher_origin
+                        .set(Some(app.window().position()));
                     let selected = app.get_selected_id();
                     crate::interaction_probe::click(app, 6.0, 112.0);
                     self.check(
@@ -194,6 +293,10 @@ impl Controller {
                 app.set_dark_theme(false);
                 self.stage.set(10);
             }
+            10 if Self::setting_center(app, "show-on-cursor-monitor").is_err() => {
+                // Let Winit apply the settings resize before sending a pointer event.
+                app.invoke_layout_changed();
+            }
             stage @ 10..=23 => {
                 let tab = (stage - 10) % 7;
                 let dark = stage >= 17;
@@ -206,6 +309,10 @@ impl Controller {
                     format!("settings-{}-{tab}.png", if dark { "dark" } else { "light" }),
                 )?;
                 if tab == 0 && !dark {
+                    self.check(
+                        Some(app.window().position()) == self.module_launcher_origin.get(),
+                        "module_launcher_settings_keep_origin",
+                    )?;
                     let control = app
                         .invoke_settings_geometry()
                         .iter()
@@ -281,6 +388,10 @@ impl Controller {
                     app.get_show_on_cursor_monitor(),
                     "cursor_monitor_setting_applies_after_save",
                 )?;
+                self.check(
+                    Some(app.window().position()) == self.module_launcher_origin.get(),
+                    "module_launcher_settings_return_keeps_origin",
+                )?;
                 Self::query(app, "系统");
                 self.stage.set(25);
             }
@@ -291,6 +402,10 @@ impl Controller {
                 app.invoke_settings_save();
             }
             25 if app.get_result_items().row_count() > 6 && !app.get_scanning() => {
+                self.check(
+                    Some(app.window().position()) == self.module_launcher_origin.get(),
+                    "module_launcher_many_results_keep_origin",
+                )?;
                 Self::query(app, "");
                 self.check(
                     app.get_selected_id().is_empty(),
@@ -311,10 +426,23 @@ impl Controller {
                     "system_expansion_publishes_all_choices",
                 )?;
                 self.check(
+                    app.get_is_home()
+                        && Some(app.window().position()) == self.module_launcher_origin.get(),
+                    "module_launcher_home_and_system_expansion_keep_origin",
+                )?;
+                self.check(
                     app.get_selected_id().is_empty(),
                     "expanding_system_tools_leaves_home_unselected",
                 )?;
                 app.set_all_system_tools(false);
+                Self::query(app, QUERY);
+                self.stage.set(80);
+            }
+            80 if !app.get_is_home() && app.get_result_items().row_count() == 1 => {
+                self.check(
+                    Some(app.window().position()) == self.module_launcher_origin.get(),
+                    "module_launcher_few_results_keep_origin",
+                )?;
                 Self::query(app, "系统");
                 self.stage.set(51);
             }
@@ -435,6 +563,260 @@ impl Controller {
                 app.invoke_desktop_event(open);
                 app.invoke_desktop_event(open);
                 self.check(app.get_presented(), "tray_open_menu_always_shows")?;
+                app.invoke_show_appearance(false);
+                Self::query(app, QUERY);
+                app.set_dark_theme(false);
+                app.set_reduce_motion(true);
+                app.invoke_show_appearance(true);
+                app.set_settings_tab(2);
+                self.stage.set(60);
+            }
+            60 | 67 if Self::setting_center(app, "layout-open").is_err() => {
+                app.invoke_layout_changed();
+            }
+            60 => {
+                self.check(
+                    Self::layout_draft_visibility(app) == [true; 3],
+                    "legacy_settings_keep_home_sections_visible",
+                )?;
+                Self::click_setting(app, "layout-open")?;
+                self.stage.set(61);
+            }
+            61 if Self::setting_center(app, "layout-module-0").is_err() => {
+                app.invoke_layout_changed();
+            }
+            61 => {
+                self.picture(app, "layout-editor-full-light.png".into())?;
+                let (x, y) = Self::setting_center(app, "layout-module-0")?;
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(x, y),
+                    });
+                self.stage.set(73);
+            }
+            73 => {
+                self.picture(app, "layout-editor-hover-light.png".into())?;
+                app.set_dark_theme(true);
+                self.stage.set(74);
+            }
+            74 => {
+                self.picture(app, "layout-editor-hover-dark.png".into())?;
+                self.full_layout_height.set(Self::window_height(app));
+                app.set_dark_theme(false);
+                Self::click_setting(app, "layout-module-0")?;
+                self.check(
+                    Self::layout_draft_visibility(app) == [false, true, true]
+                        && Self::layout_visibility(app) == [true; 3],
+                    "layout_click_hides_only_pinned_in_draft",
+                )?;
+                self.stage.set(62);
+            }
+            62 => {
+                Self::click_setting(app, "layout-module-1")?;
+                self.check(
+                    Self::layout_draft_visibility(app) == [false, false, true],
+                    "layout_click_hides_frequent",
+                )?;
+                self.stage.set(63);
+            }
+            63 if Self::window_height(app)
+                <= app
+                    .invoke_layout_height_for_width(app.get_viewport_width())
+                    .min(self.full_layout_height.get())
+                    + 1.0 =>
+            {
+                self.partial_layout_height.set(Self::window_height(app));
+                let preferred = app.invoke_layout_height_for_width(app.get_viewport_width());
+                self.check(
+                    self.partial_layout_height.get() <= self.full_layout_height.get() + 1.0
+                        && (preferred + 1.0 >= self.full_layout_height.get()
+                            || self.partial_layout_height.get() + 1.0
+                                < self.full_layout_height.get()),
+                    "layout_editor_fits_partial_preview",
+                )?;
+                self.picture(app, "layout-editor-partial-light.png".into())?;
+                Self::click_setting(app, "layout-module-2")?;
+                self.check(
+                    Self::layout_draft_visibility(app) == [false; 3],
+                    "layout_click_hides_system_shortcuts",
+                )?;
+                self.stage.set(64);
+            }
+            64 if Self::window_height(app) <= MAX_MINIMAL_EDITOR_HEIGHT => {
+                self.minimal_layout_height.set(Self::window_height(app));
+                self.check(
+                    self.minimal_layout_height.get() <= self.partial_layout_height.get() + 1.0,
+                    "layout_editor_fits_minimal_preview",
+                )?;
+                self.picture(app, "layout-editor-minimal-light.png".into())?;
+                Self::click_setting(app, "layout-toggle-1")?;
+                self.check(
+                    Self::layout_draft_visibility(app) == [false, true, false],
+                    "layout_restores_individual_module",
+                )?;
+                self.stage.set(75);
+            }
+            75 => {
+                Self::click_setting(app, "layout-restore")?;
+                self.check(
+                    Self::layout_draft_visibility(app) == [true; 3],
+                    "layout_restores_default_modules",
+                )?;
+                self.stage.set(76);
+            }
+            76 if Self::window_height(app) + 1.0 >= self.full_layout_height.get() => {
+                // A short work area can cap multiple layouts at the same native height.
+                self.check(
+                    self.full_layout_height.get() <= MAX_MINIMAL_EDITOR_HEIGHT
+                        || Self::window_height(app) > self.minimal_layout_height.get(),
+                    "layout_editor_grows_when_modules_return",
+                )?;
+                Self::click_setting(app, "layout-minimal")?;
+                self.check(
+                    Self::layout_draft_visibility(app) == [false; 3],
+                    "layout_minimal_preset_updates_draft",
+                )?;
+                Self::key(app, Key::Escape);
+                self.stage.set(65);
+            }
+            65 if Self::setting_center(app, "layout-open").is_ok() => {
+                self.check(
+                    app.get_appearance_open()
+                        && !app.get_layout_editing()
+                        && Self::layout_draft_visibility(app) == [false; 3],
+                    "layout_escape_returns_to_appearance_with_draft",
+                )?;
+                Self::click_setting(app, "layout-open")?;
+                self.stage.set(77);
+            }
+            77 if Self::window_height(app) <= MAX_MINIMAL_EDITOR_HEIGHT => {
+                Self::click_setting(app, "cancel")?;
+                self.check(
+                    !app.get_appearance_open() && Self::layout_visibility(app) == [true; 3],
+                    "layout_cancel_keeps_committed_home",
+                )?;
+                self.stage.set(66);
+            }
+            66 => {
+                app.invoke_show_appearance(true);
+                self.check(
+                    Self::layout_draft_visibility(app) == [true; 3],
+                    "layout_reopen_discards_cancelled_draft",
+                )?;
+                self.stage.set(67);
+            }
+            67 => {
+                Self::click_setting(app, "layout-open")?;
+                self.stage.set(68);
+            }
+            68 => {
+                Self::click_setting(app, "layout-minimal")?;
+                self.stage.set(78);
+            }
+            78 if Self::window_height(app) <= MAX_MINIMAL_EDITOR_HEIGHT => {
+                Self::click_setting(app, "save")?;
+                self.stage.set(69);
+            }
+            69 if !app.get_management_busy() && !app.get_appearance_open() => {
+                self.check(
+                    Self::layout_visibility(app) == [false; 3] && app.get_input_text() == QUERY,
+                    "layout_save_keeps_current_query",
+                )?;
+                Self::query(app, "");
+                self.stage.set(70);
+            }
+            70 if Self::window_height(app) <= MAX_SEARCH_HEADER_HEIGHT => {
+                self.check(
+                    app.get_search_only_home()
+                        && app.get_input_has_focus()
+                        && Self::window_height(app) >= 78.0,
+                    "empty_query_compacts_live_home_with_focused_search",
+                )?;
+                Self::key(app, Key::DownArrow);
+                self.check(
+                    app.get_selected_id().is_empty(),
+                    "minimal_layout_skips_hidden_tiles_in_navigation",
+                )?;
+                self.check(
+                    Some(app.window().position()) == self.module_launcher_origin.get(),
+                    "saving_minimal_layout_keeps_current_origin",
+                )?;
+                app.invoke_hide_requested();
+                // The next tick reopens the window with the saved layout.
+                self.stage.set(81);
+            }
+            81 if Self::window_height(app) <= MAX_SEARCH_HEADER_HEIGHT => {
+                self.check(
+                    Self::has_default_launcher_origin(app)?,
+                    "minimal_launcher_uses_compact_default_origin",
+                )?;
+                self.picture(app, "layout-launcher-minimal-light.png".into())?;
+                self.minimal_launcher_origin
+                    .set(Some(app.window().position()));
+                Self::query(app, QUERY);
+                self.stage.set(71);
+            }
+            71 if !app.get_is_home()
+                && app.get_result_items().row_count() == 1
+                && Self::window_height(app) >= 160.0 =>
+            {
+                self.check(
+                    Some(app.window().position()) == self.minimal_launcher_origin.get(),
+                    "minimal_launcher_few_results_keep_origin",
+                )?;
+                self.check(
+                    app.get_result_items()
+                        .row_data(0)
+                        .is_some_and(|item| item.pinned),
+                    "minimal_layout_search_expands_and_retains_pins",
+                )?;
+                Self::query(app, "系统");
+                self.stage.set(72);
+            }
+            72 if app.get_result_items().row_count() > 6 => {
+                self.check(
+                    Some(app.window().position()) == self.minimal_launcher_origin.get(),
+                    "minimal_launcher_many_results_keep_origin",
+                )?;
+                self.picture(app, "layout-launcher-search-light.png".into())?;
+                self.check(true, "hidden_system_shortcuts_remain_searchable")?;
+                Self::query(app, "");
+                self.stage.set(79);
+            }
+            79 if Self::window_height(app) <= MAX_SEARCH_HEADER_HEIGHT => {
+                self.check(
+                    Some(app.window().position()) == self.minimal_launcher_origin.get(),
+                    "minimal_launcher_clear_keeps_origin",
+                )?;
+                // Hit the outer edge of the standalone settings button in the full header.
+                let width = app
+                    .window()
+                    .size()
+                    .to_logical(app.window().scale_factor())
+                    .width;
+                crate::interaction_probe::click(app, width - 22.0, 51.0);
+                self.check(
+                    app.get_appearance_open(),
+                    "minimal_home_keeps_settings_button",
+                )?;
+                self.stage.set(82);
+            }
+            82 if Self::window_height(app) > MAX_SEARCH_HEADER_HEIGHT => {
+                self.check(
+                    app.get_appearance_open()
+                        && Some(app.window().position()) == self.minimal_launcher_origin.get(),
+                    "minimal_launcher_settings_expand_downward",
+                )?;
+                Self::click_setting(app, "layout-back")?;
+                self.stage.set(83);
+            }
+            83 if Self::window_height(app) <= MAX_SEARCH_HEADER_HEIGHT => {
+                self.check(
+                    app.get_search_only_home()
+                        && !app.get_appearance_open()
+                        && Some(app.window().position()) == self.minimal_launcher_origin.get(),
+                    "minimal_launcher_settings_return_keeps_origin",
+                )?;
                 self.complete(app);
             }
             40 => {

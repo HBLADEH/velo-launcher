@@ -7,6 +7,7 @@ export struct ContextMenuEntry {
     enabled: bool,
     separator-before: bool,
     primary: bool,
+    destructive: bool,
 }
 
 component ContextIcon inherits Rectangle {
@@ -76,6 +77,10 @@ export component ContextMenuWindow inherits Window {
     private property <length> heading-height: root.subject-title == "" ? 0px : 42px;
     private property <length> natural-height: 2 * root.inset + root.heading-height
         + root.entries.length * root.row-height + root.separator-count * root.separator-height;
+    private property <color> row-hover: root.dark ? #484848 : Theme.hover;
+    private property <color> row-selected: root.dark ? #505050 : Theme.selected;
+    private property <color> danger-hover: root.dark ? #4d3037 : #fbe8ea;
+    private property <color> danger-selected: root.dark ? #5c3540 : #f8dce1;
     private property <int> active: -1;
     private property <bool> keyboard-active;
     private property <float> progress: root.presented ? 1 : 0;
@@ -235,7 +240,10 @@ export component ContextMenuWindow inherits Window {
                             }
 
                             row := FocusScope {
-                                private property <bool> focused: root.keyboard-active && root.active == index;
+                                private property <bool> focused: entry.enabled && root.keyboard-active && root.active == index;
+                                private property <bool> pressed-or-focused: entry.enabled && (touch.pressed || self.focused);
+                                private property <bool> hovered: entry.enabled && !root.keyboard-active && touch.has-hover;
+                                private property <bool> danger-active: entry.destructive && (self.pressed-or-focused || self.hovered);
                                 y: entry.separator-before ? root.separator-height : 0px;
                                 width: parent.width;
                                 height: root.row-height;
@@ -257,8 +265,10 @@ export component ContextMenuWindow inherits Window {
                                     height: parent.height;
                                     border-radius: 8px;
                                     border-width: row.focused ? 1px : 0px;
-                                    border-color: Theme.accent;
-                                    background: touch.pressed || row.focused ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+                                    border-color: entry.destructive ? Theme.danger-ink : Theme.accent;
+                                    background: row.pressed-or-focused ? (entry.destructive ? root.danger-selected : root.row-selected)
+                                        : row.hovered ? (entry.destructive ? root.danger-hover : root.row-hover)
+                                        : transparent;
                                 }
                                 ContextIcon {
                                     x: 10px;
@@ -267,6 +277,7 @@ export component ContextMenuWindow inherits Window {
                                     height: 16px;
                                     icon-key: entry.icon-key;
                                     ink: !entry.enabled ? Theme.field.mix(Theme.muted, 0.26)
+                                        : row.danger-active ? Theme.danger-ink
                                         : entry.primary || row.focused ? Theme.accent : Theme.muted;
                                 }
                                 Text {
@@ -274,7 +285,8 @@ export component ContextMenuWindow inherits Window {
                                     width: max(0px, parent.width - self.x - 9px);
                                     height: parent.height;
                                     text: entry.label;
-                                    color: entry.enabled ? Theme.fg : Theme.field.mix(Theme.muted, 0.1);
+                                    color: !entry.enabled ? Theme.field.mix(Theme.muted, 0.1)
+                                        : row.danger-active ? Theme.danger-ink : Theme.fg;
                                     font-size: 13px;
                                     font-weight: entry.primary ? 650 : 400;
                                     overflow: elide;
