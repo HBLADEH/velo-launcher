@@ -1,12 +1,12 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.9 release candidate pending Windows desktop verification and license review.",
+  "Scope": "Velo 0.13.9 passed Windows 11 x64 desktop verification and license review for both renderers. System installer acceptance retains the v0.13.4 guest scope.",
   "Evidence": "docs/baselines/2026-12-12-v0.13.9/README.md",
   "LicenseReview": "docs/baselines/2026-12-12-v0.13.9/README.md",
   "ReleaseTag": "v0.13.9",
-  "G4Passed": false,
-  "RedistributionCleared": false,
+  "G4Passed": true,
+  "RedistributionCleared": true,
   "PublicReleaseApproved": true,
   "Approval": "Repository owner requested pushing Velo v0.13.9 on 2026-12-12 (Asia/Shanghai).",
   "ReleaseEvidence": "docs/baselines/2026-12-12-v0.13.9/README.md"
