@@ -250,16 +250,23 @@ pub fn prepare_frame(native: NativeWindow) -> io::Result<()> {
     Ok(())
 }
 
-pub fn set_passive(native: NativeWindow, passive: bool) -> io::Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Activation {
+    Normal,
+    NoActivate,
+    ClickThrough,
+}
+
+pub fn set_activation(native: NativeWindow, mode: Activation) -> io::Result<()> {
     let hwnd = native.hwnd();
     // SAFETY: updating subclass data and extended styles happens on the owning thread.
     unsafe {
-        if SetWindowSubclass(hwnd, Some(workspace_frame), 0, usize::from(passive)) == 0 {
-            return Err(io::Error::other("Workspace activation policy unavailable"));
+        if SetWindowSubclass(hwnd, Some(workspace_frame), 0, mode as usize) == 0 {
+            return Err(io::Error::other("Popup activation policy unavailable"));
         }
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let no_activate = WS_EX_NOACTIVATE as isize;
-        let desired = if passive {
+        let desired = if mode != Activation::Normal {
             style | no_activate
         } else {
             style & !no_activate
@@ -287,7 +294,7 @@ unsafe extern "system" fn workspace_frame(
         // SAFETY: WM_STYLECHANGING carries a writable STYLESTRUCT for this call.
         unsafe { (*(lparam as *mut STYLESTRUCT)).styleNew &= !WS_CAPTION };
     }
-    if data != 0 {
+    if data != Activation::Normal as usize {
         match message {
             WM_STYLECHANGING if wparam as i32 == GWL_EXSTYLE && lparam != 0 => {
                 // SAFETY: the style change belongs to this HWND until the callback returns.
@@ -299,7 +306,9 @@ unsafe extern "system" fn workspace_frame(
                 // SAFETY: WINDOWPOS is writable for WM_WINDOWPOSCHANGING.
                 unsafe { (*(lparam as *mut WINDOWPOS)).flags |= SWP_NOACTIVATE };
             }
-            WM_NCHITTEST => return HTTRANSPARENT as LRESULT,
+            WM_NCHITTEST if data == Activation::ClickThrough as usize => {
+                return HTTRANSPARENT as LRESULT;
+            }
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
             _ => {}
         }

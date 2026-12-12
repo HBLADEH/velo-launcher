@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use super::{
     geometry,
     instance::{self, Identity, wide},
+    tray_overflow::TrayMenuRequest,
 };
 
 const TRAY_MESSAGE: u32 = WM_APP + 20;
@@ -89,7 +90,7 @@ struct Context {
     added: Cell<bool>,
     retries: Cell<u32>,
     press: Arc<Mutex<TrayPress>>,
-    menu_request: Arc<Mutex<Option<geometry::Bounds>>>,
+    menu_request: Arc<Mutex<Option<TrayMenuRequest>>>,
     taskbar_created: u32,
     activate: u32,
 }
@@ -200,9 +201,12 @@ impl Context {
         let notify = pending.replace(anchor).is_none();
         drop(pending);
         if notify {
-            // SAFETY: The shell callback runs on the tray HWND's owner thread.
-            // Claim foreground here while handling Explorer's input gesture.
-            unsafe { SetForegroundWindow(hwnd) };
+            // Taking the foreground here deactivates Explorer's overflow
+            // flyout before the UI thread can show a non-activating menu.
+            if anchor.overflow.is_none() {
+                // SAFETY: The shell callback runs on the tray HWND's owner thread.
+                unsafe { SetForegroundWindow(hwnd) };
+            }
             (self.callback)(Event::MenuRequested);
         }
     }
@@ -220,30 +224,25 @@ fn tray_icon_rect(hwnd: HWND) -> Option<RECT> {
     (unsafe { Shell_NotifyIconGetRect(&id, &mut rect) } >= 0).then_some(rect)
 }
 
-fn tray_menu_anchor(hwnd: HWND, coordinates: WPARAM) -> Option<geometry::Bounds> {
-    if let Some(rect) = tray_icon_rect(hwnd) {
-        return Some(geometry::Bounds {
-            x: rect.left,
-            y: rect.top,
-            width: rect.right - rect.left,
-            height: rect.bottom - rect.top,
-        });
-    }
+fn tray_menu_anchor(hwnd: HWND, coordinates: WPARAM) -> Option<TrayMenuRequest> {
+    let icon = tray_icon_rect(hwnd).filter(|r| r.right > r.left && r.bottom > r.top);
     // NOTIFYICON_VERSION_4 packs two signed screen coordinates into wParam.
     let mut point = POINT {
         x: i32::from(coordinates as i16),
         y: i32::from((coordinates >> 16) as i16),
     };
     // SAFETY: point is a writable output when the notification has no position.
-    if point.x == -1 && point.y == -1 && unsafe { GetCursorPos(&mut point) } == 0 {
-        return None;
+    if point.x == -1 && point.y == -1 {
+        if let Some(rect) = icon {
+            point = POINT {
+                x: rect.left,
+                y: rect.top,
+            };
+        } else if unsafe { GetCursorPos(&mut point) } == 0 {
+            return None;
+        }
     }
-    Some(geometry::Bounds {
-        x: point.x,
-        y: point.y,
-        width: 0,
-        height: 0,
-    })
+    Some(TrayMenuRequest::locate(icon, point))
 }
 
 unsafe extern "system" fn procedure(
@@ -394,7 +393,7 @@ fn create_icon(size: i32) -> Result<HICON, String> {
 
 pub struct Service {
     hwnd: isize,
-    menu_request: Arc<Mutex<Option<geometry::Bounds>>>,
+    menu_request: Arc<Mutex<Option<TrayMenuRequest>>>,
     press: Arc<Mutex<TrayPress>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -526,7 +525,7 @@ impl Service {
             .is_ok_and(|request| request.is_some())
     }
 
-    pub fn take_menu_request(&self) -> Option<geometry::Bounds> {
+    pub fn take_menu_request(&self) -> Option<TrayMenuRequest> {
         self.menu_request.lock().ok()?.take()
     }
 }
@@ -708,7 +707,7 @@ mod tests {
         );
         assert!(service.menu_pending());
         let anchor = service.take_menu_request().unwrap();
-        assert!(anchor.width >= 0 && anchor.height >= 0);
+        assert!(anchor.bounds.width >= 0 && anchor.bounds.height >= 0);
         assert!(!service.menu_pending());
         assert!(received.try_recv().is_err());
         unsafe {

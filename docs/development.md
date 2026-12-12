@@ -48,6 +48,17 @@ $veloEnvironment = Initialize-VeloRustEnvironment
 cargo build --release --locked --no-default-features --features renderer-software
 ```
 
+### 托盘右键菜单复验
+
+加载上面的原生环境后，在可获得前台焦点的 Windows 桌面上运行以下专项。测试用独立窗口模拟隐藏图标面板，检查菜单悬停、点击、键盘选择、Esc 和面板关闭。测试只向自己的窗口分发输入。
+
+```powershell
+cargo test --locked --no-default-features --features renderer-software --bin velo-slint tray_overflow_menu_preserves -- --ignored
+cargo test --locked --no-default-features --features renderer-femtovg --bin velo-slint tray_overflow_menu_preserves -- --ignored
+```
+
+在真实通知区复验时，展开“显示隐藏的图标”，右键 Velo，移动到“设置…”并停留。面板应保持展开，菜单项应高亮。按 Esc 取消，再右键选择“设置…”确认能打开设置。另测点击菜单外部、切换窗口和主动收起面板，确认菜单随之关闭。图标常驻任务栏时也应能正常选择和取消。
+
 ### 启动器跨屏呼出
 
 用独立预览在同一个进程中测试。隐藏启动器后将鼠标移到另一块屏幕，再用预览热键呼出。关闭「在鼠标所在屏幕呼出」时检查窗口仍在原屏。开启并保存后，两个方向都要检查窗口落在鼠标所在屏幕的工作区，搜索框可直接输入，隐藏前的搜索或设置仍在。拖动窗口后在同屏重新呼出，检查拖动位置。若两屏缩放不同，检查往返后的窗口尺寸及文字显示。开启「全屏时禁止快捷键呼出」时，前台全屏应用应继续获得焦点。

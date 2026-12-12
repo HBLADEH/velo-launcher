@@ -8,10 +8,15 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{CloseRequestResponse, ComponentHandle, Image, Model, PhysicalPosition, PhysicalSize};
 use velo_slint::platform::windows::{
-    context_menu as native, geometry::Bounds, window::NativeWindow,
+    context_menu as native,
+    tray_overflow::{MenuKeys, TrayMenuRequest, TrayOverflow},
+    window::NativeWindow,
 };
 
 use crate::{AppWindow, ContextMenuEntry, ContextMenuWindow, business};
+
+#[cfg(test)]
+mod tests;
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
@@ -86,6 +91,7 @@ impl Menu {
 pub struct Anchor {
     location: AnchorLocation,
     keyboard: bool,
+    overflow: Option<TrayOverflow>,
 }
 
 enum AnchorLocation {
@@ -98,6 +104,7 @@ impl Anchor {
         Self {
             location: AnchorLocation::Screen(native::Anchor::cursor()),
             keyboard: false,
+            overflow: None,
         }
     }
 
@@ -105,6 +112,7 @@ impl Anchor {
         Self {
             location: AnchorLocation::Control(x, y, height, align_right),
             keyboard: true,
+            overflow: None,
         }
     }
 
@@ -142,13 +150,14 @@ impl Anchor {
         }
     }
 
-    pub fn tray(bounds: Bounds) -> Self {
+    pub fn tray(request: TrayMenuRequest) -> Self {
         Self {
             location: AnchorLocation::Screen(Some(native::Anchor {
-                bounds,
+                bounds: request.bounds,
                 alignment: native::Alignment::Tray,
             })),
             keyboard: true,
+            overflow: request.overflow,
         }
     }
 
@@ -173,7 +182,8 @@ struct Session {
     launcher: Option<NativeWindow>,
     // The tray HWND can be foreground while the UI-loop request is queued.
     previous_foreground: isize,
-    attached: bool,
+    overflow_watch: slint::Timer,
+    menu_keys: RefCell<Option<MenuKeys>>,
 }
 
 pub fn active_ticket() -> Option<u64> {
@@ -197,10 +207,42 @@ pub fn update_actions(ticket: u64, entries: [(i32, bool); 2]) {
 }
 
 impl Session {
+    fn show(&self) -> bool {
+        if let Err(error) = self.view.show() {
+            eprintln!("event=context_menu_error operation=show error={error}");
+            self.finish(-1, true);
+            return false;
+        }
+        true
+    }
+
+    fn watch_overflow(self: &Rc<Self>, panel: TrayOverflow, hwnd: NativeWindow) {
+        match panel.route_keys(hwnd) {
+            Ok(keys) => *self.menu_keys.borrow_mut() = keys,
+            Err(error) => eprintln!("event=context_menu_error operation=keys error={error}"),
+        }
+        // A non-activating popup won't get Focused(false) when the user
+        // leaves Explorer or clicks another icon inside the same flyout.
+        let weak = Rc::downgrade(self);
+        self.overflow_watch.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(30),
+            move || {
+                if panel.should_dismiss(hwnd)
+                    && let Some(session) = weak.upgrade()
+                {
+                    session.finish(0, false);
+                }
+            },
+        );
+    }
+
     fn finish(&self, action: i32, restore: bool) {
         let Some(completion) = self.completion.take() else {
             return;
         };
+        self.overflow_watch.stop();
+        self.menu_keys.take();
         let restore_launcher = restore
             && (self.native.get().is_some_and(native::exact_foreground)
                 || native::foreground() as isize == self.previous_foreground);
@@ -259,6 +301,7 @@ pub fn open(
     }
     let launcher = business::owner(app).map(NativeWindow::new);
     let keyboard = anchor.keyboard;
+    let overflow = anchor.overflow;
     let Some(anchor) = anchor.resolve(launcher) else {
         return false;
     };
@@ -268,6 +311,9 @@ pub fn open(
     let scale = dpi as f32 / 96.0;
     let px = move |dip: f32| (dip * scale).round() as i32;
     let attached = !matches!(anchor.alignment, native::Alignment::Tray);
+    if overflow.is_some_and(|panel| !panel.active()) {
+        return false;
+    }
 
     CREATING.set(true);
     let view = ContextMenuWindow::new();
@@ -346,8 +392,9 @@ pub fn open(
         view,
         completion: Cell::new(Some(Box::new(completion))),
         native: Cell::new(None),
-        launcher,
-        attached,
+        launcher: launcher.filter(|_| overflow.is_none()),
+        overflow_watch: slint::Timer::default(),
+        menu_keys: RefCell::new(None),
         previous_foreground: native::foreground() as isize,
     });
     let weak = Rc::downgrade(&session);
@@ -368,7 +415,8 @@ pub fn open(
         .view
         .window()
         .on_winit_window_event(move |_, event| {
-            if matches!(event, WindowEvent::Focused(false))
+            if overflow.is_none()
+                && matches!(event, WindowEvent::Focused(false))
                 && weak
                     .upgrade()
                     .is_some_and(|session| session.native.get().is_some())
@@ -390,9 +438,8 @@ pub fn open(
         app.invoke_suspend_input();
     }
     CURRENT.with_borrow_mut(|current| *current = Some(session.clone()));
-    if let Err(error) = session.view.show() {
-        eprintln!("event=context_menu_error operation=show error={error}");
-        session.finish(-1, true);
+    // An overflow menu must acquire its non-activating style before first show.
+    if overflow.is_none() && !session.show() {
         return true;
     }
     let weak = Rc::downgrade(&session);
@@ -417,9 +464,10 @@ pub fn open(
                 return;
             };
             let foreground = native::foreground() as isize;
-            if foreground != session.previous_foreground
-                && !native::exact_foreground(hwnd)
-                && !session.launcher.is_some_and(NativeWindow::active)
+            if overflow.is_some_and(|panel| !panel.active())
+                || (foreground != session.previous_foreground
+                    && !native::exact_foreground(hwnd)
+                    && !session.launcher.is_some_and(NativeWindow::active))
             {
                 session.finish(0, false);
                 return;
@@ -428,21 +476,30 @@ pub fn open(
             session.view.window().set_size(size);
             if let Err(error) = native::prepare(
                 hwnd,
-                session.launcher.filter(|_| session.attached),
+                session.launcher.filter(|_| attached),
                 opaque.then_some((bounds, px(24.0))),
+                overflow.is_some(),
             ) {
                 eprintln!("event=context_menu_error operation=prepare error={error}");
                 session.finish(-1, true);
                 return;
             }
             session.native.set(Some(hwnd));
-            session.view.set_presented(true);
-            hwnd.activate();
-            if native::exact_foreground(hwnd) {
-                session.view.invoke_focus_menu();
-            } else {
-                session.finish(-1, false);
+            if let Some(panel) = overflow {
+                if !session.show() {
+                    return;
+                }
+                session.watch_overflow(panel, hwnd);
             }
+            session.view.set_presented(true);
+            if overflow.is_none() {
+                hwnd.activate();
+                if !native::exact_foreground(hwnd) {
+                    session.finish(-1, false);
+                    return;
+                }
+            }
+            session.view.invoke_focus_menu();
         });
     });
     if let Err(error) = started {

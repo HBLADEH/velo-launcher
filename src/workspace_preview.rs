@@ -510,7 +510,14 @@ impl Controller {
         }
         let scene = self.dual.scene.borrow().clone().ok_or("工作台视图不可用")?;
         let pad = scene.is_pad();
-        workspace::set_passive(native, pad)?;
+        workspace::set_activation(
+            native,
+            if pad {
+                workspace::Activation::ClickThrough
+            } else {
+                workspace::Activation::Normal
+            },
+        )?;
         geometry::apply_layout(native, layout)?;
         self.update_region(native)?;
         if Foreground::current() != trigger.foreground {

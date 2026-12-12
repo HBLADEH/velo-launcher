@@ -14,6 +14,7 @@ pub mod preferences;
 pub mod processes;
 pub mod shell;
 pub mod system_tools;
+pub mod tray_overflow;
 pub mod updater;
 pub mod window;
 pub mod workspace;

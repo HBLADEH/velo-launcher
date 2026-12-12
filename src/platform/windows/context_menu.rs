@@ -123,6 +123,7 @@ pub fn prepare(
     popup: NativeWindow,
     owner: Option<NativeWindow>,
     shape: Option<(Bounds, i32)>,
+    keep_foreground: bool,
 ) -> io::Result<()> {
     // SAFETY: both handles, when present, are UI-thread Slint top-level HWNDs.
     unsafe {
@@ -133,6 +134,9 @@ pub fn prepare(
         );
     }
     super::workspace::prepare_frame(popup)?;
+    if keep_foreground {
+        super::workspace::set_activation(popup, super::workspace::Activation::NoActivate)?;
+    }
     if let Some((bounds, diameter)) = shape {
         // SAFETY: the HWND is live. SetWindowRgn takes ownership on success.
         unsafe {
