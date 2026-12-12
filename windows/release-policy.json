@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.7 passed Windows 11 x64 desktop verification and license review for both renderers. The Software portable build passed per-user Scoop installation, two simulated upgrades, and uninstall/reinstall with data retention. The existing system installer retains the v0.13.4 guest acceptance scope.",
-  "Evidence": "docs/baselines/2026-12-10-v0.13.7/README.md",
-  "LicenseReview": "docs/baselines/2026-12-10-v0.13.7/README.md",
-  "ReleaseTag": "v0.13.7",
-  "G4Passed": true,
-  "RedistributionCleared": true,
+  "Scope": "Velo 0.13.9 release candidate pending Windows desktop verification and license review.",
+  "Evidence": "docs/baselines/2026-12-12-v0.13.9/README.md",
+  "LicenseReview": "docs/baselines/2026-12-12-v0.13.9/README.md",
+  "ReleaseTag": "v0.13.9",
+  "G4Passed": false,
+  "RedistributionCleared": false,
   "PublicReleaseApproved": true,
-  "Approval": "Repository owner requested pushing the next release tag on 2026-12-10 (Asia/Shanghai).",
-  "ReleaseEvidence": "docs/baselines/2026-12-10-v0.13.7/README.md"
+  "Approval": "Repository owner requested pushing Velo v0.13.9 on 2026-12-12 (Asia/Shanghai).",
+  "ReleaseEvidence": "docs/baselines/2026-12-12-v0.13.9/README.md"
 }
