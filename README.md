@@ -19,6 +19,9 @@
   <a href="CONTRIBUTING.md">参与贡献</a> ·
   <a href="https://github.com/HBLADEH/velo-launcher/issues">问题反馈</a>
 </p>
+<p align="center">
+  <a href="https://qm.qq.com/q/exjnqf7PuU">加入 QQ 交流群（953682831）</a>
+</p>
 
 Velo 是一款面向 **Windows 10 / 11 x64** 的中文应用启动器，使用 **Rust + Slint** 构建。按下 `Alt+Space`，输入应用名称、拼音或首字母，再按 `Enter` 启动；常用应用、首页固定项与 Windows 系统快捷集中在一个窗口中。
 
