@@ -28,13 +28,7 @@ pub fn discover() -> Result<Vec<AppItem>> {
         .collect();
     let env = Environment {
         windows: &windows,
-        build: preferences::string(
-            Root::Machine,
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            "CurrentBuildNumber",
-        )
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0),
+        build: preferences::windows_build(),
         settings: preferences::string(Root::Classes, "ms-settings", "URL Protocol").is_some(),
         policies: &policies,
     };

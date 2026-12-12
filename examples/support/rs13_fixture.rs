@@ -277,7 +277,9 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
         directories: r"C:\VeloFixture\apps".into(),
         refresh: "30".into(),
         updates: false,
+        telemetry_enabled: true,
     });
+    app.set_telemetry_hint("默认开启。开发和预览模式不会上报。".into());
     app.set_pinned_items(items(0..2));
     app.set_frequent_items(items(2..5));
     app.set_system_items(items(5..8));

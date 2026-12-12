@@ -49,6 +49,7 @@ fn new_config_enables_cursor_monitor() {
     let bytes = fs::read(directory.path().join("config.json")).unwrap();
     let saved: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(saved["show_on_cursor_monitor"], true);
+    assert_eq!(saved["telemetry_enabled"], true);
 }
 
 #[test]
@@ -68,6 +69,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         assert!(data.config.snapshot().unwrap().show_pinned_projects);
         assert!(data.config.snapshot().unwrap().show_frequent_projects);
         assert!(data.config.snapshot().unwrap().show_system_shortcuts);
+        assert!(data.config.snapshot().unwrap().telemetry_enabled);
         assert_eq!(data.config.snapshot().unwrap().search.history_weight, 1.0);
         assert!(!data.config.snapshot().unwrap().everything.enabled);
     }
@@ -81,6 +83,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
             next.show_pinned_projects = false;
             next.show_frequent_projects = false;
             next.show_system_shortcuts = false;
+            next.telemetry_enabled = false;
             Ok(next)
         })
         .unwrap();
@@ -103,6 +106,8 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
     assert!(!reopened.show_pinned_projects);
     assert!(!reopened.show_frequent_projects);
     assert!(!reopened.show_system_shortcuts);
+    assert!(!reopened.telemetry_enabled);
+    assert!(reopened.auto_check_updates);
 }
 
 #[test]

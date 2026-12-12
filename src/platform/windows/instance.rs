@@ -147,6 +147,10 @@ impl Identity {
         matches!(self.mode, Mode::Portable | Mode::Scoop)
     }
 
+    pub(crate) fn is_preview(&self) -> bool {
+        matches!(self.mode, Mode::Preview)
+    }
+
     pub fn is_scoop(&self) -> bool {
         matches!(self.mode, Mode::Scoop)
     }

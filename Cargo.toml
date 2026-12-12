@@ -8,7 +8,7 @@ license = "MIT"
 description = "Native Windows application launcher built with Rust and Slint"
 
 [features]
-default = []
+default = ["renderer-software"]
 renderer-femtovg = ["slint/renderer-femtovg"]
 renderer-software = ["slint/renderer-software"]
 product = []

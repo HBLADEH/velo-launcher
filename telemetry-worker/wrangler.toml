@@ -1,0 +1,23 @@
+name = "velo-telemetry"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+send_metrics = false
+
+[[routes]]
+pattern = "{{TELEMETRY_DOMAIN}}"
+custom_domain = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "velo-telemetry"
+database_id = "{{D1_DATABASE_ID}}"
+migrations_dir = "migrations"
+
+[observability]
+enabled = false
+
+# Keep local requests independent of the deployment placeholder above.
+[dev]
+host = "localhost"

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetWindowsDirectoryW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
@@ -54,6 +54,23 @@ pub fn string(root: Root, key: &str, name: &str) -> Option<String> {
         let end = buffer.iter().position(|&u| u == 0).unwrap_or(buffer.len());
         Some(String::from_utf16_lossy(&buffer[..end]))
     }
+}
+
+pub(crate) fn windows_build() -> u32 {
+    string(
+        Root::Machine,
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuildNumber",
+    )
+    .and_then(|s| s.parse().ok())
+    .unwrap_or(0)
+}
+
+pub(crate) fn local_date() -> Option<chrono::NaiveDate> {
+    let mut local = Default::default();
+    // SAFETY: GetLocalTime fills the caller-owned SYSTEMTIME synchronously.
+    unsafe { GetLocalTime(&mut local) };
+    chrono::NaiveDate::from_ymd_opt(local.wYear.into(), local.wMonth.into(), local.wDay.into())
 }
 
 pub fn windows_directory() -> Result<PathBuf> {

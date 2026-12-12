@@ -56,6 +56,7 @@ pub struct Config {
     pub scan_program_files: bool,
     pub refresh_minutes: i64,
     pub auto_check_updates: bool,
+    pub telemetry_enabled: bool,
     #[serde(flatten)]
     pub unknown: UnknownFields,
 }
@@ -83,6 +84,7 @@ impl Default for Config {
             scan_program_files: true,
             refresh_minutes: 30,
             auto_check_updates: true,
+            telemetry_enabled: true,
             unknown: UnknownFields::new(),
         }
     }

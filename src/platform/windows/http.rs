@@ -1,5 +1,6 @@
-//! Synchronous WinHTTP is used only on the bounded update worker. Windows owns
-//! TLS and system/PAC proxy handling; no network runtime or resident process.
+//! WinHTTP owns TLS. Updates use synchronous requests with system/PAC proxy
+//! handling. The anonymous POST uses a separate, cancellable session.
+pub(crate) mod pulse;
 use super::instance::wide;
 use crate::core::{
     DataError, Result,
@@ -25,6 +26,26 @@ impl Handle {
         } else {
             Ok(Self(value))
         }
+    }
+
+    fn status(&self) -> io::Result<u32> {
+        let mut status = 0u32;
+        let mut length = 4;
+        // SAFETY: the numeric status query writes a single DWORD.
+        if unsafe {
+            WinHttpQueryHeaders(
+                self.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                (&mut status as *mut u32).cast(),
+                &mut length,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(status)
     }
 }
 impl Drop for Handle {
@@ -197,22 +218,9 @@ impl Transport for Http {
                     io::Error::last_os_error(),
                 ));
             }
-            let mut status = 0u32;
-            let mut length = 4;
-            if WinHttpQueryHeaders(
-                request.0,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                null(),
-                (&mut status as *mut u32).cast(),
-                &mut length,
-                null_mut(),
-            ) == 0
-            {
-                return Err(DataError::new(
-                    "read update status",
-                    io::Error::last_os_error(),
-                ));
-            }
+            let status = request
+                .status()
+                .map_err(|e| DataError::new("read update status", e))?;
             let mut headers = BTreeMap::new();
             for name in [
                 "content-length",

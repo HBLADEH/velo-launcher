@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
@@ -26,7 +26,7 @@ use super::workspace::{
     actions as workspace_action,
     config::{KEY as WORKSPACE_KEY, WorkspaceConfig},
 };
-use super::{DataError, JsonDocument, Result, library, update};
+use super::{DataError, JsonDocument, Result, library, telemetry, update};
 use crate::platform::windows::{
     everything::{self, Worker as FileSearchWorker},
     group_launch, hotkey, http, icons as native_icons,
@@ -109,6 +109,8 @@ pub enum Event {
         result: Result<String>,
     },
     Update(Box<UpdateState>),
+    TelemetryPreview(Option<telemetry::Preview>),
+    TelemetrySent,
     FileSearch {
         generation: u64,
         query: String,
@@ -165,6 +167,7 @@ pub enum Manage {
     OpenBackups(isize),
 }
 enum Work {
+    TelemetryPreview,
     MenuAvailability(u64, Arc<AppItem>),
     GroupDetection(DraftTicket, PathBuf),
     Group {
@@ -227,6 +230,29 @@ struct Shared {
 }
 
 impl Shared {
+    fn identity(&self) -> Option<&Identity> {
+        self.options.as_ref().map(|options| &options.identity)
+    }
+
+    fn telemetry_settings(&self) -> Option<telemetry::Settings> {
+        let snapshot = self.snapshot().ok()??;
+        Some(telemetry::Settings {
+            enabled: snapshot.config.telemetry_enabled,
+            everything: snapshot.config.everything.enabled,
+            groups: !snapshot.groups.groups.is_empty(),
+            workbench: snapshot.enabled_workspace.is_some(),
+        })
+    }
+
+    fn telemetry_enabled(&self) -> bool {
+        !self.stopping.load(Ordering::Acquire)
+            && self
+                .store
+                .get()
+                .and_then(|store| store.config.snapshot().ok())
+                .is_some_and(|config| config.telemetry_enabled)
+    }
+
     fn event(&self, event: Event) {
         if self.stopping.load(Ordering::Acquire) {
             return;
@@ -377,6 +403,7 @@ pub struct Runtime {
     file_search_enabled: bool,
     update_busy: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
+    telemetry_due: Option<Instant>,
     workspace_user_worker: Mutex<Option<WorkspaceWorker>>,
 }
 
@@ -426,6 +453,9 @@ impl Runtime {
             file_search_enabled: false,
             update_busy: Arc::new(AtomicBool::new(false)),
             workers: Vec::new(),
+            telemetry_due: (!telemetry::isolated(directory, shared.identity())
+                && telemetry::environment_override().is_none())
+            .then(|| Instant::now() + Duration::from_secs(60)),
             workspace_user_worker: Mutex::default(),
         };
         let scan_state = shared.clone();
@@ -478,6 +508,17 @@ impl Runtime {
                             break;
                         }
                         match request {
+                            Work::TelemetryPreview => {
+                                let preview =
+                                    action_state.telemetry_settings().and_then(|settings| {
+                                        telemetry::preview(
+                                            &action_state.directory,
+                                            action_state.identity(),
+                                            settings,
+                                        )
+                                    });
+                                action_state.event(Event::TelemetryPreview(preview));
+                            }
                             Work::MenuAvailability(ticket, item) => {
                                 let (directory, admin) = super::launch::menu_availability(&item);
                                 action_state.event(Event::MenuAvailability {
@@ -906,6 +947,44 @@ impl Runtime {
         self.action_busy.store(false, Ordering::Release);
         false
     }
+    pub fn telemetry_isolated(&self) -> bool {
+        telemetry::isolated(&self.shared.directory, self.shared.identity())
+    }
+
+    pub fn request_telemetry_preview(&self) -> bool {
+        self.actions
+            .as_ref()
+            .is_some_and(|sender| sender.try_send(Work::TelemetryPreview).is_ok())
+    }
+
+    // Called by the one-shot UI timer. Never occupy discovery, Shell or the
+    // update worker during network I/O. At most one short-lived job per run.
+    pub fn check_telemetry(&mut self) {
+        if self.telemetry_due.is_none_or(|due| Instant::now() < due) {
+            return;
+        }
+        self.telemetry_due = None;
+        let shared = self.shared.clone();
+        if !shared.telemetry_enabled() {
+            return;
+        }
+        if let Ok(worker) = std::thread::Builder::new()
+            .name("velo-pulse".into())
+            .spawn(move || {
+                if let Some(settings) = shared.telemetry_settings()
+                    && telemetry::report(&shared.directory, shared.identity(), settings, || {
+                        shared.telemetry_enabled()
+                    })
+                    .is_some()
+                {
+                    shared.event(Event::TelemetrySent);
+                }
+            })
+        {
+            self.workers.push(worker);
+        }
+    }
+
     pub fn update(&self, install: bool) -> bool {
         let Some(sender) = &self.updates else {
             return false;
@@ -1811,6 +1890,41 @@ mod tests {
             }]),
             ..IndexCache::default()
         }
+    }
+
+    #[test]
+    fn telemetry_preview_uses_only_saved_switches_and_keeps_state_out_of_backups() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path();
+        let shared = shared(directory);
+        let mut config = Config::default();
+        config.everything.enabled = true;
+        config.everything.executable = r"C:\private\everything.exe".into();
+        config
+            .unknown
+            .insert(WORKSPACE_KEY.into(), serde_json::json!({"enabled":true}));
+        config
+            .unknown
+            .insert("query".into(), serde_json::json!("private text"));
+        storage::write(&directory.join("config.json"), &config).unwrap();
+        initialize(&shared).unwrap();
+        let settings = shared.telemetry_settings().unwrap();
+        let shown = telemetry::preview(directory, None, settings).unwrap();
+        assert!(!shown.json.contains("private"));
+        let data: serde_json::Value = serde_json::from_str(&shown.json).unwrap();
+        assert_eq!(
+            data["flags"],
+            serde_json::json!(["everything", "workbench"])
+        );
+        let state = directory.join("telemetry-state.json");
+        assert!(!state.exists());
+        fs::write(&state, b"unrelated state").unwrap();
+        let backup = manage(&shared, Manage::Backup).unwrap();
+        assert_eq!(
+            fs::read(backup).unwrap(),
+            fs::read(directory.join("config.json")).unwrap()
+        );
+        assert_eq!(fs::read(state).unwrap(), b"unrelated state");
     }
 
     #[test]

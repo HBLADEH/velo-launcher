@@ -18,6 +18,7 @@ pub mod search;
 pub mod service;
 pub mod storage;
 pub mod system_tools;
+pub mod telemetry;
 pub mod update;
 pub mod workspace;
 

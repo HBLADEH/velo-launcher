@@ -10,6 +10,25 @@ use crate::input::{self, Command, Context};
 use crate::navigation;
 use crate::{AppWindow, LauncherItem};
 
+pub fn telemetry_settings(app: &AppWindow, isolated: bool) {
+    use velo_slint::core::telemetry;
+    let hint = match telemetry::environment_override() {
+        Some(name) => format!("默认开启。{name} 已禁止上报。"),
+        None if isolated => "默认开启。开发和预览模式不会上报。".into(),
+        None => "默认开启。更改后请保存设置。".into(),
+    };
+    app.set_telemetry_hint(hint.into());
+    app.set_telemetry_endpoint(telemetry::endpoint().into());
+}
+
+pub fn telemetry_preview(app: &AppWindow, preview: Option<velo_slint::core::telemetry::Preview>) {
+    app.set_telemetry_sent_today(preview.as_ref().is_some_and(|p| p.sent_today));
+    app.set_telemetry_json(preview.map_or_else(
+        || "暂时无法读取统计状态，请稍后再试。".into(),
+        |p| p.json.into(),
+    ));
+}
+
 fn model(items: impl Iterator<Item = FixtureItem>) -> ModelRc<LauncherItem> {
     Rc::new(VecModel::from(
         items

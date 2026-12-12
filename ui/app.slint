@@ -109,6 +109,12 @@ export component AppWindow inherits Window {
     in property <bool> workspace-recording;
     callback workspace-recorded-chord(string);
     in property <string> settings-notice;
+    in property <string> telemetry-hint;
+    in property <string> telemetry-endpoint;
+    in property <string> telemetry-json;
+    in property <bool> telemetry-sent-today;
+    out property <bool> telemetry-expanded: settings.telemetry-open;
+    callback telemetry-requested();
     in property <string> backup-path;
     in property <string> data-directory;
     in property <bool> portable-distribution: false;
@@ -699,6 +705,9 @@ export component AppWindow inherits Window {
             enabled: root.presented && root.appearance-open && !root.native-dialog-active;
             width: parent.width; height: parent.height;
             draft <=> root.settings-draft; tab <=> root.settings-tab;
+            telemetry-hint: root.telemetry-hint; telemetry-endpoint: root.telemetry-endpoint;
+            telemetry-json: root.telemetry-json; telemetry-sent-today: root.telemetry-sent-today;
+            telemetry-requested => { root.telemetry-requested(); }
             hotkey-keys: root.hotkey-parts(root.hotkey-draft); hotkey-error: root.hotkey-error; recording: root.hotkey-recording;
             workspace-editing: root.workspace-editor-open; workspace-enabled: root.workspace-enabled;
             dirty: root.settings-draft != root.initial-settings-draft || root.hotkey-draft != root.initial-hotkey-draft;

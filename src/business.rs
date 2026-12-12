@@ -100,6 +100,15 @@ impl Controller {
             let _ = weak_app.upgrade_in_event_loop(|app| app.invoke_backend_changed());
         })?;
         let runtime = Rc::new(RefCell::new(runtime));
+        if !runtime.borrow().telemetry_isolated() {
+            let weak = Rc::downgrade(&runtime);
+            // Allow a margin for event-loop timer rounding at the 60 s boundary.
+            slint::Timer::single_shot(Duration::from_secs(61), move || {
+                if let Some(runtime) = weak.upgrade() {
+                    runtime.borrow_mut().check_telemetry();
+                }
+            });
+        }
         let files = crate::file_search_ui::Controller::connect(app, runtime.clone());
         let controller = Rc::new(Self {
             groups: RefCell::new(None),
@@ -199,6 +208,15 @@ impl Controller {
         app.on_settings_requested(move || {
             if let Some(controller) = weak.upgrade() {
                 controller.settings();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        app.on_telemetry_requested(move || {
+            if let Some(controller) = weak.upgrade()
+                && let Some(app) = controller.app.upgrade()
+                && !controller.runtime.borrow().request_telemetry_preview()
+            {
+                ui::telemetry_preview(&app, None);
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -359,6 +377,12 @@ impl Controller {
         };
         for event in events {
             match event {
+                Event::TelemetryPreview(preview) => ui::telemetry_preview(&app, preview),
+                Event::TelemetrySent => {
+                    if app.get_telemetry_expanded() {
+                        app.invoke_telemetry_requested();
+                    }
+                }
                 Event::MenuAvailability {
                     ticket,
                     directory,
@@ -456,6 +480,9 @@ impl Controller {
                         .into(),
                     );
                     *self.snapshot.borrow_mut() = Some(snapshot);
+                    if app.get_telemetry_expanded() {
+                        app.invoke_telemetry_requested();
+                    }
                     if first || app.get_presented() {
                         self.render(true);
                     } else {
@@ -952,6 +979,9 @@ impl Controller {
             return;
         };
         let c = &snapshot.config;
+        ui::telemetry_settings(&app, self.runtime.borrow().telemetry_isolated());
+        app.set_telemetry_json("正在读取…".into());
+        app.set_telemetry_sent_today(false);
         app.set_settings_draft(SettingsDraft {
             startup: !app.get_portable_distribution() && c.launch_at_startup,
             keep_open_on_blur: c.keep_open_on_blur,
@@ -984,6 +1014,7 @@ impl Controller {
                 .into(),
             refresh: c.refresh_minutes.to_string().into(),
             updates: c.auto_check_updates,
+            telemetry_enabled: c.telemetry_enabled,
         });
         app.set_hotkey_draft(if app.get_hotkey_current().is_empty() {
             c.hotkey.as_str().into()
@@ -1054,6 +1085,7 @@ impl Controller {
                 .collect(),
         );
         config.auto_check_updates = draft.updates;
+        config.telemetry_enabled = draft.telemetry_enabled;
         use velo_slint::core::JsonDocument;
         if config.validate().is_err() {
             app.set_settings_notice(

@@ -230,6 +230,11 @@ impl Controller {
             {
                 self.check(app.get_input_text() == QUERY, "isolated_catalog_loaded")?;
                 if self.restart {
+                    app.invoke_settings_requested();
+                    self.check(
+                        !app.get_settings_draft().telemetry_enabled,
+                        "telemetry_opt_out_reloaded",
+                    )?;
                     self.check(app.get_grid_results(), "saved_grid_reloaded")?;
                     self.check(
                         app.get_keep_open_on_blur(),
@@ -331,6 +336,22 @@ impl Controller {
                         crate::interaction_probe::click(app, x, y);
                     }
                 }
+                if tab == 0 {
+                    let bounds = app.invoke_settings_geometry();
+                    let body = bounds
+                        .iter()
+                        .find(|c| c.name == "body")
+                        .ok_or("missing body")?;
+                    let preview = bounds
+                        .iter()
+                        .find(|c| c.name == "telemetry-preview")
+                        .ok_or("missing preview")?;
+                    let offset =
+                        (preview.y + preview.height - body.y - body.height + 16.0).max(0.0);
+                    app.set_settings_scroll_y(-offset);
+                    self.stage.set(if dark { 55 } else { 53 });
+                    return Ok(());
+                }
                 if tab == 6 && !dark {
                     let copy = app
                         .invoke_settings_geometry()
@@ -371,6 +392,52 @@ impl Controller {
                     app.invoke_settings_save();
                     self.stage.set(24);
                 }
+            }
+            stage @ (53 | 55) => {
+                let click = |name: &str| -> Result<(), String> {
+                    let control = app
+                        .invoke_settings_geometry()
+                        .iter()
+                        .find(|c| c.name == name)
+                        .ok_or("missing privacy control")?;
+                    crate::interaction_probe::click(
+                        app,
+                        control.x + control.width / 2.0,
+                        control.y + control.height / 2.0,
+                    );
+                    Ok(())
+                };
+                if stage == 53 {
+                    let draft = app.get_settings_draft();
+                    click("telemetry")?;
+                    self.check(
+                        app.get_settings_draft().telemetry_enabled != draft.telemetry_enabled
+                            && app.get_settings_draft().updates == draft.updates,
+                        "telemetry_independent_switch",
+                    )?;
+                    if !draft.telemetry_enabled {
+                        click("telemetry")?;
+                    }
+                }
+                click("telemetry-preview")?;
+                self.check(app.get_telemetry_expanded(), "telemetry_preview_expanded")?;
+                self.stage.set(stage + 1);
+            }
+            stage @ (54 | 56) if app.get_telemetry_json().starts_with('{') => {
+                let payload: serde_json::Value = serde_json::from_str(&app.get_telemetry_json())
+                    .map_err(|_| "invalid preview")?;
+                self.check(
+                    payload["v"] == env!("CARGO_PKG_VERSION")
+                        && payload["dist"] == "other"
+                        && payload["period"]["d"] == 1,
+                    "telemetry_preview_for_isolated_data",
+                )?;
+                self.picture(
+                    app,
+                    format!("privacy-{}.png", if stage == 54 { "light" } else { "dark" }),
+                )?;
+                app.set_settings_tab(1);
+                self.stage.set(if stage == 54 { 11 } else { 18 });
             }
             24 if !app.get_management_busy()
                 && !app.get_appearance_open()

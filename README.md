@@ -125,6 +125,12 @@ Velo 是一款面向 **Windows 10 / 11 x64** 的中文应用启动器，使用 *
 
 可开启“全屏时禁止快捷键呼出”，托盘入口仍可使用。更多操作、数据目录与常见问题见[用户指南](docs/user-guide.md)。
 
+## 匿名使用统计
+
+**默认开启，包括从旧版升级的用户。** 在 **设置 → 常规 → 隐私** 点击「查看上报内容」可预览 JSON。关闭「匿名使用统计」后点击「保存设置」，或在启动前设置 `DO_NOT_TRACK=1`（非空且不为 `0` 均生效）或 `VELO_NO_TELEMETRY=1`。关闭统计不影响 GitHub Releases 更新检查。
+
+正式版启动至少 60 秒后检查一次，按本机日期去重，每天最多向 `https://velo-telemetry.pjboy.org/v1/pulse` 成功发送一次 POST。仅含版本 `v`、系统 `os`（`win10|win11|other`）、渲染器 `renderer`（`software|femtovg|other`）、渠道 `dist`（`installer|portable|scoop|other`）、已启用的 `flags`（`everything`、`groups`、`workbench`）及 `period` 的四个 0/1 标记（`d` 当天、`w` 本 ISO 周、`m` 本月、`n` 首次）。不生成统计 ID，不含搜索词、应用列表或文件路径。[去重与隐私说明](docs/user-guide.md#匿名使用统计) · [下一版发行说明](docs/releases/unreleased.md)
+
 ## Velo 是怎么实现的？
 
 先在后台把应用整理成目录，输入时从内存中查找，确认后交给 Windows 打开。**Slint 负责显示，Rust 组织业务，Windows 平台层处理系统交互。**

@@ -1,0 +1,22 @@
+{
+  "name": "velo-telemetry-worker",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261208.1",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261208.1",
+    "typescript": "7.0.2",
+    "wrangler": "4.173.1"
+  }
+}
