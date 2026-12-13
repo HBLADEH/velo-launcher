@@ -191,6 +191,28 @@ test("stats aggregates days and dimensions, includes both bounds and excludes ou
   assert.deepEqual(today.versions, [{ version: pulse.v, count: 1, share: 1 }]);
 });
 
+test("dashboard context requires the same token and cannot change range totals or exceed a year", async () => {
+  const query = "?calendar=1&days=7";
+  assert.equal((await stats(query, "Bearer wrong")).status, 401);
+  assert.equal((await stats("?calendar=1&days=366")).status, 400);
+  for (const offset of [-365, -364, -62, -61, -7, -6, 0, 1]) {
+    await db.batch([
+      db.prepare(`INSERT INTO daily_stats VALUES (?, '1.0.0', 'win10', 'femtovg', 'scoop', 3, 2, 1, 1)`).bind(day(offset)),
+      db.prepare("INSERT INTO daily_feature_stats VALUES (?, 'groups', 2)").bind(day(offset)),
+    ]);
+  }
+  const plain = await (await stats("?days=7")).json();
+  const { since, prior, ...selected } = await (await stats(query)).json();
+  assert.deepEqual(selected, plain);
+  assert.deepEqual(selected.features, [{ feature: "groups", count: 4, adoption_rate: 2 / 3 }]);
+  assert.equal(since, day(-61));
+  assert.deepEqual(prior.map(item => item.day), [day(-61), day(-7)]);
+  const year = await (await stats("?days=365&calendar=1")).json();
+  assert.equal(year.since, year.from);
+  assert.deepEqual(year.prior, []);
+  assert.equal(year.trend[0].day, day(-364));
+});
+
 test("non-daily reports still count flags without producing an impossible adoption rate", async () => {
   const weekly = { ...pulse, flags: ["workbench"], period: { d: 0, w: 1, m: 0, n: 0 } };
   assert.equal((await post(JSON.stringify(weekly))).status, 204);

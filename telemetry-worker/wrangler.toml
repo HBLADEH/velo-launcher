@@ -5,6 +5,18 @@ workers_dev = false
 preview_urls = false
 send_metrics = false
 
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "none"
+run_worker_first = true
+
+# Set these together after the Access application and email policy exist.
+# [vars]
+# ACCESS_TEAM = "team-name"
+# ACCESS_AUD = "application-aud"
+# ACCESS_EMAIL_SHA256 = "sha256-of-lowercase-admin-email"
+
 [[routes]]
 pattern = "{{TELEMETRY_DOMAIN}}"
 custom_domain = true
