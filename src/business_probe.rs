@@ -8,9 +8,9 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::AppWindow;
+use crate::{AppWindow, platform::windows::desktop};
 use image::ImageEncoder;
-use slint::{ComponentHandle, Model};
+use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
 
 pub const QUERY: &str = "RS10 启动验证";
 type Screenshot = (&'static str, u32, u32, Vec<u8>);
@@ -22,6 +22,7 @@ pub struct Controller {
     revision: Cell<i32>,
     started: Instant,
     passed: Cell<bool>,
+    cached_icon: RefCell<Option<SharedPixelBuffer<Rgba8Pixel>>>,
     screenshots: RefCell<Option<SyncSender<Screenshot>>>,
     writer: RefCell<Option<JoinHandle<std::io::Result<()>>>>,
 }
@@ -48,6 +49,7 @@ impl Controller {
             revision: Cell::new(0),
             started: Instant::now(),
             passed: Cell::new(false),
+            cached_icon: RefCell::default(),
             screenshots: RefCell::new(Some(sender)),
             writer: RefCell::new(Some(writer)),
         });
@@ -97,6 +99,19 @@ impl Controller {
         app.get_result_items()
             .row_data(0)
             .is_some_and(|row| row.icon.size().width > 0)
+    }
+
+    fn icon_pixels(app: &AppWindow) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+        app.get_result_items().row_data(0)?.icon.to_rgba8()
+    }
+
+    fn reuses_icon(&self, app: &AppWindow) -> bool {
+        // The business adapter publishes RGBA8 images. Slint shares their backing pixels.
+        // Keep the original buffer alive so decoding a replacement cannot reuse its address.
+        self.cached_icon.borrow().as_ref().is_some_and(|original| {
+            Self::icon_pixels(app)
+                .is_some_and(|current| std::ptr::eq(original.as_slice(), current.as_slice()))
+        })
     }
 
     fn tick(&self) {
@@ -152,6 +167,7 @@ impl Controller {
             }
             2 if Self::has_icon(app) => {
                 self.picture(app, "business-dark.png")?;
+                self.cached_icon.replace(Self::icon_pixels(app));
                 self.revision.set(app.get_business_revision());
                 app.invoke_hide_requested();
                 self.assert(
@@ -174,6 +190,20 @@ impl Controller {
                     !Self::has_icon(app),
                     "hidden_models_release_image_references",
                 )?;
+                app.invoke_desktop_event(desktop::Event::Open as i32);
+                self.stage.set(4);
+            }
+            4 if app.get_presented() && Self::has_icon(app) => {
+                self.assert(self.reuses_icon(app), "reopen_reuses_cached_icon")?;
+                app.invoke_show_appearance(true);
+                self.stage.set(5);
+            }
+            5 if app.get_appearance_open() && !Self::has_icon(app) => {
+                app.invoke_show_appearance(false);
+                self.stage.set(6);
+            }
+            6 if app.get_presented() && Self::has_icon(app) => {
+                self.assert(self.reuses_icon(app), "settings_return_reuses_cached_icon")?;
                 self.timer.stop();
                 self.passed.set(true);
                 eprintln!("event=business_smoke_result passed=true");

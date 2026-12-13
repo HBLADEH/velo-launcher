@@ -1,6 +1,6 @@
 import { AboutSlint } from "std-widgets.slint";
 import { ActionButton, ContentScroll, Glyph, LauncherItem, SurfaceBackground, Theme } from "components.slint";
-import { LauncherPreview } from "launcher-home.slint";
+import { LauncherMetrics, LauncherPreview, VisibleIconRange } from "launcher-home.slint";
 import { HotkeyCaps, LicenseEntry, SettingField, SettingHeading, SettingHint, SettingLabel, SettingRow, SettingSelect, SettingSwitch, ThemePreview } from "settings-controls.slint";
 import { WorkspaceEditorState, WorkspaceSettings } from "workspace-settings.slint";
 export { LicenseEntry } from "settings-controls.slint";
@@ -72,14 +72,32 @@ component ModuleToggle inherits ActionButton {
     }
 }
 
+export global SettingsLayoutMetrics {
+    out property <length> preview-inset: 29px;
+
+    public pure function gutter(width: length) -> length {
+        return width < 690px ? 20px : root.preview-inset - 1px;
+    }
+    public pure function preview-width(width: length) -> length {
+        return max(1px, width - 2 * root.gutter(width) - 2px);
+    }
+}
+
 export component SettingsPanel inherits FocusScope {
     in-out property <SettingsDraft> draft;
     in property <[string]> hotkey-keys;
     in-out property <int> tab: 0;
     in-out property <length> scroll-y <=> body.content-y;
-    out property <bool> layout-editing: false;
-    out property <length> layout-preview-inset: 29px;
-    out property <length> layout-editor-height: root.layout-height-for-width(root.width);
+    in-out property <bool> layout-editing: false;
+    // The native window chooses a monitor-clamped width before resizing this panel.
+    private property <[length]> layout-heights: root.layout-editing ? [
+        root.layout-height-for-columns(1), root.layout-height-for-columns(2),
+        root.layout-height-for-columns(3), root.layout-height-for-columns(4),
+        root.layout-height-for-columns(5), root.layout-height-for-columns(6),
+        root.layout-height-for-columns(7), root.layout-height-for-columns(8)
+    ] : [];
+    private property <[VisibleIconRange]> layout-icon-ranges: root.layout-editing
+        ? [layout-preview.icon-range(0), layout-preview.icon-range(1), layout-preview.icon-range(2)] : [];
     in property <[LauncherItem]> pinned-items;
     in property <[LauncherItem]> frequent-items;
     in property <[LauncherItem]> system-items;
@@ -90,6 +108,8 @@ export component SettingsPanel inherits FocusScope {
     in property <bool> scanning;
     in property <bool> workspace-editing;
     in property <bool> workspace-enabled;
+    in property <int> focus-request;
+    in property <int> save-workspace-request;
     in property <string> hotkey-error;
     in property <bool> recording;
     in property <bool> busy;
@@ -99,7 +119,7 @@ export component SettingsPanel inherits FocusScope {
     in property <string> telemetry-endpoint;
     in property <string> telemetry-json;
     in property <bool> telemetry-sent-today;
-    out property <bool> telemetry-open: false;
+    in-out property <bool> telemetry-open: false;
     callback telemetry-requested();
     in property <string> workspace-notice;
     in property <string> backup-path;
@@ -126,44 +146,43 @@ export component SettingsPanel inherits FocusScope {
     private property <bool> footer-visible: !root.workspace-overview || root.dirty;
     private property <int> editor-section: WorkspaceEditorState.section;
     private property <length> rail-width: root.workspace-editing || root.layout-editing ? 0px : root.width < 690px ? 132px : 162px;
-    private property <length> gutter: root.gutter-for-width(root.width);
+    private property <length> gutter: SettingsLayoutMetrics.gutter(root.width);
     private property <length> layout-top-padding: 24px;
     private property <length> layout-bottom-padding: 24px;
     private property <int> layout-mask: (root.draft.show-pinned-projects ? 1 : 0)
         + (root.draft.show-frequent-projects ? 2 : 0) + (root.draft.show-system-shortcuts ? 4 : 0);
-    out property <bool> licenses-expanded: root.licenses-open;
+    in-out property <bool> licenses-expanded <=> root.licenses-open;
     callback close(); callback save(); callback record(bool); callback manage(); callback groups(); callback edit-workspace();
+    callback geometry-changed([ControlBounds]);
+    callback layout-heights-changed([length]);
+    callback layout-icon-ranges-changed([VisibleIconRange]);
     callback choose-everything();
     callback copy-text(string) -> bool;
     callback refresh(); callback backup(); callback open-backups(); callback check-update(); callback install-update(); callback drag();
-    callback icon-viewport-changed();
+    private property <[ControlBounds]> control-geometry: root.control-bounds();
 
-    pure function gutter-for-width(width: length) -> length {
-        return width < 690px ? 20px : root.layout-preview-inset - 1px;
-    }
-    public pure function layout-height-for-width(width: length) -> length {
-        let preview-width = max(1px, width - 2 * root.gutter-for-width(width) - 2px);
+    pure function layout-height-for-columns(columns: int) -> length {
         return header.height + root.layout-top-padding + layout-stage.y
-            + root.layout-preview-height(preview-width) + root.layout-bottom-padding + actions.height;
+            + root.layout-preview-height(columns) + root.layout-bottom-padding + actions.height;
     }
-    pure function layout-preview-height(width: length) -> length {
-        return min(662px, layout-preview.height-for-width(width) + 2px);
+    pure function layout-preview-height(columns: int) -> length {
+        return min(662px, layout-preview.height-for-columns(columns) + 2px);
     }
 
     focus-on-click: false; focus-on-tab-navigation: false;
-    public function focus-panel() { root.focus(); }
-    public function show-licenses(open: bool) { root.licenses-open = open; }
-    public function save-workspace() {
+    init => {
+        if root.enabled { root.focus(); }
+        navigation.ensure-visible(16px + root.tab * 41px, 37px);
+        root.geometry-changed(root.control-geometry);
+    }
+    changed focus-request => { if root.enabled { root.focus(); } }
+    function save-workspace() {
         if root.can-save && root.workspace-editing { WorkspaceEditorState.save(); }
     }
-    public function close-layout-editor() {
-        if !root.layout-editing { return; }
-        root.layout-editing = false;
-        if root.enabled && root.tab == 2 { layout-open.focus(); }
-    }
-    public function layout-icon-visible(group: int, index: int) -> bool {
-        return root.layout-editing && root.enabled && layout-preview.icon-visible(group, index);
-    }
+    changed save-workspace-request => { root.save-workspace(); }
+    changed control-geometry => { root.geometry-changed(root.control-geometry); }
+    changed layout-heights => { root.layout-heights-changed(root.layout-heights); }
+    changed layout-icon-ranges => { root.layout-icon-ranges-changed(root.layout-icon-ranges); }
     function set-layout-modules(visible: bool) {
         root.draft.show-pinned-projects = visible;
         root.draft.show-frequent-projects = visible;
@@ -174,7 +193,7 @@ export component SettingsPanel inherits FocusScope {
         if group == 1 { root.draft.show-frequent-projects = false; layout-toggle-frequent.focus(); }
         if group == 2 { root.draft.show-system-shortcuts = false; layout-toggle-system.focus(); }
     }
-    function preview-module-control(group: int) -> ControlBounds {
+    pure function preview-module-control(group: int) -> ControlBounds {
         let bounds = layout-preview.module-bounds(group);
         let top = max(bounds.y, body.absolute-position.y);
         let bottom = min(bounds.y + bounds.height, body.absolute-position.y + body.height);
@@ -207,12 +226,13 @@ export component SettingsPanel inherits FocusScope {
     }
     changed workspace-editing => { if root.workspace-editing { root.layout-editing = false; } root.scroll-y = 0px; }
     changed editor-section => { if root.workspace-editing { root.scroll-y = 0px; } }
-    changed layout-editing => { root.scroll-y = 0px; root.icon-viewport-changed(); }
-    changed layout-mask => { if root.layout-editing { root.icon-viewport-changed(); } }
-    changed scroll-y => { if root.layout-editing { root.icon-viewport-changed(); } }
+    changed layout-editing => {
+        root.scroll-y = 0px;
+        if !root.layout-editing && root.enabled && root.tab == 2 { layout-open.focus(); }
+    }
 
     // Export rectangles for native component captures.
-    public function control-bounds() -> [ControlBounds] {
+    pure function control-bounds() -> [ControlBounds] {
         return [
             {name: "header", x: 0, y: 0, width: root.width / 1px, height: header.height / 1px},
             {name: "body", x: body.x / 1px, y: body.y / 1px, width: body.width / 1px, height: body.height / 1px},
@@ -250,7 +270,7 @@ export component SettingsPanel inherits FocusScope {
             enabled: root.enabled && !root.busy && !WorkspaceEditorState.busy;
             x: parent.width - 124px; y: 19px; width: 102px; height: 34px;
             text: root.layout-editing ? "返回外观" : root.workspace-editing ? "返回概览" : "返回启动器"; text-size: 13px;
-            activated => { if root.layout-editing { root.close-layout-editor(); } else { root.close(); } }
+            activated => { if root.layout-editing { root.layout-editing = false; } else { root.close(); } }
         }
         Divider { y: parent.height - 1px; width: parent.width; }
     }
@@ -514,7 +534,7 @@ export component SettingsPanel inherits FocusScope {
                 }
                 layout-stage := Rectangle {
                     y: pinned-help.y + pinned-help.height + 14px; width: parent.width;
-                    height: min(root.layout-preview-height(max(1px, self.width - 2px)),
+                    height: min(root.layout-preview-height(LauncherMetrics.columns(max(1px, self.width - 2px))),
                         max(148px, body.height - root.layout-top-padding - self.y - root.layout-bottom-padding));
                     border-radius: 13px; border-width: 1px; border-color: Theme.accent-line;
                     background: Theme.surface; clip: true;
@@ -530,7 +550,6 @@ export component SettingsPanel inherits FocusScope {
                         all-system-tools: root.all-system-tools; system-total-count: root.system-total-count;
                         item-count: root.count; everything-enabled: root.everything-enabled; space-launch: root.space-launch; scanning: root.scanning;
                         hide-module(group) => { root.hide-layout-module(group); }
-                        viewport-changed => { if root.layout-editing { root.icon-viewport-changed(); } }
                     }
                 }
             }

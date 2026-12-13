@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$Helper,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$LegacyCopySource
+    [string]$LegacyCopySource,
+    [switch]$MeasureResources
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
@@ -38,18 +39,81 @@ foreach ($mode in @('pages-smoke-test','pages-restart-test')) {
         Move-Item -LiteralPath $shortcut -Destination "$shortcut.offline"
     }
     $log = Join-Path $OutputDirectory ($mode + '.stderr.log')
-    $process = Start-Process -FilePath $Executable -ArgumentList "--$mode", '--diagnostics',
-        "--instance-id=$instance", ('--data-dir="' + $dataDirectory + '"'), '--hotkey=Ctrl+Alt+Shift+F11', '--query="RS10 启动验证"' `
+    $sampleResources = $MeasureResources -and $mode -eq 'pages-smoke-test'
+    $phaseFile = Join-Path $dataDirectory 'pages-memory-phase.txt'
+    if ($sampleResources -and (Test-Path -LiteralPath $phaseFile)) { Remove-Item -LiteralPath $phaseFile }
+    $arguments = @("--$mode", '--diagnostics', "--instance-id=$instance",
+        ('--data-dir="' + $dataDirectory + '"'), '--hotkey=Ctrl+Alt+Shift+F11', '--query="RS10 启动验证"')
+    if ($sampleResources) { $arguments += '--pages-measure-resources' }
+    $process = Start-Process -FilePath $Executable -ArgumentList $arguments `
         -WindowStyle Hidden -PassThru -RedirectStandardError $log
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(100)
-        while (-not $process.WaitForExit(1000)) {
+        $memorySamples = [Collections.Generic.List[object]]::new()
+        $sampleClock = [Diagnostics.Stopwatch]::StartNew()
+        $pollInterval = if ($sampleResources) { 200 } else { 1000 }
+        while (-not $process.WaitForExit($pollInterval)) {
             if ([DateTime]::UtcNow -gt $deadline) { throw 'Complete pages verification timed out.' }
+            if ($sampleResources) {
+                $process.Refresh()
+                $phase = 'unphased'
+                try {
+                    if (Test-Path -LiteralPath $phaseFile) {
+                        $phase = (Get-Content -LiteralPath $phaseFile -Raw).Trim()
+                    }
+                } catch { }
+                $privateWorkingSet = $null
+                try {
+                    $counter = Get-CimInstance Win32_PerfRawData_PerfProc_Process `
+                        -Filter "IDProcess = $($process.Id)" -ErrorAction Stop
+                    if ($counter) { $privateWorkingSet = [long]$counter.WorkingSetPrivate }
+                } catch { }
+                if ($process.HasExited) { break }
+                $memorySamples.Add([pscustomobject]@{
+                    ElapsedMs = [math]::Round($sampleClock.Elapsed.TotalMilliseconds, 1)
+                    Phase = $phase
+                    PrivateBytes = $process.PrivateMemorySize64
+                    PrivateWorkingSet = $privateWorkingSet
+                    WorkingSet = $process.WorkingSet64
+                })
+            }
         }
         $process.Refresh()
         $text = Get-Content -LiteralPath $log -Raw
         Write-Output $text
         if ($process.ExitCode -ne 0 -or $text -notmatch 'event=pages_smoke_result passed=true' -or $text -notmatch 'event=desktop_stopped tray_removed=true') { throw "Complete pages verification failed (exit $($process.ExitCode))." }
+        if ($sampleResources) {
+            $memoryPath = Join-Path $OutputDirectory ($mode + '-memory.csv')
+            $memorySamples | Export-Csv -LiteralPath $memoryPath -Encoding utf8
+            $phaseSamples = @($memorySamples | Where-Object { $_.Phase -and $_.Phase -ne 'unphased' })
+            if (-not $phaseSamples.Count) { throw 'No named memory phases were sampled.' }
+            $summary = $phaseSamples | Group-Object Phase | ForEach-Object {
+                $privateBytes = @($_.Group | ForEach-Object { [long]$_.PrivateBytes } | Sort-Object)
+                $privateWorkingSet = @(
+                    $_.Group | Where-Object { $null -ne $_.PrivateWorkingSet } |
+                        ForEach-Object { [long]$_.PrivateWorkingSet } | Sort-Object
+                )
+                $middle = [int][math]::Floor($privateBytes.Count / 2)
+                $privateMedian = if ($privateBytes.Count % 2) {
+                    $privateBytes[$middle]
+                } elseif ($privateBytes.Count) {
+                    ($privateBytes[$middle - 1] + $privateBytes[$middle]) / 2
+                } else { $null }
+                $workingSetMiddle = [int][math]::Floor($privateWorkingSet.Count / 2)
+                $workingSetMedian = if ($privateWorkingSet.Count % 2) {
+                    $privateWorkingSet[$workingSetMiddle]
+                } elseif ($privateWorkingSet.Count) {
+                    ($privateWorkingSet[$workingSetMiddle - 1] + $privateWorkingSet[$workingSetMiddle]) / 2
+                } else { $null }
+                [pscustomobject]@{
+                    Phase = $_.Name
+                    Samples = $_.Count
+                    MedianPrivateBytes = $privateMedian
+                    MedianPrivateWorkingSet = $workingSetMedian
+                }
+            }
+            Write-Output ($summary | ConvertTo-Json -Depth 4)
+        }
     } finally { if (-not $process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue } }
 }
 $saved = Get-Content -LiteralPath (Join-Path $dataDirectory 'config.json') -Raw | ConvertFrom-Json

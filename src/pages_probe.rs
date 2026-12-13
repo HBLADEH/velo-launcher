@@ -1,7 +1,7 @@
 //! Opt-in component verification against a real isolated store. This exercises
 //! callbacks and persistence; it is deliberately not native keyboard/IME proof.
 use crate::{
-    AppWindow,
+    AppWindow, WorkspaceEditorState,
     business_probe::QUERY,
     platform::windows::{geometry, interaction, window::NativeWindow},
 };
@@ -27,9 +27,11 @@ pub struct Controller {
     app: slint::Weak<AppWindow>,
     timer: slint::Timer,
     stage: Cell<u8>,
+    memory_phase: Cell<Option<(&'static str, Instant)>>,
     started: Instant,
     passed: Cell<bool>,
     restart: bool,
+    measure_resources: bool,
     selected: RefCell<slint::SharedString>,
     full_layout_height: Cell<f32>,
     partial_layout_height: Cell<f32>,
@@ -37,11 +39,17 @@ pub struct Controller {
     module_launcher_origin: Cell<Option<slint::PhysicalPosition>>,
     minimal_launcher_origin: Cell<Option<slint::PhysicalPosition>>,
     manual: String,
+    phase_file: std::path::PathBuf,
     sender: RefCell<Option<SyncSender<Picture>>>,
     writer: RefCell<Option<JoinHandle<std::io::Result<()>>>>,
 }
 impl Controller {
-    pub fn start(app: &AppWindow, directory: &Path, restart: bool) -> std::io::Result<Rc<Self>> {
+    pub fn start(
+        app: &AppWindow,
+        directory: &Path,
+        restart: bool,
+        measure_resources: bool,
+    ) -> std::io::Result<Rc<Self>> {
         let (sender, receiver) = sync_channel::<Picture>(2);
         let destination = directory.to_owned();
         let writer = std::thread::Builder::new()
@@ -61,13 +69,16 @@ impl Controller {
             .join("manual/RS11 自定义应用.URL")
             .to_string_lossy()
             .into_owned();
+        let phase_file = directory.join("pages-memory-phase.txt");
         let controller = Rc::new(Self {
             app: app.as_weak(),
             timer: slint::Timer::default(),
             stage: Cell::new(0),
+            memory_phase: Cell::new(None),
             started: Instant::now(),
             passed: Cell::new(false),
             restart,
+            measure_resources,
             selected: RefCell::default(),
             full_layout_height: Cell::default(),
             partial_layout_height: Cell::default(),
@@ -75,6 +86,7 @@ impl Controller {
             module_launcher_origin: Cell::default(),
             minimal_launcher_origin: Cell::default(),
             manual,
+            phase_file,
             sender: RefCell::new(Some(sender)),
             writer: RefCell::new(Some(writer)),
         });
@@ -93,6 +105,28 @@ impl Controller {
     fn check(&self, passed: bool, name: &str) -> Result<(), String> {
         eprintln!("event=pages_smoke_assert name={name} passed={passed}");
         if passed { Ok(()) } else { Err(name.into()) }
+    }
+    fn hold_memory_phase(&self, phase: &'static str) -> bool {
+        if !self.measure_resources {
+            return false;
+        }
+        match self.memory_phase.get() {
+            Some((current, started)) if current == phase => {
+                if started.elapsed() < Duration::from_millis(1_250) {
+                    true
+                } else {
+                    self.memory_phase.set(None);
+                    let _ = std::fs::remove_file(&self.phase_file);
+                    false
+                }
+            }
+            _ => {
+                eprintln!("event=pages_memory_phase phase={phase}");
+                let _ = std::fs::write(&self.phase_file, phase);
+                self.memory_phase.set(Some((phase, Instant::now())));
+                true
+            }
+        }
     }
     fn picture(&self, app: &AppWindow, name: String) -> Result<(), String> {
         let pixels = app
@@ -265,6 +299,10 @@ impl Controller {
                     self.stage.set(42);
                 } else {
                     self.check(
+                        !app.get_settings_panel_mounted(),
+                        "settings_content_is_lazy_before_first_open",
+                    )?;
+                    self.check(
                         app.get_home_has_modules() && Self::has_default_launcher_origin(app)?,
                         "module_launcher_uses_original_default_origin",
                     )?;
@@ -284,6 +322,9 @@ impl Controller {
             1 if !app.get_management_busy()
                 && app.get_result_items().row_data(0).is_some_and(|i| i.pinned) =>
             {
+                if self.hold_memory_phase("launcher_before_settings") {
+                    return Ok(());
+                }
                 self.check(true, "pin_callback_persists_and_publishes")?;
                 self.check(
                     app.get_selected_id().is_empty(),
@@ -305,6 +346,21 @@ impl Controller {
             stage @ 10..=23 => {
                 let tab = (stage - 10) % 7;
                 let dark = stage >= 17;
+                if tab == 1 {
+                    self.check(
+                        !app.get_telemetry_expanded(),
+                        "telemetry_preview_collapses_on_tab_change",
+                    )?;
+                }
+                if tab == 0 && !dark && self.hold_memory_phase("settings_open") {
+                    return Ok(());
+                }
+                if tab == 0 && !dark {
+                    self.check(
+                        app.get_settings_panel_mounted(),
+                        "settings_content_mounts_on_open",
+                    )?;
+                }
                 self.check(
                     app.get_appearance_open() && app.get_settings_tab() == i32::from(tab),
                     &format!("settings_tab_{tab}_{}", if dark { "dark" } else { "light" }),
@@ -380,17 +436,9 @@ impl Controller {
                     }
                     self.stage.set(stage + 1);
                 } else {
-                    let mut draft = app.get_settings_draft();
-                    draft.layout = 1;
-                    draft.theme = 1;
-                    draft.maximum = "20".into();
-                    draft.space = false;
-                    draft.updates = false;
-                    draft.startup = false;
-                    draft.keep_open_on_blur = true;
-                    app.set_settings_draft(draft);
-                    app.invoke_settings_save();
-                    self.stage.set(24);
+                    app.invoke_show_workspace_editor(true);
+                    app.global::<WorkspaceEditorState>().set_section(1);
+                    self.stage.set(84);
                 }
             }
             stage @ (53 | 55) => {
@@ -439,6 +487,76 @@ impl Controller {
                 app.set_settings_tab(1);
                 self.stage.set(if stage == 54 { 11 } else { 18 });
             }
+            84 => {
+                if self.hold_memory_phase("workspace_layout_open") {
+                    return Ok(());
+                }
+                let editor = app.global::<WorkspaceEditorState>();
+                self.check(
+                    editor.get_tiles().row_count() > 0
+                        && editor.get_choices().row_count() > 0
+                        && editor.get_profiles().row_count() > 0
+                        && editor.get_slots().row_count() > 0,
+                    "workspace_layout_data_loads_on_entry",
+                )?;
+                editor.set_section(3);
+                self.stage.set(85);
+            }
+            85 => {
+                if self.hold_memory_phase("workspace_layout_exited") {
+                    return Ok(());
+                }
+                let editor = app.global::<WorkspaceEditorState>();
+                self.check(
+                    editor.get_tiles().row_count() == 0
+                        && editor.get_choices().row_count() == 0
+                        && editor.get_profiles().row_count() == 0
+                        && editor.get_slots().row_count() == 0,
+                    "workspace_layout_models_clear_on_exit",
+                )?;
+                editor.set_section(1);
+                self.stage.set(86);
+            }
+            86 => {
+                if self.hold_memory_phase("workspace_layout_reentered") {
+                    return Ok(());
+                }
+                let editor = app.global::<WorkspaceEditorState>();
+                self.check(
+                    editor.get_tiles().row_count() > 0
+                        && editor.get_choices().row_count() > 0
+                        && editor.get_profiles().row_count() > 0
+                        && editor.get_slots().row_count() > 0,
+                    "workspace_layout_reloads_on_reentry",
+                )?;
+                app.invoke_show_workspace_editor(false);
+                self.stage.set(87);
+            }
+            87 => {
+                if self.hold_memory_phase("workspace_editor_closed") {
+                    return Ok(());
+                }
+                let editor = app.global::<WorkspaceEditorState>();
+                self.check(
+                    !editor.get_draft_open()
+                        && editor.get_tiles().row_count() == 0
+                        && editor.get_choices().row_count() == 0
+                        && editor.get_profiles().row_count() == 0
+                        && editor.get_slots().row_count() == 0,
+                    "workspace_editor_releases_data_on_close",
+                )?;
+                let mut draft = app.get_settings_draft();
+                draft.layout = 1;
+                draft.theme = 1;
+                draft.maximum = "20".into();
+                draft.space = false;
+                draft.updates = false;
+                draft.startup = false;
+                draft.keep_open_on_blur = true;
+                app.set_settings_draft(draft);
+                app.invoke_settings_save();
+                self.stage.set(24);
+            }
             24 if !app.get_management_busy()
                 && !app.get_appearance_open()
                 && app.get_grid_results() =>
@@ -459,6 +577,13 @@ impl Controller {
                     Some(app.window().position()) == self.module_launcher_origin.get(),
                     "module_launcher_settings_return_keeps_origin",
                 )?;
+                self.stage.set(88);
+            }
+            88 if !app.get_settings_panel_mounted() => {
+                if self.hold_memory_phase("settings_unmounted") {
+                    return Ok(());
+                }
+                self.check(true, "settings_content_unmounts_after_close_transition")?;
                 Self::query(app, "系统");
                 self.stage.set(25);
             }
@@ -630,6 +755,25 @@ impl Controller {
                 app.invoke_desktop_event(open);
                 app.invoke_desktop_event(open);
                 self.check(app.get_presented(), "tray_open_menu_always_shows")?;
+                app.invoke_show_groups(true);
+                self.stage.set(89);
+            }
+            89 if !app.get_settings_panel_mounted() => {
+                self.check(
+                    app.get_groups_open() && !app.get_appearance_open(),
+                    "group_management_releases_settings_content",
+                )?;
+                app.invoke_show_groups(false);
+                self.stage.set(90);
+            }
+            90 => {
+                self.check(
+                    app.get_appearance_open()
+                        && app.get_settings_panel_mounted()
+                        && app.get_settings_tab() == 5
+                        && app.get_settings_draft().maximum == "17",
+                    "group_management_returns_to_settings_tab_and_draft",
+                )?;
                 app.invoke_show_appearance(false);
                 Self::query(app, QUERY);
                 app.set_dark_theme(false);
@@ -764,7 +908,7 @@ impl Controller {
                 )?;
                 self.stage.set(66);
             }
-            66 => {
+            66 if !app.get_settings_panel_mounted() => {
                 app.invoke_show_appearance(true);
                 self.check(
                     Self::layout_draft_visibility(app) == [true; 3],
@@ -773,6 +917,12 @@ impl Controller {
                 self.stage.set(67);
             }
             67 => {
+                self.check(
+                    app.get_settings_panel_mounted()
+                        && app.get_settings_tab() == 2
+                        && !app.get_layout_editing(),
+                    "settings_reopens_on_appearance_with_layout_editor_closed",
+                )?;
                 Self::click_setting(app, "layout-open")?;
                 self.stage.set(68);
             }

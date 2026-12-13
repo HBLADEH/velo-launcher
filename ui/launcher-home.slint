@@ -1,5 +1,7 @@
 import { ActionButton, ContentScroll, Glyph, HomeSection, LauncherItem, SurfaceBackground, Theme } from "components.slint";
 
+export struct VisibleIconRange { first: int, end: int }
+
 export global LauncherMetrics {
     out property <length> header-height: 79px;
     out property <length> footer-height: 43px;
@@ -237,7 +239,7 @@ export component LauncherHome inherits ContentScroll {
     public function tile-left(group: int, index: int) -> length {
         return group == 0 ? pinned.tile-left(index) : group == 1 ? frequent.tile-left(index) : system.tile-left(index);
     }
-    public function tile-top(group: int, index: int) -> length {
+    public pure function tile-top(group: int, index: int) -> length {
         return group == 0 ? pinned.y + pinned.tile-top(index) : group == 1 ? frequent.y + frequent.tile-top(index) : system.y + system.tile-top(index);
     }
     public function show-selection(index: int) {
@@ -256,7 +258,16 @@ export component LauncherHome inherits ContentScroll {
         let top = root.tile-top(group, index) + root.content-y;
         return top + pinned.tile-height > 0px && top < root.height;
     }
-    public function module-bounds(group: int) -> {x: length, y: length, width: length, height: length} {
+    public pure function icon-range(group: int) -> VisibleIconRange {
+        if !root.visible || !(group == 0 ? pinned.visible : group == 1 ? frequent.visible : system.visible) { return {}; }
+        let top = root.tile-top(group, 0) + root.content-y;
+        let step = root.tile-top(group, root.columns) - root.tile-top(group, 0);
+        // Include partially visible rows using the same strict edges as icon-visible.
+        let first-row = max(0, Math.floor((-top - pinned.tile-height) / step) + 1);
+        let end-row = max(first-row, Math.ceil((root.height - top) / step));
+        return {first: first-row * root.columns, end: end-row * root.columns};
+    }
+    public pure function module-bounds(group: int) -> {x: length, y: length, width: length, height: length} {
         let top = (group == 0 ? pinned.y : group == 1 ? frequent.y : system.y) + root.content-y;
         let height = group == 0 ? pinned.height : group == 1 ? frequent.height : system.height;
         return { x: root.absolute-position.x + 22px, y: root.absolute-position.y + max(0px, top),
@@ -377,13 +388,16 @@ export component LauncherPreview inherits Rectangle {
 
     public function reset-scroll() { home.content-y = 0px; }
     public pure function height-for-width(width: length) -> length {
-        return LauncherMetrics.height(home.height-for-columns(LauncherMetrics.columns(width)), root.search-only);
+        return root.height-for-columns(LauncherMetrics.columns(width));
     }
-    public function module-bounds(group: int) -> {x: length, y: length, width: length, height: length} {
+    public pure function height-for-columns(columns: int) -> length {
+        return LauncherMetrics.height(home.height-for-columns(columns), root.search-only);
+    }
+    public pure function module-bounds(group: int) -> {x: length, y: length, width: length, height: length} {
         return home.module-bounds(group);
     }
-    public function icon-visible(group: int, index: int) -> bool {
-        return root.enabled && home.icon-visible(group, index);
+    public pure function icon-range(group: int) -> VisibleIconRange {
+        return root.enabled ? home.icon-range(group) : {};
     }
 
     changed height => { root.viewport-changed(); }

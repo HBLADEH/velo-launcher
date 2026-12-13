@@ -76,6 +76,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut business_smoke_test = false;
     let mut pages_smoke_test = false;
     let mut pages_restart_test = false;
+    let mut pages_measure_resources = false;
     let mut everything_smoke_test = false;
     let mut background = false;
     let mut hotkey = platform::windows::hotkey::Key::parse("Alt+Space")?;
@@ -105,6 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--business-smoke-test" => business_smoke_test = true,
             "--everything-smoke-test" => everything_smoke_test = true,
             "--pages-smoke-test" => pages_smoke_test = true,
+            "--pages-measure-resources" => pages_measure_resources = true,
             "--pages-restart-test" => {
                 pages_smoke_test = true;
                 pages_restart_test = true;
@@ -187,6 +189,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             || initial_query != business_probe::QUERY)
     {
         return Err("--business-smoke-test requires an explicit test identity/data directory and --query=RS10 启动验证, without fixture/background modes".into());
+    }
+    if pages_measure_resources && !pages_smoke_test {
+        return Err("--pages-measure-resources requires a pages smoke test".into());
     }
     if isolated && background {
         return Err("--background cannot be combined with isolated measurement/smoke modes".into());
@@ -635,7 +640,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         .then(|| business_probe::Controller::start(&app, &identity.data_dir))
         .transpose()?;
     let pages_probe = pages_smoke_test
-        .then(|| pages_probe::Controller::start(&app, &identity.data_dir, pages_restart_test))
+        .then(|| {
+            pages_probe::Controller::start(
+                &app,
+                &identity.data_dir,
+                pages_restart_test,
+                pages_measure_resources,
+            )
+        })
         .transpose()?;
     let everything_probe = everything_smoke_test
         .then(|| everything_probe::Controller::start(&app, &identity.data_dir));

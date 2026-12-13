@@ -307,11 +307,8 @@ impl Controller {
         model.set_draft_open(false);
         model.set_draft(WorkspaceDraft::default());
         model.set_action(WorkspaceActionDraft::default());
-        model.set_tiles(Default::default());
-        model.set_choices(Default::default());
+        clear_layout_models(&model);
         model.set_library(Default::default());
-        model.set_profiles(Default::default());
-        model.set_slots(Default::default());
         model.set_action_references("".into());
         self.editor.choices.take();
         self.editor.set_test_target(None);
@@ -527,6 +524,10 @@ impl Controller {
         };
         let (section, profile) = self.editor.position.get();
         self.editor.updating.set(true);
+        if !matches!(section, PANEL | GESTURE) {
+            clear_layout_models(&model);
+            self.editor.choices.take();
+        }
         match section {
             PANEL | GESTURE => {
                 let mut columns = 3;
@@ -895,6 +896,13 @@ impl Controller {
         model.set_action(fields);
         self.stop_action_recording(app);
     }
+}
+
+fn clear_layout_models(model: &WorkspaceEditorState) {
+    model.set_tiles(Default::default());
+    model.set_choices(Default::default());
+    model.set_profiles(Default::default());
+    model.set_slots(Default::default());
 }
 
 fn set_identity(app: &AppWindow, identity: &str) {

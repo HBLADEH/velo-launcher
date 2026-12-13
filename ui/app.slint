@@ -6,11 +6,11 @@ import { LaunchGroupsPanel, GroupMemberRow } from "launch-groups.slint";
 export { GroupMemberRow } from "launch-groups.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { ActionButton, AppTile, ContentScroll, Glyph, LauncherItem, PageTransition, PreviewEntry, ResultRow, SurfaceBackground, Theme } from "components.slint";
-import { LauncherFooter, LauncherHeader, LauncherHome, LauncherMetrics } from "launcher-home.slint";
+import { LauncherFooter, LauncherHeader, LauncherHome, LauncherMetrics, VisibleIconRange } from "launcher-home.slint";
 import { Confirmation, ConfirmationDialog } from "confirmation.slint";
 export { Confirmation } from "confirmation.slint";
 export { ContextMenuEntry, ContextMenuWindow } from "context-menu.slint";
-import { ControlBounds, LicenseEntry, SettingsPanel, SettingsDraft } from "settings.slint";
+import { ControlBounds, LicenseEntry, SettingsLayoutMetrics, SettingsPanel, SettingsDraft } from "settings.slint";
 import { WorkspaceEditorState } from "workspace-settings.slint";
 export { WorkspaceActionDraft, WorkspaceDraft, WorkspaceChoice, WorkspaceEditorState } from "workspace-settings.slint";
 export { SettingsDraft, ControlBounds, LicenseEntry } from "settings.slint";
@@ -113,14 +113,14 @@ export component AppWindow inherits Window {
     in property <string> telemetry-endpoint;
     in property <string> telemetry-json;
     in property <bool> telemetry-sent-today;
-    out property <bool> telemetry-expanded: settings.telemetry-open;
+    in-out property <bool> telemetry-expanded;
     callback telemetry-requested();
     in property <string> backup-path;
     in property <string> data-directory;
     in property <bool> portable-distribution: false;
     in property <string> scoop-update-command;
     in property <[LicenseEntry]> third-party-licenses;
-    out property <bool> licenses-expanded: settings.licenses-expanded;
+    in-out property <bool> licenses-expanded;
     pure callback hotkey-parts(string) -> [string];
     callback item-pin-toggled(string);
     callback pinned-item-moved(string, string) -> bool;
@@ -140,10 +140,12 @@ export component AppWindow inherits Window {
     out property <bool> home-has-modules: home.has-modules;
     out property <length> launcher-header-height: LauncherMetrics.header-height;
     out property <bool> search-only-home: root.is-home && !root.file-mode && !root.home-has-modules;
-    out property <bool> layout-editing: root.appearance-open && settings.layout-editing;
-    out property <length> layout-preview-inset: settings.layout-preview-inset;
+    out property <bool> layout-editing: root.appearance-open && root.layout-editor-open;
+    out property <length> layout-preview-inset: SettingsLayoutMetrics.preview-inset;
     private property <length> home-height: root.home-height-for-width(root.viewport-width);
-    private property <length> layout-editor-height: root.layout-editing ? settings.layout-editor-height : 0px;
+    private property <bool> layout-editor-open;
+    private property <[length]> layout-heights: [];
+    private property <[VisibleIconRange]> layout-icon-ranges: [];
     in property <[LauncherItem]> pinned-items;
     in property <[LauncherItem]> frequent-items;
     in property <[LauncherItem]> system-items;
@@ -178,7 +180,13 @@ export component AppWindow inherits Window {
     in-out property <length> home-scroll-y <=> home.content-y;
     in-out property <length> result-scroll-y <=> results.content-y;
     in-out property <length> import-scroll-y <=> custom-panel.scroll-y;
-    in-out property <length> settings-scroll-y <=> settings.scroll-y;
+    in-out property <length> settings-scroll-y;
+    private property <[ControlBounds]> settings-bounds: [];
+    private property <int> settings-focus-request: 0;
+    private property <int> settings-save-request: 0;
+    // Keep the editing state while the launcher is hidden and paint the close fade.
+    out property <bool> settings-panel-mounted: root.business-enabled
+        && (root.appearance-open || settings-transition.visible);
     callback input-edited(string);
     callback backend-changed();
     callback refresh-requested();
@@ -235,7 +243,8 @@ export component AppWindow inherits Window {
         return LauncherMetrics.height(home.height-for-columns(root.columns-for-width(width)), !home.has-modules);
     }
     public pure function layout-height-for-width(width: float) -> length {
-        return settings.layout-height-for-width(width * 1px);
+        let columns = LauncherMetrics.columns(SettingsLayoutMetrics.preview-width(width * 1px));
+        return root.layout-heights.length > 0 ? root.layout-heights[columns - 1] : root.viewport-height * 1px;
     }
     public pure function result-grid-content-height(columns: int) -> length {
         return 28px + Math.ceil(root.result-items.length / columns) * (root.result-grid-tile-height + root.result-grid-gap);
@@ -268,7 +277,10 @@ export component AppWindow inherits Window {
     public function icon-visible(group: int, index: int) -> bool {
         if group == 5 { return root.presented && root.groups-open && groups-panel.icon-visible(index); }
         if group == 4 { return root.presented && root.import-open && custom-panel.icon-visible(index); }
-        if root.presented && root.layout-editing && group >= 0 && group <= 2 { return settings.layout-icon-visible(group, index); }
+        if root.presented && root.layout-editing && group >= 0 && group < root.layout-icon-ranges.length {
+            let visible = root.layout-icon-ranges[group];
+            return index >= visible.first && index < visible.end;
+        }
         if !root.presented || root.file-mode || root.appearance-open || root.import-open || root.groups-open { return false; }
         if group == 3 {
             return !root.is-home && root.result-top(index) + (root.grid-results ? root.result-grid-tile-height : 54px) > -results.content-y
@@ -289,20 +301,21 @@ export component AppWindow inherits Window {
     }
     public function restore-confirmation-focus() {
         if root.presented && !root.native-dialog-active {
-            if root.appearance-open { settings.focus-panel(); }
+            if root.appearance-open { root.request-settings-focus(); }
             else { root.focus-input(); }
         }
     }
     public function suspend-input() { parking-focus.focus(); }
     public function finish-pin-reorder() { home.reset-reorder(); }
-    public function settings-geometry() -> [ControlBounds] { return settings.control-bounds(); }
-    public function show-licenses(open: bool) { settings.show-licenses(open); }
+    public function settings-geometry() -> [ControlBounds] { return root.settings-bounds; }
+    public function show-licenses(open: bool) { root.licenses-expanded = open; }
+    function request-settings-focus() { root.settings-focus-request += 1; }
     public function workspace-save-shortcut(repeat: bool) -> bool {
         if !root.presented || !root.appearance-open || !root.workspace-editor-open
             || root.native-dialog-active || root.native-composing || root.has-preedit {
             return false;
         }
-        if !repeat { settings.save-workspace(); }
+        if !repeat { root.settings-save-request += 1; }
         return true;
     }
     public function show-appearance(open: bool) {
@@ -313,7 +326,7 @@ export component AppWindow inherits Window {
         }
         if open { root.import-open = false; root.groups-open = false; }
         root.appearance-open = open;
-        if open { if root.business-enabled { settings.focus-panel(); } else { appearance-focus.focus(); } } else { launcher-header.focus-input(); }
+        if open { if root.business-enabled { root.request-settings-focus(); } else { appearance-focus.focus(); } } else { launcher-header.focus-input(); }
     }
     public function show-workspace-editor(open: bool) {
         if open {
@@ -325,18 +338,18 @@ export component AppWindow inherits Window {
             root.workspace-editor-open = false;
             WorkspaceEditorState.close();
         }
-        settings.focus-panel();
+        root.request-settings-focus();
     }
     public function go-back-settings() {
         if root.management-busy || WorkspaceEditorState.busy { return; }
-        if root.layout-editing { settings.close-layout-editor(); }
+        if root.layout-editing { root.layout-editor-open = false; }
         else if root.workspace-editor-open { root.show-workspace-editor(false); }
         else { root.show-appearance(false); }
     }
     public function show-import(open: bool) {
         if open { root.appearance-open = false; root.groups-open = false; root.hotkey-record(false); }
         root.import-open = open;
-        if !open && root.import-return-settings { root.import-return-settings = false; root.appearance-open = true; settings.focus-panel(); return; }
+        if !open && root.import-return-settings { root.import-return-settings = false; root.appearance-open = true; root.request-settings-focus(); return; }
         if root.presented {
             if open { custom-panel.focus-panel(); } else { root.focus-input(); }
         }
@@ -345,7 +358,7 @@ export component AppWindow inherits Window {
         if open && !root.groups-open { root.group-return-settings = root.appearance-open; }
         if open { root.appearance-open = false; root.import-open = false; root.hotkey-record(false); }
         root.groups-open = open;
-        if !open && root.group-return-settings { root.group-return-settings = false; root.appearance-open = true; settings.focus-panel(); return; }
+        if !open && root.group-return-settings { root.group-return-settings = false; root.appearance-open = true; root.request-settings-focus(); return; }
         if open { root.groups-requested(); groups-panel.focus-panel(); } else { root.focus-input(); }
     }
     public function clear-input() {
@@ -387,7 +400,7 @@ export component AppWindow inherits Window {
     changed input-has-focus => { root.input-focus-changed(root.input-has-focus); }
     changed appearance-open => {
         if !root.appearance-open {
-            settings.close-layout-editor();
+            root.layout-editor-open = false;
             root.hotkey-record(false);
             if root.workspace-editor-open {
                 root.workspace-editor-open = false;
@@ -411,7 +424,6 @@ export component AppWindow inherits Window {
     changed search-only-home => { root.layout-changed(); }
     changed home-height => { if root.is-home && !root.appearance-open { root.layout-changed(); } }
     changed layout-editing => { root.layout-changed(); }
-    changed layout-editor-height => { if root.layout-editing { root.layout-changed(); } }
     changed show-pinned-projects => { root.icon-viewport-changed(); }
     changed show-frequent-projects => { root.icon-viewport-changed(); }
     changed show-system-shortcuts => { root.icon-viewport-changed(); }
@@ -420,6 +432,13 @@ export component AppWindow inherits Window {
     changed grid-results => { root.icon-viewport-changed(); }
     changed grid-columns => { root.icon-viewport-changed(); }
     changed viewport-height => { root.icon-viewport-changed(); }
+    changed settings-panel-mounted => {
+        if !root.settings-panel-mounted {
+            root.settings-bounds = [];
+            root.layout-heights = [];
+            root.layout-icon-ranges = [];
+        }
+    }
 
     // Capture commands before TextInput's cursor navigation. Other keys retain
     // normal text editing, and buttons keep their own Enter/Space semantics.
@@ -696,17 +715,23 @@ export component AppWindow inherits Window {
         if root.business-enabled && root.appearance-open && root.presented: SurfaceBackground {
             width: parent.width; height: parent.height;
         }
-        PageTransition {
+        settings-transition := PageTransition {
             open: root.business-enabled && root.appearance-open;
             presented: root.presented;
             width: parent.width; height: parent.height;
-        settings := SettingsPanel {
+        if root.settings-panel-mounted: SettingsPanel {
             x: 0px; y: 0px;
             enabled: root.presented && root.appearance-open && !root.native-dialog-active;
             width: parent.width; height: parent.height;
             draft <=> root.settings-draft; tab <=> root.settings-tab;
+            scroll-y <=> root.settings-scroll-y;
+            layout-editing <=> root.layout-editor-open;
+            licenses-expanded <=> root.licenses-expanded;
+            focus-request: root.settings-focus-request;
+            save-workspace-request: root.settings-save-request;
             telemetry-hint: root.telemetry-hint; telemetry-endpoint: root.telemetry-endpoint;
             telemetry-json: root.telemetry-json; telemetry-sent-today: root.telemetry-sent-today;
+            telemetry-open <=> root.telemetry-expanded;
             telemetry-requested => { root.telemetry-requested(); }
             hotkey-keys: root.hotkey-parts(root.hotkey-draft); hotkey-error: root.hotkey-error; recording: root.hotkey-recording;
             workspace-editing: root.workspace-editor-open; workspace-enabled: root.workspace-enabled;
@@ -723,7 +748,6 @@ export component AppWindow inherits Window {
             system-total-count: root.system-total-count; all-system-tools: root.all-system-tools;
             everything-enabled: root.everything-enabled;
             space-launch: root.settings-draft.space; scanning: root.scanning;
-            icon-viewport-changed => { root.icon-viewport-changed(); }
             close => {
                 if root.layout-editing { root.show-appearance(false); }
                 else { root.go-back-settings(); }
@@ -741,6 +765,15 @@ export component AppWindow inherits Window {
             check-update => { root.update-requested(false); }
             install-update => { root.update-requested(true); }
             drag => { root.drag-requested(); }
+            geometry-changed(bounds) => { root.settings-bounds = bounds; }
+            layout-heights-changed(heights) => {
+                root.layout-heights = heights;
+                if root.layout-editing { root.layout-changed(); }
+            }
+            layout-icon-ranges-changed(ranges) => {
+                root.layout-icon-ranges = ranges;
+                root.icon-viewport-changed();
+            }
         }
         }
     }
