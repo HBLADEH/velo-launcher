@@ -3,9 +3,92 @@ use super::{instance::Identity, preferences};
 use crate::core::{DataError, Result, update};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, EVENT_MODIFY_STATE, OpenEventW,
+    SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
+};
+
+#[derive(Clone, Copy)]
+pub struct ProgressView {
+    pub owner: isize,
+    pub dark: bool,
+    pub reduce_motion: bool,
+}
+
+/// One auto-reset event per update. The launcher consumes the first signal
+/// before it starts the script. Only then can the progress window wait for
+/// the second signal from the restarted launcher.
+pub struct FrameSignal(OwnedHandle);
+
+impl FrameSignal {
+    fn name(id: &str) -> io::Result<Vec<u16>> {
+        if !id.starts_with("velo-update-")
+            || id.len() > 64
+            || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        {
+            return Err(io::Error::other("invalid update session"));
+        }
+        Ok(super::instance::wide(&format!(r"Local\Velo.Frame.{id}")))
+    }
+
+    fn create(id: &str) -> io::Result<Self> {
+        let name = Self::name(id)?;
+        // SAFETY: the name is NUL-terminated and the new handle is owned here.
+        unsafe {
+            let handle = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            let event = Self(OwnedHandle::from_raw_handle(handle));
+            if exists {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            Ok(event)
+        }
+    }
+
+    pub fn open(id: &str) -> io::Result<Self> {
+        let name = Self::name(id)?;
+        // SAFETY: the name lives through the call, OpenEvent returns an owned handle.
+        unsafe {
+            let handle = OpenEventW(
+                EVENT_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE,
+                0,
+                name.as_ptr(),
+            );
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(OwnedHandle::from_raw_handle(handle)))
+        }
+    }
+
+    pub fn notify(&self) {
+        // SAFETY: the event remains open while borrowed.
+        unsafe {
+            SetEvent(self.0.as_raw_handle());
+        }
+    }
+
+    pub fn wait(&self, millis: u32) -> io::Result<bool> {
+        // SAFETY: the event remains open while borrowed.
+        match unsafe { WaitForSingleObject(self.0.as_raw_handle(), millis) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
 
 pub fn writable(directory: &Path) -> bool {
     tempfile::Builder::new()
@@ -79,6 +162,7 @@ pub fn prepare(
     );
     let mut file = tempfile::Builder::new()
         .prefix("velo-update-")
+        .rand_bytes(20)
         .suffix(".ps1")
         .tempfile_in(directory)
         .map_err(|e| DataError::new("create update script", e))?;
@@ -90,9 +174,10 @@ pub fn prepare(
         .keep()
         .map_err(|e| DataError::new("keep update script", e))
 }
-pub fn schedule(path: &Path) -> Result<()> {
+fn script_command(path: &Path) -> Result<Command> {
     let root = preferences::windows_directory()?;
-    Command::new(root.join("System32/WindowsPowerShell/v1.0/powershell.exe"))
+    let mut command = Command::new(root.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+    command
         .env_remove("PSModulePath")
         .args([
             "-NoProfile",
@@ -106,10 +191,83 @@ pub fn schedule(path: &Path) -> Result<()> {
         // PowerShell 5.1 rejects a verbatim \\?\ script path in its
         // AuthorizationManager even when execution policy permits the file.
         .arg(powershell_path(path))
-        .creation_flags(0x08000000 | 0x00000200)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    Ok(command)
+}
+
+pub fn schedule(path: &Path) -> Result<()> {
+    script_command(path)?
         .spawn()
         .map_err(|e| DataError::new("start update script", e))?;
     Ok(())
+}
+
+pub fn schedule_with_progress(
+    script: &Path,
+    running: &Path,
+    view: ProgressView,
+    release: &str,
+    stopping: &AtomicBool,
+) -> Result<Child> {
+    let mut command = script_command(script)?;
+    let error = |e| DataError::new("start update window", e);
+    let id = script
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let frame = FrameSignal::create(id).map_err(error)?;
+    // The installer needs exclusive access to the original EXE. Run only
+    // the display mode of a separate copy, never the normal launcher.
+    let path = script.with_extension("exe");
+    let mut copy = std::fs::File::create_new(&path).map_err(error)?;
+    let result = (|| {
+        let mut source = std::fs::File::open(running).map_err(error)?;
+        io::copy(&mut source, &mut copy).map_err(error)?;
+        drop(copy);
+        update::check_cancel(stopping)?;
+        let mut window = Command::new(&path)
+            .args([
+                "--update-progress",
+                id,
+                &view.owner.to_string(),
+                &view.dark.to_string(),
+                &view.reduce_motion.to_string(),
+                release,
+            ])
+            .stdin(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .map_err(error)?;
+        let launch = (|| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !frame.wait(50).map_err(error)? {
+                update::check_cancel(stopping)?;
+                if window.try_wait().map_err(error)?.is_some() || Instant::now() >= deadline {
+                    return Err(error(io::Error::other("progress window unavailable")));
+                }
+            }
+            update::check_cancel(stopping)?;
+            // The script inherits the write end. The UI can only receive status
+            // tokens, never executable paths, installer arguments or commands.
+            command
+                .arg("-ProgressPid")
+                .arg(window.id().to_string())
+                .stdout(window.stdin.take().expect("piped progress input"))
+                .spawn()
+                .map_err(|e| DataError::new("start update script", e))?;
+            Ok(())
+        })();
+        if launch.is_err() {
+            let _ = window.kill();
+            let _ = window.wait();
+        }
+        launch.map(|()| window)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    // After handoff the script removes this copy once the window exits.
+    result
 }
 
 fn powershell_path(path: &Path) -> PathBuf {
@@ -135,6 +293,47 @@ fn powershell_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_signal_is_scoped_to_one_update_and_resets_between_windows() {
+        let id = format!("velo-update-{}", std::process::id());
+        let parent = FrameSignal::create(&id).unwrap();
+        assert!(FrameSignal::create(&id).is_err());
+        assert!(FrameSignal::open(r"velo-update-..\other").is_err());
+        let progress = FrameSignal::open(&id).unwrap();
+        assert!(!parent.wait(0).unwrap());
+        progress.notify();
+        assert!(parent.wait(0).unwrap());
+        drop(parent);
+        assert!(!progress.wait(0).unwrap());
+        FrameSignal::open(&id).unwrap().notify();
+        assert!(progress.wait(0).unwrap());
+        drop(progress);
+        assert!(FrameSignal::open(&id).is_err());
+    }
+
+    #[test]
+    fn failed_window_start_never_schedules_an_invisible_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir
+            .path()
+            .join(format!("velo-update-{}-fail.ps1", std::process::id()));
+        std::fs::write(&script, "# must not launch").unwrap();
+        let missing = dir.path().join("missing.exe");
+        let result = schedule_with_progress(
+            &script,
+            &missing,
+            ProgressView {
+                owner: 0,
+                dark: false,
+                reduce_motion: false,
+            },
+            "v1.0.0",
+            &AtomicBool::new(false),
+        );
+        assert_eq!(result.unwrap_err().operation, "start update window");
+        assert!(!script.with_extension("exe").exists());
+    }
 
     #[test]
     fn reads_the_failure_for_the_current_copy_once() {

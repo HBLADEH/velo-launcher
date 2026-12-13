@@ -25,6 +25,15 @@ impl NativeWindow {
         self.0 as HWND
     }
 
+    pub fn fade_out(self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{AW_BLEND, AW_HIDE, AnimateWindow};
+        // SAFETY: the calling UI thread owns the visible top-level window.
+        // Normal teardown still hides it if the compositor declines to animate.
+        unsafe {
+            AnimateWindow(self.hwnd(), 140, AW_HIDE | AW_BLEND);
+        }
+    }
+
     pub fn set_border_color(self, [red, green, blue]: [u8; 3]) -> bool {
         let color = u32::from_le_bytes([red, green, blue, 0]);
         // Windows 10 does not support this attribute. The caller keeps the Slint outline then.

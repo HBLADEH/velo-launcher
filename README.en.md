@@ -75,7 +75,7 @@ See the [screenshot directory](docs/images/README.md) for more captures and prom
 - **Custom items**: drag, select, or paste paths to add folders, `.exe`, `.lnk`, and `.url` files. Search for them by name or pin them to Home. Steam game shortcuts on the desktop or in the Start menu appear after an index refresh.
 - **Appearance and preferences**: light, dark or system theme, list or grid layout, login startup, result limits, ranking weights and index refresh settings. The window has a thin outline that follows the theme and uses native rounded corners on Windows 11.
 - **Local data and backups**: background index refresh, visible-range icon loading with a cache budget, and [backups of settings, workspace layouts, custom entries, pins and launch groups](docs/user-guide.md#备份与恢复配置).
-- **Updates**: GitHub Releases checks, SHA-256 verification, configuration backup before installation, and system-installer upgrades that preserve settings.
+- **Updates** check GitHub Releases, verify the download against its SHA-256 checksum and back up your settings. The installed version preserves your settings and shows [update progress](docs/user-guide.md#更新-velo) through preparation, installation and restart.
 
 **New in 0.11.0**
 

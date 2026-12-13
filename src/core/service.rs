@@ -398,7 +398,7 @@ pub struct Runtime {
     refresh: Option<SyncSender<()>>,
     actions: Option<SyncSender<Work>>,
     action_busy: Arc<AtomicBool>,
-    updates: Option<SyncSender<bool>>,
+    updates: Option<SyncSender<Option<updater::ProgressView>>>,
     file_search: Option<FileSearchWorker>,
     file_search_enabled: bool,
     update_busy: Arc<AtomicBool>,
@@ -985,7 +985,8 @@ impl Runtime {
         }
     }
 
-    pub fn update(&self, install: bool) -> bool {
+    /// An install request carries the current window settings. None only checks releases.
+    pub fn update(&self, install: Option<updater::ProgressView>) -> bool {
         let Some(sender) = &self.updates else {
             return false;
         };
@@ -1287,7 +1288,11 @@ fn check_home_pin_limit(snapshot: &Snapshot, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, busy: &AtomicBool) {
+fn update_worker(
+    shared: &Shared,
+    requests: std::sync::mpsc::Receiver<Option<updater::ProgressView>>,
+    busy: &AtomicBool,
+) {
     let portable_distribution = shared
         .options
         .as_ref()
@@ -1311,7 +1316,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
     }
     let mut first = true;
     loop {
-        let (install, automatic) = if first {
+        let (view, automatic) = if first {
             first = false;
             match requests.recv_timeout(Duration::from_secs(12)) {
                 Ok(install) => (install, false),
@@ -1327,7 +1332,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
                     if busy.swap(true, Ordering::AcqRel) {
                         continue;
                     }
-                    (false, true)
+                    (None, true)
                 }
                 Err(_) => return,
             }
@@ -1340,6 +1345,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
         if shared.stopping.load(Ordering::Acquire) {
             return;
         }
+        let install = view.is_some();
         state.busy = true;
         state.progress = (install && !portable_distribution).then_some(InstallProgress::Preparing);
         state.scheduled = false;
@@ -1366,7 +1372,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
             }
             let info = Arc::new(client.check(update::CURRENT, &shared.stopping)?);
             state.info = info.clone();
-            if !install {
+            let Some(view) = view else {
                 state.message = if state.info.release.is_none() {
                     "当前已是最新版本".into()
                 } else if let Some(release) = state
@@ -1389,10 +1395,11 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
                     )
                 };
                 return Ok(());
-            }
-            if state.info.release.is_none() {
-                return Err(DataError::new("install update", "no newer version"));
-            }
+            };
+            let release = info
+                .release
+                .as_ref()
+                .ok_or_else(|| DataError::new("install update", "no newer version"))?;
             let current =
                 std::env::current_exe().map_err(|e| DataError::new("find update executable", e))?;
             let installed_product = shared
@@ -1421,27 +1428,46 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
             shared.event(Event::Update(Box::new(state.clone())));
             let script = prepare_update(shared, &source, portable, &hash)?;
             update::check_cancel(&shared.stopping)?;
-            updater::schedule(&script)?;
+            updater::schedule_with_progress(
+                &script,
+                &current,
+                view,
+                &release.tag_name,
+                &shared.stopping,
+            )?;
             state.scheduled = true;
-            state.message = "更新已准备，将重新启动 Velo".into();
             Ok(())
         })();
         if let Err(error) = result {
-            state.message = format!(
-                "{}；请检查网络、代理和目录权限后重试",
-                match error.operation {
-                    "verify update SHA-256" => "更新文件校验失败，已丢弃下载内容",
-                    "require update checksum" | "find update checksum" =>
-                        "更新缺少有效的 SHA-256 校验记录，已停止安装",
-                    "require matching Rust update artifact" => "发布页未提供适用的 Rust 更新包",
-                    "backup settings" | "backup before update" => "更新前配置备份失败，已停止安装",
-                    _ => "更新未完成",
+            let reason = match error.operation {
+                "start update window" => "无法显示更新窗口，已停止安装",
+                "start update script" => "无法启动更新脚本，已停止安装",
+                "verify update SHA-256" => "更新文件校验失败，已丢弃下载内容",
+                "require update checksum" | "find update checksum" => {
+                    "更新缺少有效的 SHA-256 校验记录，已停止安装"
                 }
-            );
+                "require matching Rust update artifact" => "发布页未提供适用的 Rust 更新包",
+                "backup settings" | "backup before update" => "更新前配置备份失败，已停止安装",
+                _ => "更新未完成",
+            };
+            state.message = if matches!(
+                error.operation,
+                "start update window" | "start update script"
+            ) {
+                format!("{reason}。请重试，或手动运行官方安装包。")
+            } else {
+                format!("{reason}；请检查网络、代理和目录权限后重试")
+            };
             eprintln!("event=update_failed operation={}", error.operation);
         }
         if automatic && let Some(message) = &startup_failure {
             state.message.clone_from(message);
+        }
+        if state.scheduled {
+            // The launcher must exit before the script can replace it.
+            // Never accept a second install while the UI is winding down.
+            shared.event(Event::Update(Box::new(state)));
+            return;
         }
         state.busy = false;
         state.progress = None;

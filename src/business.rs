@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::platform::windows::{interaction, preferences};
+use crate::platform::windows::{interaction, preferences, updater};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -749,7 +749,18 @@ impl Controller {
                 | Event::FileOpened { .. }
                 | Event::FileUtility { .. }) => self.files.receive(event),
                 Event::Update(state) => {
+                    if state.scheduled {
+                        // The worker already observed the progress window's first frame.
+                        // Leave Settings intact until then, including its progress strip.
+                        app.set_update_handoff(true);
+                        app.invoke_quit_requested();
+                        continue;
+                    }
                     app.set_update_busy(state.busy);
+                    app.set_update_handoff(matches!(
+                        state.progress,
+                        Some(InstallProgress::PreparingInstaller)
+                    ));
                     let (percent, detail) = match state.progress {
                         Some(InstallProgress::Download(DownloadProgress::Transfer {
                             received,
@@ -767,10 +778,6 @@ impl Controller {
                             received,
                             total: None,
                         })) if received > 0 => (-1, format!("已下载 {}", download_size(received))),
-                        Some(
-                            InstallProgress::Download(DownloadProgress::Verifying)
-                            | InstallProgress::PreparingInstaller,
-                        ) => (100, String::new()),
                         _ => (-1, String::new()),
                     };
                     app.set_update_progress(percent);
@@ -802,9 +809,6 @@ impl Controller {
                             })
                             .into(),
                     );
-                    if state.scheduled {
-                        app.invoke_quit_requested();
-                    }
                 }
             }
         }
@@ -1109,7 +1113,12 @@ impl Controller {
     }
     fn update(&self, install: bool) {
         if let Some(app) = self.app.upgrade() {
-            if self.runtime.borrow().update(install) {
+            let view = install.then(|| updater::ProgressView {
+                owner: owner(&app).unwrap_or_default(),
+                dark: app.get_dark_theme(),
+                reduce_motion: app.get_reduce_motion(),
+            });
+            if self.runtime.borrow().update(view) {
                 app.set_update_busy(true);
             } else {
                 app.set_update_message("其他操作正在进行，请稍后重试".into());

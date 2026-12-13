@@ -501,17 +501,22 @@ pub(crate) fn install_failure_file(target: &Path) -> String {
 }
 
 pub(crate) fn install_failure_message(status: &str) -> Option<String> {
+    let detail = install_failure_detail(status)?;
+    Some(match status.trim() {
+        "cancelled" | "restart" => detail,
+        _ => format!("上一轮更新未完成，{detail}"),
+    })
+}
+
+pub fn install_failure_detail(status: &str) -> Option<String> {
     let message = match status.trim() {
-        "wait-for-exit" => "上一轮更新未完成，Velo 未能退出。请从托盘退出后重试。",
-        "verify-download" => "上一轮更新未完成，安装前无法校验更新文件。请重新下载。",
-        "replace-executable" => "上一轮更新未完成，无法替换程序文件。请检查目录权限和文件占用。",
-        "start-installer" => {
-            "上一轮更新未完成，无法启动安装器。请确认 Windows 管理员提示，或手动运行官方安装包。"
-        }
-        "missing-installer-exit-code" => {
-            "上一轮更新未确认安装结果。请检查版本，或手动运行官方安装包。"
-        }
-        "restart" => "上一轮安装完成后未能自动重启。请核对当前版本。",
+        "cancelled" => "已取消管理员授权，当前版本未更改。",
+        "wait-for-exit" => "Velo 未能退出。请从托盘退出后重试。",
+        "verify-download" => "安装前无法校验更新文件。请重新下载。",
+        "replace-executable" => "无法替换程序文件。请检查目录权限和文件占用。",
+        "start-installer" => "无法启动安装器。请确认 Windows 管理员提示，或手动运行官方安装包。",
+        "missing-installer-exit-code" => "无法确认安装结果。请检查版本，或手动运行官方安装包。",
+        "restart" => "安装完成后未能自动打开 Velo。请从开始菜单手动打开并检查版本。",
         status => {
             let code = status
                 .strip_prefix("installer-exit:")?
@@ -527,7 +532,7 @@ pub(crate) fn install_failure_message(status: &str) -> Option<String> {
                 36 => "程序文件仍被占用，请从托盘退出 Velo 后重试。",
                 _ => "请手动运行官方安装包查看详细提示。",
             };
-            return Some(format!("上一轮更新未完成（安装器错误 {code}）。{hint}"));
+            return Some(format!("安装器错误 {code}。{hint}"));
         }
     };
     Some(message.into())
@@ -546,58 +551,28 @@ pub fn script(
         .map(|s| literal(s))
         .collect::<Vec<_>>()
         .join(", ");
-    let failure_file = install_failure_file(target);
+    let install_args = if portable {
+        "$null".into()
+    } else {
+        let directory = target.parent().unwrap_or(Path::new("")).display();
+        literal(&format!("/S /D={directory}"))
+    };
     let mut lines = vec![
+        "param([int]$ProgressPid = 0)".into(),
         "$ErrorActionPreference = 'Stop'".into(),
         format!("$veloTarget = {}", literal(&target.to_string_lossy())),
         format!("$veloSource = {}", literal(&source.to_string_lossy())),
         format!("$veloArguments = @({args})"),
-        "$veloScript = $MyInvocation.MyCommand.Path".into(),
-        format!("$veloFailureFile = Join-Path (Split-Path -Parent $veloScript) '{failure_file}'"),
-        "try {".into(),
-        "  $veloFailure = 'wait-for-exit'".into(),
-        format!("  $veloParent = Get-Process -Id {pid} -ErrorAction SilentlyContinue"),
-        "  if ($veloParent -and -not $veloParent.WaitForExit(180000)) { throw $veloFailure }".into(),
-        "  $veloFailure = 'verify-download'".into(),
-        "  $veloHasher = [System.Security.Cryptography.SHA256]::Create()".into(),
-        "  $veloStream = [System.IO.File]::OpenRead($veloSource)".into(),
-        "  try { $veloHash = [BitConverter]::ToString($veloHasher.ComputeHash($veloStream)).Replace('-', '') } finally { $veloStream.Dispose(); $veloHasher.Dispose() }".into(),
-        format!("  if ($veloHash -ne {}) {{ throw $veloFailure }}", literal(sha256)),
+        format!("$veloFailureName = '{}'", install_failure_file(target)),
+        format!("$veloParentPid = {pid}"),
+        format!("$veloExpected = {}", literal(sha256)),
+        format!("$veloInstallArgs = {install_args}"),
     ];
-    if portable {
-        lines.extend([
-            "  $veloFailure = 'replace-executable'".into(),
-            "  $veloReplaced = $false".into(),
-            "  for ($veloAttempt = 0; $veloAttempt -lt 180; $veloAttempt++) {".into(),
-            "    try { Copy-Item -LiteralPath $veloSource -Destination $veloTarget -Force -ErrorAction Stop; $veloReplaced = $true; break } catch { Start-Sleep -Seconds 1 }".into(),
-            "  }".into(),
-            "  if (-not $veloReplaced) { throw $veloFailure }".into(),
-        ]);
-    } else {
-        let directory = target.parent().unwrap_or(Path::new("")).display();
-        lines.extend([
-            "  $veloFailure = 'start-installer'".into(),
-            format!("  $veloInstallArgs = {}", literal(&format!("/S /D={directory}"))),
-            "  $veloInstaller = Start-Process -FilePath $veloSource -ArgumentList $veloInstallArgs -Verb RunAs -Wait -PassThru".into(),
-            "  $veloExitCode = $veloInstaller.ExitCode".into(),
-            "  if ($null -eq $veloExitCode) { $veloFailure = 'missing-installer-exit-code'; throw $veloFailure }".into(),
-            "  if ($veloExitCode -ne 0) { $veloFailure = 'installer-exit:' + $veloExitCode; throw $veloFailure }".into(),
-        ]);
-    }
-    lines.extend([
-        "  $veloFailure = 'restart'".into(),
-        "  Remove-Item -LiteralPath $veloFailureFile -Force -ErrorAction SilentlyContinue".into(),
-        "  if ($veloArguments.Count) { Start-Process -FilePath $veloTarget -ArgumentList $veloArguments } else { Start-Process -FilePath $veloTarget }".into(),
-        "} catch {".into(),
-        "  $veloFailure | Set-Content -LiteralPath ($veloScript + '.log') -Encoding Ascii -ErrorAction SilentlyContinue".into(),
-        "  $veloFailure | Set-Content -LiteralPath ($veloScript + '.result') -Encoding Ascii -ErrorAction SilentlyContinue".into(),
-        "  Move-Item -LiteralPath ($veloScript + '.result') -Destination $veloFailureFile -Force -ErrorAction SilentlyContinue".into(),
-        "  if ($veloArguments.Count) { Start-Process -FilePath $veloTarget -ArgumentList $veloArguments -ErrorAction SilentlyContinue } else { Start-Process -FilePath $veloTarget -ErrorAction SilentlyContinue }".into(),
-        "  exit 1".into(),
-        "}".into(),
-        "Remove-Item -LiteralPath $veloSource -Force -ErrorAction SilentlyContinue".into(),
-        "Remove-Item -LiteralPath $veloScript -Force -ErrorAction SilentlyContinue".into(),
-    ]);
+    lines.extend(
+        include_str!("../../windows/app-update.ps1")
+            .lines()
+            .map(str::to_owned),
+    );
     lines.join("\r\n") + "\r\n"
 }
 
@@ -896,6 +871,84 @@ mod tests {
                 assert!(script.contains("-Verb RunAs -Wait"));
                 assert!(script.contains("/S /D=D:\\中文 O''Brien"));
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_reports_consent_result_and_restart_in_order() {
+        use std::{fs, process::Command};
+        let powershell = crate::platform::windows::preferences::windows_directory()
+            .unwrap()
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        for (result, stages) in [
+            ("success", "authorize install restart"),
+            ("busy", "authorize install failed:installer-exit:36"),
+            ("cancelled", "authorize failed:cancelled"),
+            ("bad-hash", "failed:verify-download"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let installer = dir.path().join("fake.bin");
+            let target = dir.path().join("Velo.exe");
+            let file = dir.path().join("velo-update-fixture.ps1");
+            fs::write(&installer, b"fixture").unwrap();
+            let hash = format!("{:x}", Sha256::digest(b"fixture"));
+            let mut code = script(
+                &target,
+                &installer,
+                false,
+                if result == "bad-hash" { "wrong" } else { &hash },
+                2_147_483_647,
+                &[],
+            );
+            // Replace only the process boundary. No executable, elevation or
+            // installation is needed to exercise the generated Windows PS 5 script.
+            let start = "[Diagnostics.Process]::Start($start)";
+            assert!(code.contains(start));
+            code = code.replace(start, "(Start-Fixture $start)");
+            let wrapper = r#"
+function Start-Fixture($info) {
+    if ($info.Verb -ne 'RunAs' -or !$info.UseShellExecute -or $info.Arguments -notlike '/S /D=*') { throw 'arguments' }
+    if ($env:TEST_RESULT -eq 'cancelled') { throw [ComponentModel.Win32Exception]::new(1223) }
+    $child = [PSCustomObject]@{ ExitCode = $null }
+    $child | Add-Member ScriptMethod WaitForExit { $this.ExitCode = if ($env:TEST_RESULT -eq 'busy') { 36 } else { 0 } }
+    return $child
+}
+function Start-Process($FilePath, $ArgumentList, $ErrorAction) {
+    if ($ArgumentList -notcontains '--update-frame=velo-update-fixture') { throw 'frame' }
+    [Console]::Out.WriteLine('launched')
+}
+"#;
+            code = code.replace(
+                "$ErrorActionPreference = 'Stop'",
+                &format!("$ErrorActionPreference = 'Stop'\r\n{wrapper}"),
+            );
+            fs::write(&file, format!("\u{feff}{code}")).unwrap();
+            let output = Command::new(&powershell)
+                .env_remove("PSModulePath")
+                .env("TEST_RESULT", result)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(file)
+                .args(["-ProgressPid", "2147483647"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                format!("{stages} launched"),
+                "{result}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.status.success(), result == "success");
+            assert_eq!(installer.exists(), result != "success");
         }
     }
 

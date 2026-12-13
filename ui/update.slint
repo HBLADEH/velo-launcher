@@ -1,0 +1,126 @@
+import { ActionButton, Glyph, Theme } from "components.slint";
+
+component UpdateStep inherits Rectangle {
+    in property <bool> active;
+    in property <bool> done;
+    in property <string> label;
+
+    track := Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: 6px;
+        border-radius: 3px; background: Theme.border;
+        if root.active : Rectangle {
+            private property <float> t: Theme.reduce-motion ? 0.25 : Math.mod(animation-tick() / 2.8s, 1);
+            x: (parent.width - self.width) * (0.5 - 0.5 * Math.cos(t * 360deg));
+            width: parent.width * 0.37; height: parent.height;
+            border-radius: 3px; background: Theme.accent;
+        }
+        Rectangle {
+            x: 0px; y: 0px; width: root.done ? parent.width : 0px; height: parent.height;
+            border-radius: 3px; background: Theme.accent;
+            animate width { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
+        }
+    }
+    HorizontalLayout {
+        x: 0px; y: 16px; width: root.width; height: 20px;
+        alignment: center; spacing: 4px;
+        if root.done : Rectangle {
+            width: 16px;
+            Glyph { width: 16px; height: 16px; icon-key: "check"; }
+        }
+        Text {
+            text: root.label; font-size: 13px; font-weight: root.active ? 600 : 400;
+            color: root.active ? Theme.accent : root.done ? Theme.fg : Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// This window runs without the launcher's focus, tray or single-instance lifecycle.
+export component UpdateWindow inherits Window {
+    in-out property <bool> dark-theme <=> Theme.dark;
+    in-out property <bool> reduce-motion <=> Theme.reduce-motion;
+    in property <string> versions;
+    in property <int> step;
+    in property <bool> authorizing;
+    in property <bool> slow;
+    in property <string> problem;
+    in property <string> detail;
+    in property <bool> dismissible;
+    in property <bool> draw-border: true;
+    callback dismiss();
+
+    title: heading.text;
+    icon: @image-url("assets/logo.png");
+    default-font-family: "Segoe UI";
+    width: 420px; height: 198px; no-frame: true; always-on-top: true;
+    background: Theme.surface;
+    Image {
+        x: 20px; y: 20px; width: 43px; height: 43px;
+        source: @image-url("assets/logo.png"); image-fit: contain;
+    }
+    heading := Text {
+        x: 75px; y: 20px; height: 43px; vertical-alignment: center;
+        text: root.problem != "" ? root.problem : root.step == 3 ? "Velo 已更新" : "正在更新 Velo";
+        font-size: 19px; font-weight: 700; color: Theme.fg;
+    }
+    if root.problem == "" : Text {
+        x: heading.x + heading.width + 12px; y: heading.y;
+        width: parent.width - self.x - 24px; height: heading.height;
+        text: root.versions; font-size: 13px; color: Theme.muted;
+        overflow: elide; horizontal-alignment: right; vertical-alignment: center;
+    }
+    if root.problem == "" : HorizontalLayout {
+        x: 24px; y: 84px; width: parent.width - 48px; height: 36px; spacing: 7px;
+        accessible-role: progress-indicator; accessible-label: heading.text;
+        accessible-value: root.step == 0 ? prepare.label : root.step == 1 ? install.label : restart.label;
+        prepare := UpdateStep {
+            active: root.step == 0; done: root.step > 0;
+            label: self.done ? "准备就绪" : root.authorizing ? "等待授权" : "正在准备";
+        }
+        install := UpdateStep {
+            active: root.step == 1; done: root.step > 1;
+            label: self.done ? "安装完成" : self.active ? "正在安装" : "安装新版";
+        }
+        restart := UpdateStep {
+            active: root.step == 2; done: root.step > 2;
+            label: self.done ? "已启动" : self.active ? "正在启动" : "重新打开";
+        }
+    }
+    if root.problem != "" : Text {
+        x: 24px; y: 66px; width: parent.width - 48px; height: 70px;
+        text: root.detail; wrap: word-wrap; font-size: 13px; line-height-factor: 1.35;
+        color: Theme.fg; vertical-alignment: center;
+    }
+    Rectangle {
+        x: 0px; y: parent.height - self.height; width: parent.width; height: 54px;
+        background: Theme.bg.mix(Theme.surface, 0.65);
+        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+        if root.dismissible : ActionButton {
+            x: parent.width - self.width - 22px; width: 88px; height: 32px;
+            text: "知道了"; text-size: 13px; primary: true; focus-ring: true;
+            activated => { root.dismiss(); }
+        }
+        if !root.dismissible : HorizontalLayout {
+            x: 22px; width: parent.width - 44px; height: parent.height; alignment: start; spacing: 7px;
+            Rectangle {
+                width: 19px;
+                Glyph { width: 19px; height: 19px; icon-key: root.step == 3 ? "check" : "info"; }
+            }
+            if root.step == 1 && root.problem == "" : Text {
+                text: "请勿关机或重启电脑。"; font-size: 13px; font-weight: 600; color: Theme.fg; vertical-alignment: center;
+            }
+            Text {
+                text: root.problem != "" ? "正在重新打开 Velo…"
+                    : root.step == 3 ? "新版 Velo 已打开。"
+                    : root.step == 2 ? "新版已安装，正在重新打开 Velo。"
+                    : root.step == 1 ? (root.slow ? "安装仍在进行，请稍候。" : "更新完成后 Velo 会自动打开。")
+                    : root.authorizing ? "请在 Windows 弹出的授权窗口中确认安装。" : "正在准备安装，请稍候。";
+                font-size: 13px; color: Theme.muted; vertical-alignment: center;
+            }
+        }
+    }
+    if root.draw-border : Rectangle {
+        width: parent.width; height: parent.height;
+        border-width: 1px; border-color: Theme.window-border;
+    }
+}

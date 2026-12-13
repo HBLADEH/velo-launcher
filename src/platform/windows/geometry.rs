@@ -191,6 +191,38 @@ pub fn launcher_work_area_for_window(native: NativeWindow) -> Option<Bounds> {
     monitor_work_area(window_monitor(native)).map(|(work, _)| work)
 }
 
+/// Center on the visible Settings HWND, even if it was dragged across monitors.
+/// Downloads can finish with the launcher hidden. Use the current screen then.
+pub fn update_layout(owner: NativeWindow, width: i32, height: i32) -> Option<Layout> {
+    let mut rect = RECT::default();
+    // SAFETY: GetWindowRect only reads the borrowed HWND and writes our local RECT.
+    let visible = owner.visible() && unsafe { GetWindowRect(owner.hwnd(), &mut rect) != 0 };
+    let monitor = if visible {
+        window_monitor(owner)
+    } else {
+        monitor_under_cursor()?
+    };
+    let (work, dpi) = monitor_work_area(monitor)?;
+    let anchor = if visible {
+        Bounds::from_rect(rect)
+    } else {
+        work
+    };
+    let width = (width * dpi as i32 + 48) / 96;
+    let height = (height * dpi as i32 + 48) / 96;
+    let centered = Bounds {
+        x: anchor.x + (anchor.width - width) / 2,
+        y: anchor.y + (anchor.height - height) / 2,
+        width,
+        height,
+    };
+    Some(Layout {
+        work,
+        dpi,
+        bounds: placement(work, (width, height), Some(centered)),
+    })
+}
+
 pub fn layout(
     native: NativeWindow,
     logical_widths: (i32, i32),
