@@ -175,7 +175,7 @@ foreach ($mode in @('success', 'failure')) {
             if (-not $marker.injected_failure -or $targetHash -ne $previousHash -or -not (Test-Path -LiteralPath $installerPath)) {
                 throw 'Failed installation did not preserve and restart the original program.'
             }
-            if ((Get-Content -LiteralPath ($scriptPath + '.log') -Raw) -notmatch 'Installer failed') { throw 'The failure was not reported by the update script.' }
+            if ((Get-Content -LiteralPath ($scriptPath + '.log') -Raw).Trim() -ne 'installer-exit:1') { throw 'The update script did not preserve the installer exit code.' }
         }
         if ((Get-FileHash -LiteralPath $configPath).Hash -ne $configHash -or
             (Get-FileHash -LiteralPath $backup[0].FullName).Hash -ne $configHash) { throw 'Installation changed the saved configuration or its backup.' }

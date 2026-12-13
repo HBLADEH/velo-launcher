@@ -1,7 +1,7 @@
 use super::preferences::Root;
 use super::{instance::Identity, preferences};
 use crate::core::{DataError, Result, update};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -33,6 +33,26 @@ pub fn target(portable: bool) -> Result<PathBuf> {
     // installation owns the legacy machine registration.
     std::env::current_exe().map_err(|e| DataError::new("find update target", e))
 }
+
+pub fn take_install_failure(directory: &Path) -> Result<Option<String>> {
+    let target = std::env::current_exe().map_err(|e| DataError::new("find update target", e))?;
+    take_failure_file(&directory.join(update::install_failure_file(&target)))
+}
+
+fn take_failure_file(path: &Path) -> Result<Option<String>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(DataError::new("open update result", error)),
+    };
+    let mut status = String::new();
+    file.take(128)
+        .read_to_string(&mut status)
+        .map_err(|e| DataError::new("read update result", e))?;
+    std::fs::remove_file(path).map_err(|e| DataError::new("consume update result", e))?;
+    Ok(update::install_failure_message(&status))
+}
+
 pub fn prepare(
     directory: &Path,
     target: &Path,
@@ -115,6 +135,23 @@ fn powershell_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_failure_for_the_current_copy_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = std::env::current_exe().unwrap();
+        let failure = directory.path().join(update::install_failure_file(&target));
+        let other = directory
+            .path()
+            .join(update::install_failure_file(Path::new("other.exe")));
+        std::fs::write(&failure, "installer-exit:35\r\n").unwrap();
+        std::fs::write(&other, "installer-exit:36\r\n").unwrap();
+
+        let message = take_install_failure(directory.path()).unwrap().unwrap();
+        assert!(message.contains("安装器错误 35") && message.contains("所有权"));
+        assert!(take_install_failure(directory.path()).unwrap().is_none());
+        assert!(other.exists());
+    }
 
     #[cfg(feature = "product")]
     #[test]

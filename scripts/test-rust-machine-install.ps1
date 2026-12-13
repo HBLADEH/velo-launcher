@@ -127,9 +127,27 @@ try {
                 if((Program-State) -ne $original -or (Test-Path -LiteralPath (Join-Path $root '.velo-rollback'))){throw 'Concurrent installer changed program, registration, shortcuts or journal.'}
             } finally {if($installMutexHeld){$installMutex.ReleaseMutex()};$installMutex.Dispose()}
             $cases.Add(@{Name='concurrent-machine-installer-rejected-before-snapshot';Passed=$true})
+
+            $unprotected = Join-Path $EvidenceDirectory ("unprotected-"+[guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $unprotected | Out-Null
+            try {
+                $acl = Get-Acl -LiteralPath $unprotected
+                $acl.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)
+                Set-Acl -LiteralPath $unprotected -AclObject $acl
+                Invoke-Installer 'software-installer.exe' 35 $unprotected
+                if ((Program-State) -ne $original -or (Get-ChildItem -LiteralPath $unprotected -Force)) {
+                    throw 'An installer rejected for directory permissions changed machine state.'
+                }
+            } finally {
+                if (-not (Get-ChildItem -LiteralPath $unprotected -Force | Select-Object -First 1)) {
+                    [IO.Directory]::Delete($unprotected)
+                }
+            }
+            $cases.Add(@{Name='unprotected-directory-returns-exit-35-before-change';Passed=$true})
+
             [IO.File]::WriteAllText((Join-Path $root 'user-owned.keep'),'Synthetic unknown file must survive takeover, rollback and Rust uninstall.')
             $locked=[IO.File]::Open($exe,'Open','Read','Read')
-            try{Invoke-Installer 'software-installer.exe' 30}finally{$locked.Dispose()}
+            try{Invoke-Installer 'software-installer.exe' 36}finally{$locked.Dispose()}
             if((Program-State) -ne $original){throw 'Locked Go takeover changed the original program or registration.'}
             $cases.Add(@{Name='locked-Go-takeover-rejected-before-change';Passed=$true})
             $originalExe=Join-Path $EvidenceDirectory 'original-go.exe'
@@ -137,7 +155,7 @@ try {
             try{
                 [IO.File]::WriteAllText($exe,'Unsupported baseline must not be taken over.')
                 $unsupported=Program-State
-                Invoke-Installer 'software-installer.exe' 30
+                Invoke-Installer 'software-installer.exe' 37
                 if((Program-State) -ne $unsupported){throw 'Unsupported baseline rejection changed state.'}
             }finally{Copy-Item -LiteralPath $originalExe -Destination $exe -Force}
             $cases.Add(@{Name='unknown-baseline-rejected-without-change';Passed=$true})
@@ -155,14 +173,14 @@ try {
             $before=Program-State
             $locked=[IO.File]::Open($exe,'Open','Read','Read')
             try{
-                Invoke-Installer 'femtovg-installer.exe' 30
+                Invoke-Installer 'femtovg-installer.exe' 36
                 $null=Invoke-Uninstaller 'Uninstall' $false
             }finally{$locked.Dispose()}
             if((Program-State) -ne $before){throw 'Locked Rust upgrade/uninstall changed state.'}
             $cases.Add(@{Name='locked-Rust-upgrade-and-uninstall-rejected';Passed=$true})
             # This separate fixture adds one throw AFTER replacement to the exact
             # embedded script, then rehashes its payload. It is never published.
-            Invoke-Installer 'fault-installer.exe' 30
+            Invoke-Installer 'fault-installer.exe' 31
             $failure=Get-Content -LiteralPath (Join-Path $root '.velo-rollback/last-error.json') -Raw|ConvertFrom-Json
             if($failure.ExitCode -ne 31 -or $failure.RecoveryRequired -or (Program-State) -ne $before -or (Test-Path -LiteralPath (Join-Path $root '.velo-rollback/pending.json'))){throw 'Post-replacement failure did not restore byte-exact program/registry/shortcuts.'}
             Assert-ArchiveCompacted
@@ -209,7 +227,7 @@ try {
             }
             Remove-Item -LiteralPath $installedDirectory.FullName -Recurse -Force
             $stale = Program-State
-            Invoke-Installer 'fault-installer.exe' 30 $alternate
+            Invoke-Installer 'fault-installer.exe' 31 $alternate
             $failure = Get-Content -LiteralPath (Join-Path $alternate '.velo-rollback/last-error.json') -Raw | ConvertFrom-Json
             $leftovers = 'velo-launcher.exe','uninstall.exe','.velo-rust','.velo-rollback/pending.json' | Where-Object {
                 Test-Path -LiteralPath (Join-Path $alternate $_)
@@ -231,7 +249,7 @@ try {
             $alternateID = Install-ID $alternate
             $alternateKey = "$registry-$alternateID"
             $alternateBefore = Program-State $alternate $alternateID
-            Invoke-Installer 'fault-installer.exe' 30 $alternate
+            Invoke-Installer 'fault-installer.exe' 31 $alternate
             $failure = Get-Content -LiteralPath (Join-Path $alternate '.velo-rollback/last-error.json') -Raw | ConvertFrom-Json
             if ($failure.ExitCode -ne 31 -or (Program-State) -ne $original -or
                 (Program-State $alternate $alternateID) -ne $alternateBefore -or
@@ -251,7 +269,7 @@ try {
             Assert-Rust 'software'
             $first = Program-State
             $second = Program-State $alternate $alternateID
-            Invoke-Installer 'fault-installer.exe' 30 $alternate
+            Invoke-Installer 'fault-installer.exe' 31 $alternate
             $failure = Get-Content -LiteralPath (Join-Path $alternate '.velo-rollback/last-error.json') -Raw | ConvertFrom-Json
             if ($failure.ExitCode -ne 31 -or (Program-State) -ne $first -or
                 (Program-State $alternate $alternateID) -ne $second) {

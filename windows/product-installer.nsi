@@ -143,7 +143,7 @@ Function CheckInstallDirectory
   MessageBox MB_OK|MB_ICONSTOP "$FailureMessage"
   Abort
 FunctionEnd
-!macro FailureFunction PREFIX
+!macro FailureFunction PREFIX INSTALL
 Function ${PREFIX}ReportFailure
   ${Switch} $0
     ${Case} 1
@@ -187,11 +187,16 @@ Function ${PREFIX}ReportFailure
     ${Default}
       StrCpy $FailureMessage "操作未完成。请查看下方详细信息中的失败原因。"
   ${EndSwitch}
+  SetErrorLevel 30
   ${If} $0 == 22
   ${OrIf} $0 == 33
     SetErrorLevel $0
-  ${Else}
-    SetErrorLevel 30
+  !if ${INSTALL} = 1
+  ; Forward documented machine-install.ps1 failures to the update helper.
+  ${ElseIf} $0 >= 31
+  ${AndIf} $0 <= 40
+    SetErrorLevel $0
+  !endif
   ${EndIf}
   IfSilent report_failure_done
   SetDetailsView show
@@ -200,8 +205,8 @@ Function ${PREFIX}ReportFailure
 report_failure_done:
 FunctionEnd
 !macroend
-!insertmacro FailureFunction ""
-!insertmacro FailureFunction "un."
+!insertmacro FailureFunction "" 1
+!insertmacro FailureFunction "un." 0
 Section "Install"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\payload"

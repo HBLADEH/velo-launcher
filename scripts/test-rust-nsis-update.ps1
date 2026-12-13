@@ -153,7 +153,7 @@ if ($plan.Case -eq 'success') {
 } else {
     if ($actualHash -ne $plan.PreviousSHA256 -or -not (Test-Path -LiteralPath $plan.Installer) -or
         -not (Test-Path -LiteralPath $plan.Script) -or -not (Test-Path -LiteralPath $errorLog)) { throw 'Cancelled NSIS update did not preserve old program/package/script and report failure.' }
-    if ((Get-Content -Raw -LiteralPath $errorLog) -notmatch '(?i)cancel|取消|0x800704c7|1223') { throw 'The failed update did not report the expected UAC cancellation.' }
+    if ((Get-Content -Raw -LiteralPath $errorLog).Trim() -ne 'start-installer') { throw 'The update should report failure to start the installer after the operator declines UAC.' }
 }
 Assert-ConfigAndBackup
 [ordered]@{

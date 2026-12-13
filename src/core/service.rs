@@ -1300,12 +1300,23 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
         update::Client::for_build(http::Http)
     };
     let mut state = UpdateState::default();
+    let startup_failure = match updater::take_install_failure(&shared.directory.join("updates")) {
+        Ok(message) => message,
+        Err(error) => {
+            eprintln!("event=update_result_failed operation={}", error.operation);
+            None
+        }
+    };
+    if let Some(message) = &startup_failure {
+        state.message.clone_from(message);
+        shared.event(Event::Update(Box::new(state.clone())));
+    }
     let mut first = true;
     loop {
-        let install = if first {
+        let (install, automatic) = if first {
             first = false;
             match requests.recv_timeout(Duration::from_secs(12)) {
-                Ok(install) => install,
+                Ok(install) => (install, false),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if !shared
                         .store
@@ -1318,13 +1329,13 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
                     if busy.swap(true, Ordering::AcqRel) {
                         continue;
                     }
-                    false
+                    (false, true)
                 }
                 Err(_) => return,
             }
         } else {
             match requests.recv() {
-                Ok(install) => install,
+                Ok(install) => (install, false),
                 Err(_) => return,
             }
         };
@@ -1431,6 +1442,9 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
                 }
             );
             eprintln!("event=update_failed operation={}", error.operation);
+        }
+        if automatic && let Some(message) = &startup_failure {
+            state.message.clone_from(message);
         }
         state.busy = false;
         state.progress = None;
