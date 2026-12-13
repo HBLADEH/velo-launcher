@@ -635,16 +635,16 @@ export component SettingsPanel inherits FocusScope {
 
             SettingPage {
                 current: root.tab == 5 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
-                PageTitle { width: parent.width; title: "备份"; detail: "备份已保存的配置，例如快捷键、主题和索引目录。"; }
+                PageTitle { width: parent.width; title: "备份"; detail: "备份已保存的设置、工作台、自定义项目、固定项和启动组合。"; }
                 backup-group := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
                     SettingRow {
-                        title: "配置备份"; detail: "每次备份会生成一个独立的 JSON 文件。"; control-width: 86px;
+                        title: "配置备份"; detail: "每次生成独立文件夹，不含使用历史和缓存。"; control-width: 86px;
                         ActionButton { width: parent.control-width; height: parent.control-height; text: "创建备份"; text-size: 13px; enabled: root.enabled && !root.busy && !root.update-busy; activated => { root.backup(); } }
                     }
                     Divider {}
                     SettingRow {
-                        title: "备份文件夹"; detail: root.backup-path == "" ? "位于 Velo 数据目录的 backups 文件夹。" : root.backup-path;
+                        title: root.backup-path == "" ? "备份位置" : "本次备份"; detail: root.backup-path == "" ? "位于 Velo 数据目录的 backups 文件夹。" : "backups\\" + root.backup-path;
                         control-width: 86px;
                         ActionButton { width: parent.control-width; height: parent.control-height; text: "打开目录"; text-size: 13px; enabled: root.enabled && !root.busy; activated => { root.open-backups(); } }
                     }
@@ -652,7 +652,7 @@ export component SettingsPanel inherits FocusScope {
                 SettingHeading { x: 0px; y: backup-group.y + backup-group.height + 24px; text: "恢复配置"; }
                 backup-detail := SettingHint {
                     x: 0px; y: backup-group.y + backup-group.height + 58px; width: parent.width; height: self.preferred-height;
-                    text: "退出 Velo，将备份复制到数据目录并命名为 config.json，再启动 Velo。自定义项目、固定项和历史记录保存在数据目录的其他文件中。";
+                    text: "从托盘退出 Velo，另存当前配置。将同一份备份中的 JSON 文件复制到数据目录，替换同名文件后重启。\n\n旧版单文件备份仅含设置，恢复时请改名为 config.json。";
                 }
             }
 

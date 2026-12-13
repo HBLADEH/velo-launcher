@@ -119,6 +119,11 @@ foreach ($mode in @('pages-smoke-test','pages-restart-test')) {
 $saved = Get-Content -LiteralPath (Join-Path $dataDirectory 'config.json') -Raw | ConvertFrom-Json
 if ($saved.result_layout -ne 'grid' -or $saved.max_results -ne 20 -or $saved.auto_check_updates -or -not $saved.keep_open_on_blur) { throw 'Settings did not survive restart or an unsaved draft was persisted.' }
 if (-not (Test-Path -LiteralPath (Join-Path $dataDirectory 'backup-created.png'))) { throw 'Missing backup screenshot.' }
+$snapshots = @(Get-ChildItem -LiteralPath (Join-Path $dataDirectory 'backups') -Directory -Filter 'velo-*')
+if ($snapshots.Count -ne 1) { throw 'Expected one settings backup folder.' }
+foreach ($name in 'config.json', 'application-library.json') {
+    if (-not (Test-Path -LiteralPath (Join-Path $snapshots[0].FullName $name) -PathType Leaf)) { throw "Missing $name in settings backup." }
+}
 if (-not (Test-Path -LiteralPath $manualShortcut)) { throw 'Removing the custom record changed the source file.' }
 Write-Output 'RS-11 settings, grid, import, pin, backup, restart and confirmation integration passed.'
 if ($LegacyCopySource) {

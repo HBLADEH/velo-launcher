@@ -100,6 +100,65 @@ pub(crate) fn preserve_bytes(directory: &Path, prefix: &str, bytes: &[u8]) -> Re
     Ok(destination)
 }
 
+/// Call under the service commit lock, after DataStore has migrated any legacy
+/// library. Keep disk bytes even when a newer group format disabled the editor.
+pub fn backup_settings(data: &Path) -> Result<PathBuf> {
+    create_settings_backup(data).map_err(|e| DataError::new("backup settings", e))
+}
+
+fn create_settings_backup(data: &Path) -> io::Result<PathBuf> {
+    use super::data::{CONFIG_FILE, LIBRARY_FILE};
+    use super::launch_groups::GROUPS_FILE;
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    fn ordinary(path: &Path) -> io::Result<fs::Metadata> {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("unexpected backup reparse point"));
+        }
+        Ok(metadata)
+    }
+
+    let backups = std::path::absolute(data.join("backups"))?;
+    fs::create_dir_all(&backups)?;
+    if !ordinary(&backups)?.is_dir() {
+        return Err(io::Error::other("invalid backup directory"));
+    }
+    let pending = Builder::new().prefix(".pending-").tempdir_in(&backups)?;
+    // Only config is created at startup. Never copy history, caches,
+    // telemetry state or user files found alongside these documents.
+    for name in [CONFIG_FILE, LIBRARY_FILE, GROUPS_FILE] {
+        let source = data.join(name);
+        match ordinary(&source) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Err(io::Error::other("invalid backup source")),
+            Err(e) if name != CONFIG_FILE && e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+        let mut input = fs::File::open(source)?;
+        let mut output = fs::File::create_new(pending.path().join(name))?;
+        let expected = input.metadata()?.len();
+        if io::copy(&mut input, &mut output)? != expected {
+            return Err(io::Error::other("backup source changed during copy"));
+        }
+        output.sync_all()?;
+    }
+    let timestamp: DateTime<Utc> = std::time::SystemTime::now().into();
+    let suffix = pending
+        .path()
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix(".pending-"))
+        .ok_or_else(|| io::Error::other("invalid temporary directory name"))?;
+    let destination = backups.join(format!(
+        "velo-{}-{suffix}",
+        timestamp.format("%Y%m%d-%H%M%S")
+    ));
+    crate::atomic_file::move_file(pending.path(), &destination, false)?;
+    Ok(destination)
+}
+
 /// Writers serialize the whole read/modify/flush/publish operation. Readers only
 /// hold a short lock to acquire the last committed Arc; disk I/O never blocks them.
 pub struct Store<T> {

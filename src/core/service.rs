@@ -1254,9 +1254,7 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 .update(|library| library::delete(library, &id))?;
             "已移除自定义项目及其固定项，磁盘内容保留".into()
         }
-        Manage::Backup => store
-            .config
-            .backup(&shared.directory.join("backups"))?
+        Manage::Backup => storage::backup_settings(&shared.directory)?
             .to_string_lossy()
             .into_owned(),
         Manage::OpenBackups(owner) => {
@@ -1436,8 +1434,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
                     "require update checksum" | "find update checksum" =>
                         "更新缺少有效的 SHA-256 校验记录，已停止安装",
                     "require matching Rust update artifact" => "发布页未提供适用的 Rust 更新包",
-                    "read backup source" | "create backup" | "write backup" | "flush backup"
-                    | "commit backup" => "更新前配置备份失败，已停止安装",
+                    "backup settings" | "backup before update" => "更新前配置备份失败，已停止安装",
                     _ => "更新未完成",
                 }
             );
@@ -1461,9 +1458,8 @@ fn prepare_update(shared: &Shared, source: &Path, portable: bool, hash: &str) ->
     shared
         .store
         .get()
-        .ok_or_else(|| DataError::new("backup before update", "not initialized"))?
-        .config
-        .backup(&shared.directory.join("backups"))?;
+        .ok_or_else(|| DataError::new("backup before update", "not initialized"))?;
+    storage::backup_settings(&shared.directory)?;
     let identity = &shared
         .options
         .as_ref()
@@ -1933,9 +1929,10 @@ mod tests {
         let state = directory.join("telemetry-state.json");
         assert!(!state.exists());
         fs::write(&state, b"unrelated state").unwrap();
-        let backup = manage(&shared, Manage::Backup).unwrap();
+        let backup = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        assert_eq!(fs::read_dir(&backup).unwrap().count(), 1);
         assert_eq!(
-            fs::read(backup).unwrap(),
+            fs::read(backup.join("config.json")).unwrap(),
             fs::read(directory.join("config.json")).unwrap()
         );
         assert_eq!(fs::read(state).unwrap(), b"unrelated state");
@@ -1951,6 +1948,11 @@ mod tests {
         initialize(&shared).unwrap();
         assert!(shared.snapshot().unwrap().is_some());
         assert!(!shared.snapshot().unwrap().unwrap().groups_available);
+        let backup = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        assert_eq!(
+            fs::read(backup.join("launch-groups.json")).unwrap(),
+            original
+        );
         assert_eq!(fs::read(path).unwrap(), original);
         assert!(manage(&shared, Manage::DeleteGroup("group:missing".into())).is_err());
     }
@@ -2683,11 +2685,11 @@ mod tests {
                 .as_deref(),
             Some(&workspace),
         );
-        let backup = store
-            .config
-            .backup(&directory.path().join("backups"))
-            .unwrap();
-        assert_eq!(fs::read(backup).unwrap(), fs::read(path).unwrap());
+        let backup = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        assert_eq!(
+            fs::read(backup.join("config.json")).unwrap(),
+            fs::read(path).unwrap()
+        );
     }
 
     #[test]
@@ -2987,21 +2989,110 @@ mod tests {
     }
 
     #[test]
+    fn backup_round_trips_group_members_custom_apps_and_pin_order() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("原始数据");
+        let source = shared(&data);
+        initialize(&source).unwrap();
+        let apps: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|id| AppItem {
+                id: id.into(),
+                name: id.into(),
+                path: format!(r"C:\apps\{id}.exe"),
+                ..AppItem::default()
+            })
+            .collect();
+        let group = Group {
+            id: "group:pair".into(),
+            name: "工作".into(),
+            members: apps
+                .iter()
+                .map(|app| launch_groups::Member::from_app(app).unwrap())
+                .collect(),
+            ..Group::default()
+        };
+        let library = ApplicationLibrary {
+            applications: Some(apps.clone()),
+            pin_order: vec![group.id.clone(), apps[0].id.clone()],
+            ..ApplicationLibrary::empty().with_new_pin(&apps[0]).unwrap()
+        };
+        source
+            .store
+            .get()
+            .unwrap()
+            .library
+            .update(|_| Ok(library.clone()))
+            .unwrap();
+        manage(&source, Manage::SaveGroup(group.clone())).unwrap();
+        manage(&source, Manage::Pin(group.id.clone(), true)).unwrap();
+        for file in [
+            "history.json",
+            "index.json",
+            "quick-launch.json",
+            "other.json",
+        ] {
+            fs::write(data.join(file), b"excluded").unwrap();
+        }
+        let backup = PathBuf::from(manage(&source, Manage::Backup).unwrap());
+        let restored = root.path().join("恢复");
+        fs::create_dir(&restored).unwrap();
+        assert_eq!(fs::read_dir(&backup).unwrap().count(), 3);
+        for name in [
+            "config.json",
+            "application-library.json",
+            "launch-groups.json",
+        ] {
+            assert_eq!(
+                fs::read(backup.join(name)).unwrap(),
+                fs::read(data.join(name)).unwrap()
+            );
+            fs::copy(backup.join(name), restored.join(name)).unwrap();
+        }
+        let reopened = shared(&restored);
+        initialize(&reopened).unwrap();
+        let snapshot = reopened.snapshot().unwrap().unwrap();
+        assert_eq!(*snapshot.library, library);
+        assert!(snapshot.groups.is_pinned(&group.id));
+        assert_eq!(snapshot.groups.groups, [group]);
+    }
+
+    #[test]
     fn backup_preserves_disk_original_and_failure_prevents_any_update_script() {
         let directory = tempfile::tempdir().unwrap();
         let shared = shared(directory.path());
         let bytes = b" { \"version\": 1, \"extra\": [12345678901234567890123456789] }\r\n";
         fs::write(directory.path().join("config.json"), bytes).unwrap();
         initialize(&shared).unwrap();
-        let backup = manage(&shared, Manage::Backup).unwrap();
-        assert_eq!(fs::read(backup).unwrap(), bytes);
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(directory.path().join("config.json"))
-            .unwrap();
-        assert!(prepare_update(&shared, Path::new("verified.exe"), true, &"a".repeat(64)).is_err());
-        assert!(!directory.path().join("updates").exists());
-        drop(lock);
+        let backup = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        let second = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        assert_ne!(backup, second);
+        assert_eq!(fs::read(backup.join("config.json")).unwrap(), bytes);
+        for name in [
+            "config.json",
+            "application-library.json",
+            "launch-groups.json",
+        ] {
+            let path = directory.path().join(name);
+            if !path.exists() {
+                fs::write(&path, b"{}").unwrap();
+            }
+            let _lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap();
+            assert!(manage(&shared, Manage::Backup).is_err());
+            let error = prepare_update(&shared, Path::new("verified.exe"), true, &"a".repeat(64))
+                .unwrap_err();
+            assert_eq!(error.operation, "backup settings");
+            assert!(!directory.path().join("updates").exists());
+            assert_eq!(
+                fs::read_dir(directory.path().join("backups"))
+                    .unwrap()
+                    .count(),
+                2
+            );
+        }
     }
 }

@@ -681,7 +681,11 @@ impl Controller {
                     match result {
                         Ok(message) => {
                             if kind == "backup" {
-                                app.set_backup_path(message.as_str().into());
+                                let folder = Path::new(&message)
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or(&message);
+                                app.set_backup_path(folder.into());
                             } else {
                                 app.set_selection_notice(message.as_str().into());
                                 app.set_import_notice(message.as_str().into());
@@ -708,6 +712,9 @@ impl Controller {
                         }
                         Err(error) => {
                             let notice = match error.operation {
+                                "backup settings" => {
+                                    "配置备份失败，请检查文件占用、目录权限和磁盘空间"
+                                }
                                 "reserve global hotkey" => {
                                     "快捷键被占用或不可用，原快捷键和设置已保留"
                                 }
