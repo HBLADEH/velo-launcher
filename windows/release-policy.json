@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.10 passed Windows 11 x64 desktop verification and license review for both renderers, plus isolated Windows Server 2025 installer transaction and exit-code verification with synthetic payloads.",
-  "Evidence": "docs/baselines/2026-12-13-v0.13.10/README.md",
-  "LicenseReview": "docs/baselines/2026-12-13-v0.13.10/README.md",
-  "ReleaseTag": "v0.13.10",
+  "Scope": "Velo 0.13.11 desktop code passed both renderer checks and license review before the version bump. Isolated update handoffs used simulated installation signals. Unchanged machine installer retains v0.13.10 acceptance scope.",
+  "Evidence": "docs/baselines/2026-12-14-v0.13.11/README.md",
+  "LicenseReview": "docs/baselines/2026-12-14-v0.13.11/README.md",
+  "ReleaseTag": "v0.13.11",
   "G4Passed": true,
   "RedistributionCleared": true,
   "PublicReleaseApproved": true,
-  "Approval": "Repository owner requested pushing Velo v0.13.10 on 2026-12-13 (Asia/Shanghai).",
-  "ReleaseEvidence": "docs/baselines/2026-12-13-v0.13.10/README.md"
+  "Approval": "Repository owner requested publishing Velo v0.13.11 on 2026-12-14 (Asia/Shanghai).",
+  "ReleaseEvidence": "docs/baselines/2026-12-14-v0.13.11/README.md"
 }
