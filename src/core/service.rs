@@ -3769,7 +3769,10 @@ mod tests {
             .library
             .update(|_| Ok(library.clone()))
             .unwrap();
-        manage(&source, Manage::SaveGroup(group.clone())).unwrap();
+        // Saving a group validates new members against the published catalog.
+        let cache = source.snapshot().unwrap().unwrap().cache.clone();
+        source.publish(cache).unwrap();
+        save_group(&source, group.clone()).unwrap();
         manage(&source, Manage::Pin(group.id.clone(), true)).unwrap();
         for file in [
             "history.json",
