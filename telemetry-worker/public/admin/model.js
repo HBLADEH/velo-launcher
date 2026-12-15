@@ -1,6 +1,14 @@
+// The API supplies Beijing calendar dates. Do date-only arithmetic without
+// converting those labels to the browser's local time zone.
 const DAY = 86400000;
 const iso = (time) => new Date(time).toISOString().slice(0, 10);
 const shift = (date, days) => iso(Date.parse(date) + days * DAY);
+
+const clock = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", hourCycle: "h23",
+  hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+export const beijingTime = instant => clock.format(instant);
 
 function weekStart(isoDay) {
   return shift(isoDay, -((new Date(isoDay).getUTCDay() + 6) % 7));
@@ -56,6 +64,6 @@ export function calendar(stats) {
 }
 
 export function csv(daily) {
-  return "\uFEFF日期 (UTC),日活跃,周首次,月首次,新增\r\n" +
+  return "\uFEFF日期 (北京时间),日活跃,周首次,月首次,新增\r\n" +
     daily.map(row => [row.day, row.dau, row.wau, row.mau, row.new_users].join(",")).join("\r\n");
 }

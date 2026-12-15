@@ -13,12 +13,13 @@ const UPSERT_FEATURE = `
   INSERT INTO daily_feature_stats (day, feature, count) VALUES (?, ?, 1)
   ON CONFLICT (day, feature) DO UPDATE SET count = count + 1`;
 
-function utcDay(date: Date): string {
-  return date.toISOString().slice(0, 10);
+// Modern Beijing time is UTC+08:00. Shift instants once, never stored day labels.
+function beijingDay(instant: number, daysAgo = 0): string {
+  return new Date(instant + 8 * 3_600_000 - daysAgo * 86_400_000).toISOString().slice(0, 10);
 }
 
-export async function recordPulse(db: D1Database, pulse: Pulse): Promise<void> {
-  const day = utcDay(new Date());
+export async function recordPulse(db: D1Database, pulse: Pulse, receivedAt: number): Promise<void> {
+  const day = beijingDay(receivedAt);
   const { v, os, renderer, dist, flags, period: { d, w, m, n } } = pulse;
   await db.batch([
     db.prepare(UPSERT_STATS).bind(day, v, os, renderer, dist, d, w, m, n),
@@ -26,14 +27,13 @@ export async function recordPulse(db: D1Database, pulse: Pulse): Promise<void> {
   ]);
 }
 
-export async function readStats(db: D1Database, days: number, calendar = false) {
-  const today = new Date();
-  const to = utcDay(today);
-  const from = utcDay(new Date(today.getTime() - (days - 1) * 86_400_000));
+export async function readStats(db: D1Database, days: number, calendar = false, now = Date.now()) {
+  const to = beijingDay(now);
+  const from = beijingDay(now, days - 1);
   // Include the start of the first calendar bucket and the prior month for
   // comparisons. Never extend a query beyond the API's 365-day horizon.
   const lookback = calendar ? Math.min(365, Math.max(62, days + 30)) : days;
-  const since = utcDay(new Date(today.getTime() - (lookback - 1) * 86_400_000));
+  const since = beijingDay(now, lookback - 1);
 
   // Only the four literal column names below enter SQL. Bind both date bounds.
   const distribution = (column: "version" | "os" | "renderer" | "dist") =>

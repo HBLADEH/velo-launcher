@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { after, before, beforeEach, test } from "node:test";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
+import { recordPulse, readStats } from "../src/db.ts";
+import { calendar } from "../public/admin/model.js";
 
 const token = randomBytes(32).toString("hex");
 const origin = "https://telemetry.test";
@@ -55,7 +57,8 @@ function stats(query = "", authorization = "Bearer " + token) {
 }
 
 function day(offset = 0) {
-  return new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" })
+    .format(Date.now() + offset * 86_400_000);
 }
 
 async function assertEmpty() {
@@ -78,7 +81,31 @@ test("health, not found and method restrictions", async () => {
   }
 });
 
-test("UPSERT increments just one UTC row per dimension set and one per unique flag", async () => {
+test("Beijing midnight moves writes, query windows, weeks and months together", async () => {
+  // Sunday to Monday, and December to January, while UTC is still Sunday.
+  const midnight = Date.parse("2024-01-01T00:00:00+08:00");
+  const sample = { ...pulse, flags: ["groups"], period: { d: 1, w: 1, m: 1, n: 0 } };
+  await recordPulse(db, sample, midnight - 1);
+  await recordPulse(db, { ...sample, v: "2.0.0", flags: ["workbench"] }, midnight);
+  const yesterday = await readStats(db, 1, false, midnight - 1);
+  assert.equal(yesterday.to, "2023-12-31");
+  assert.deepEqual(yesterday.features, [{ feature: "groups", count: 1, adoption_rate: 1 }]);
+  const today = await readStats(db, 1, true, midnight);
+  assert.equal(today.from, "2024-01-01");
+  assert.equal(today.to, today.from);
+  assert.equal(today.since, "2023-11-01");
+  assert.deepEqual(today.versions, [{ version: "2.0.0", count: 1, share: 1 }]);
+  assert.deepEqual(today.features, [{ feature: "workbench", count: 1, adoption_rate: 1 }]);
+  assert.deepEqual(today.prior, yesterday.trend);
+  const { series } = calendar(today);
+  for (const key of ["dau", "wau", "mau"]) assert.equal(series[key].current, 1);
+  const week = await readStats(db, 7, false, midnight + 8 * 3_600_000);
+  assert.equal(week.from, "2023-12-26");
+  assert.equal(week.to, today.to);
+  assert.deepEqual(week.trend.map(row => row.day), [yesterday.to, today.to]);
+});
+
+test("UPSERT increments just one Beijing row per dimension set and one per unique flag", async () => {
   for (const period of [pulse.period, { d: 1, w: 0, m: 1, n: 1 }]) {
     const res = await post(JSON.stringify({ ...pulse, period }), "Application/JSON; charset=utf-8");
     assert.equal(res.status, 204);

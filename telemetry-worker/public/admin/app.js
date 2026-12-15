@@ -1,4 +1,4 @@
-import { calendar, metrics, csv } from "./model.js";
+import { beijingTime, calendar, metrics, csv } from "./model.js";
 import { makePlot, number, svg } from "./chart.js";
 
 const $ = selector => document.querySelector(selector);
@@ -152,7 +152,7 @@ function showDaily(selectedDay) {
 }
 
 function render() {
-  $("#dates").textContent = stats.from.replaceAll("-", ".") + " – " + stats.to.replaceAll("-", ".") + " UTC";
+  $("#dates").textContent = stats.from.replaceAll("-", ".") + " – " + stats.to.replaceAll("-", ".") + " 北京时间";
   choose("#range", "days", stats.days);
   for (const metric of metrics) {
     const { current, comparison } = model.series[metric.key];
@@ -254,7 +254,7 @@ async function load(days, token = secret) {
     $("#gate").hidden = true;
     $("#dashboard").hidden = false;
     render();
-    $("#updated").textContent = new Date().toISOString().slice(11, 19) + " UTC 更新";
+    $("#updated").textContent = beijingTime(Date.now()) + " 更新";
     if (entering) $("#page-title").focus();
   } catch {
     if (request !== pending) return;

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { calendar, csv } from "../public/admin/model.js";
+import { beijingTime, calendar, csv } from "../public/admin/model.js";
+
+test("refresh clock shows Beijing time including midnight", () => {
+  assert.equal(beijingTime(Date.parse("2026-12-14T15:59:59Z")), "23:59:59");
+  assert.equal(beijingTime(Date.parse("2026-12-14T16:00:00Z")), "00:00:00");
+});
 
 function row(day, dau, wau = 0, mau = 0, new_users = 0) {
   return { day, dau, wau, mau, new_users };
@@ -32,6 +37,7 @@ test("sparse timeline fills missing days and keeps context out of daily totals a
   assert.equal(series.mau.current, 11);
   assert.equal(series.mau.points.length, 1);
   const lines = csv(daily).split("\r\n");
+  assert.equal(lines[0], "\uFEFF日期 (北京时间),日活跃,周首次,月首次,新增");
   assert.equal(lines.length, 8);
   assert.equal(lines.at(-1), "2026-12-12,6,2,1,1");
   assert.equal(lines[1], "2026-12-06,0,0,0,0");

@@ -43,10 +43,11 @@ export default {
 
     try {
       if (path === "/v1/pulse") {
+        const receivedAt = Date.now();
         const pulse = await readPulse(request);
         if (pulse === 413) return error(413, "body_too_large");
         if (pulse === 400 || url.search) return error(400, "invalid_pulse");
-        await recordPulse(env.DB, pulse);
+        await recordPulse(env.DB, pulse, receivedAt);
         return new Response(null, { status: 204 });
       }
 
