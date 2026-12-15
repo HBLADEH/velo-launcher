@@ -1001,6 +1001,7 @@ impl Controller {
                             || state.info.manual_update.is_some(),
                     );
                     let release = state.info.release.as_ref();
+                    app.set_update_version(release.map_or("", |r| r.tag_name.as_str()).into());
                     let notes = release.map_or("", |r| r.body.as_str());
                     if app.get_update_notes().as_str() != notes {
                         app.set_update_notes(notes.into());

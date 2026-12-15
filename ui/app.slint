@@ -152,6 +152,10 @@ export component AppWindow inherits Window {
     callback item-pin-toggled(string);
     callback pinned-item-moved(string, string) -> bool;
     in property <string> update-message;
+    in property <string> update-version;
+    private property <string> update-hint: !root.update-available || root.picking-members ? ""
+        : root.update-progress-visible ? (root.update-progress >= 0 ? "下载中 " + root.update-progress + "%" : "更新中…")
+        : "有新版本 " + root.update-version;
     in property <string> update-notes;
     in property <string> update-release-label;
     in property <int> update-progress;
@@ -412,6 +416,11 @@ export component AppWindow inherits Window {
         root.appearance-open = open;
         if open { if root.business-enabled { root.request-settings-focus(); } else { appearance-focus.focus(); } } else { launcher-header.focus-input(); }
     }
+    function show-update() {
+        root.settings-tab = 6;
+        root.settings-scroll-y = 0px;
+        root.show-appearance(true);
+    }
     public function show-workspace-editor(open: bool) {
         if open && (root.alias-open || root.picking-members || root.group-can-return-to-picking) { return; }
         if open {
@@ -582,6 +591,8 @@ export component AppWindow inherits Window {
         launcher-header := LauncherHeader {
             x: 0px; y: 0px; width: parent.width;
             show-divider: !root.search-only-home;
+            update-hint: root.search-only-home ? root.update-hint : "";
+            open-update => { root.show-update(); }
             draggable: root.lifecycle-enabled && self.interactive;
             interactive: root.file-active && !root.native-dialog-active;
             business-enabled: root.business-enabled; everything-enabled: root.everything-enabled;
@@ -726,6 +737,8 @@ export component AppWindow inherits Window {
 
         if !root.search-only-home: LauncherFooter {
             x: 0px; y: parent.height - self.height; width: parent.width;
+            update-hint: root.update-hint;
+            open-update => { root.show-update(); }
             status: root.picking-members ? root.selection-notice : root.file-mode ? (root.selection-notice != "" ? root.selection-notice : root.file-items.length > 0 ? root.file-items.length + " / " + root.file-total + " 个结果" : root.file-status) : root.platform-error != "" ? root.platform-error : root.hotkey-error != "" ? "快捷键不可用，请打开设置" : root.selection-notice != "" ? root.selection-notice : root.workspace-notice != "" ? root.workspace-notice : root.scanning ? "正在更新索引…" : root.item-count + " 个应用就绪";
             offer-original: root.launch-original-id != "" && root.launch-original-id == root.selected-id && !root.file-mode;
             launch-original => { root.launch-original(root.launch-original-id); }

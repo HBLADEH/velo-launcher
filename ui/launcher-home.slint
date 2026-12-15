@@ -15,6 +15,40 @@ export global LauncherMetrics {
     }
 }
 
+component UpdateButton inherits ActionButton {
+    in property <length> available-width;
+    private property <bool> highlighted: root.enabled && (root.has-hover || root.has-keyboard-focus);
+    private property <duration> feedback: Theme.reduce-motion || !Theme.presented ? 0ms : 160ms;
+    visible: root.text != "";
+    width: min(label.preferred-width + 48px, root.available-width);
+    height: 28px;
+    flat: true;
+    show-text: false;
+    focus-ring: true;
+    border-radius: root.radius;
+    background: root.highlighted ? Theme.hover : transparent;
+    animate background { duration: root.feedback; }
+    Rectangle {
+        x: 6px; y: 8px; width: 12px; height: 12px; border-radius: 6px;
+        background: Theme.accent.with-alpha(0.12);
+        Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; }
+    }
+    label := Text {
+        x: 24px; width: max(0px, parent.width - 48px); height: parent.height;
+        text: root.text; font-size: 12px; font-weight: 500; color: Theme.accent;
+        vertical-alignment: center; overflow: elide;
+    }
+    // Draw the chevron directly since Software cannot rotate the down-arrow asset.
+    Path {
+        private property <length> offset: root.highlighted && !Theme.reduce-motion ? 2px : 0px;
+        animate offset { duration: root.feedback; easing: ease-out; }
+        x: label.x + label.width + 6px + self.offset; y: 9px;
+        width: 7px; height: 10px; viewbox-width: 7; viewbox-height: 10;
+        fill: transparent; stroke: Theme.accent; stroke-width: 1.2px;
+        commands: "M 1.5 1.5 L 5 5 L 1.5 8.5";
+    }
+}
+
 export component LauncherHeader inherits Rectangle {
     in property <bool> interactive: true;
     in property <bool> preview: false;
@@ -24,6 +58,8 @@ export component LauncherHeader inherits Rectangle {
     in property <bool> file-mode: false;
     in property <bool> everything-enabled: false;
     in property <bool> settings-open: false;
+    in property <string> update-hint;
+    callback open-update();
     in property <bool> picking-members;
     in-out property <string> input-text;
     out property <bool> input-has-focus: input.has-focus;
@@ -76,7 +112,8 @@ export component LauncherHeader inherits Rectangle {
         }
         input := TextInput {
             x: root.file-mode ? 74px : 39px; y: 0px;
-            width: max(1px, parent.width - (root.file-mode ? 144px : root.everything-enabled ? 109px : 92px));
+            width: max(1px, update.visible ? update.x - self.x - 6px
+                : parent.width - (root.file-mode ? 144px : root.everything-enabled ? 109px : 92px));
             height: parent.height;
             text <=> root.input-text;
             single-line: true; enabled: root.interactive;
@@ -101,10 +138,18 @@ export component LauncherHeader inherits Rectangle {
             enabled: root.interactive;
             activated => { root.switch-mode(); }
         }
-        if (!root.everything-enabled || root.picking-members) && (root.business-enabled || root.input-text == ""): Text {
+        if !update.visible && (!root.everything-enabled || root.picking-members) && (root.business-enabled || root.input-text == ""): Text {
             x: parent.width - 39px; y: 0px; width: 30px; height: parent.height;
             text: "搜索"; font-size: 10px; color: Theme.muted;
             horizontal-alignment: center; vertical-alignment: center;
+        }
+        // In search-only mode use the trailing hint slot without moving the field or Tab switch.
+        update := UpdateButton {
+            private property <length> right-inset: root.everything-enabled ? 70px : 8px;
+            x: parent.width - self.right-inset - self.width; y: (parent.height - self.height) / 2;
+            available-width: clamp(parent.width - self.right-inset - 168px, 96px, 170px);
+            text: root.update-hint; enabled: self.visible && root.interactive;
+            activated => { root.open-update(); }
         }
     }
     ActionButton {
@@ -141,6 +186,8 @@ component FooterKey inherits Rectangle {
 
 export component LauncherFooter inherits Rectangle {
     in property <string> status;
+    in property <string> update-hint;
+    callback open-update();
     in property <bool> offer-original;
     callback launch-original();
     in property <string> escape-label;
@@ -167,8 +214,20 @@ export component LauncherFooter inherits Rectangle {
     height: LauncherMetrics.footer-height;
     background: Theme.surface;
     Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.border; }
-    if !root.picking-members: Rectangle { x: 20px; y: 19px; width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
-    if !root.picking-members: FooterHint { x: 31px; height: parent.height; width: max(0px, actions.x - self.x - 12px); overflow: elide; text: root.status; }
+    update := UpdateButton {
+        x: 10px; y: 7px;
+        available-width: clamp(actions.x - self.x - 12px, 96px, 170px);
+        text: root.update-hint; enabled: self.visible && root.interactive;
+        activated => { root.open-update(); }
+    }
+    if !root.picking-members && !update.visible: Rectangle { x: 20px; y: 19px; width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
+    if update.visible && root.status != "" && actions.x - update.x - update.width >= 64px: Rectangle {
+        x: update.x + update.width + 6px; y: 15px; width: 1px; height: 13px; background: Theme.border;
+    }
+    if !root.picking-members: FooterHint {
+        x: update.visible ? update.x + update.width + 19px : 31px;
+        height: parent.height; width: max(0px, actions.x - self.x - 12px); overflow: elide; text: root.status;
+    }
     // Keep the key groups intact and elide the status first.
     actions := HorizontalLayout {
         visible: !root.picking-members;
@@ -178,7 +237,8 @@ export component LauncherFooter inherits Rectangle {
             width: 112px; height: 24px; text: "按原方式启动"; text-size: 12px;
             enabled: root.interactive; activated => { root.launch-original(); }
         }
-        if !root.offer-original && (!root.can-build-group || root.width >= 440px): HorizontalLayout {
+        if !root.offer-original && (!root.can-build-group || root.width >= 440px)
+            && (!update.visible || root.width >= 640px): HorizontalLayout {
             width: self.preferred-width; height: 22px; spacing: 4px;
             for key in (root.grid-navigation ? ["↑", "↓", "←", "→"] : ["↑", "↓"]): FooterKey { label: key; }
             FooterHint { text: "选择"; }
