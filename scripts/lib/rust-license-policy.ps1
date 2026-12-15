@@ -68,3 +68,29 @@ function Get-VeloRustEmbeddedNotices($Package) {
         }
     }
 }
+
+function New-VeloInstallerLicenses([string]$Directory, [string]$Archive) {
+    # Leave repeated texts uncompressed for NSIS solid LZMA. Keep the original
+    # paths so the dependency inventory and project notices remain usable.
+    $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    foreach ($file in Get-ChildItem -LiteralPath $Directory -File -Force -Recurse) {
+        $name = 'licenses/' + [IO.Path]::GetRelativePath($Directory, $file.FullName).Replace('\','/')
+        $expected.Add($name, (Get-FileHash -LiteralPath $file.FullName).Hash)
+        if ($file.LastWriteTime.Year -lt 1980) { $file.LastWriteTime = [datetime]'1980-01-01' }
+    }
+    if (-not $expected.Count) { throw 'No license files collected for the installer.' }
+    [IO.Compression.ZipFile]::CreateFromDirectory($Directory, $Archive, [IO.Compression.CompressionLevel]::NoCompression, $true)
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        foreach ($entry in $zip.Entries) {
+            if (-not $entry.Name) { continue }
+            $stream = $entry.Open()
+            try { $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
+            finally { $stream.Dispose() }
+            if ($hash -ne $expected[$entry.FullName] -or -not $expected.Remove($entry.FullName)) {
+                throw 'Installer license archive path or content mismatch.'
+            }
+        }
+        if ($expected.Count) { throw 'Installer license archive is incomplete.' }
+    } finally { $zip.Dispose() }
+}

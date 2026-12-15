@@ -34,6 +34,8 @@ $veloPackagingTools = Get-Content -Raw target/packaging-tools/tools.json | Conve
 ## 许可与数据保护
 
 - 收集依赖及内嵌资源的许可文本，保留精确版本、来源与校验值；依赖清单包含构建依赖，不代表全部都是运行时组件。
+- 系统安装器将完整的 `licenses/` 目录存入 `.velo-rust/licenses.zip`。打包时逐项复核路径和 SHA-256。免安装包与独立许可包继续使用 `package/licenses/` 中的原始文件。对比性能时分别测量新装、旧版散文件升级和后续升级。
+- 含 Rust 资源的回滚快照使用格式 2，在 `resources.zip` 中集中保存资源，主程序和卸载器仍独立保存。新版可恢复格式 1。若事务中断且留下格式 2 的快照，用支持该格式的安装器重试，保留 `.velo-rollback` 直到恢复完成。
 - Slint 采用 Royalty-free 2.0，保留设置 → 关于中的真实 `AboutSlint`；项目 MIT 不替代第三方条款。
 - 首次初始化前保留数据原文快照，备份失败停止初始化；更新继续要求 SHA-256 校验及安装前配置备份成功。
 - 系统安装器保持安装回执、失败恢复和既有用户的升级路径；卸载保留用户数据及恢复档案。

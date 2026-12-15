@@ -53,9 +53,10 @@ $portable = Join-Path $OutputDirectory 'portable'
 $softwareContent = Join-Path $OutputDirectory 'software/package/content'
 New-Item -ItemType Directory -Path $portable | Out-Null
 Copy-Item -LiteralPath (Join-Path $softwareContent 'velo-slint.exe') -Destination (Join-Path $portable 'Velo.exe')
-foreach ($name in 'LICENSE','dependency-inventory.json','licenses') {
-    Copy-Item -LiteralPath (Join-Path $softwareContent $name) -Destination $portable -Recurse
+foreach ($name in 'LICENSE','dependency-inventory.json') {
+    Copy-Item -LiteralPath (Join-Path $softwareContent $name) -Destination $portable
 }
+Copy-Item -LiteralPath (Join-Path $OutputDirectory 'software/package/licenses') -Destination $portable -Recurse
 'Velo Portable' | Set-Content -LiteralPath (Join-Path $portable 'portable.marker') -Encoding ascii
 @'
 Velo 免安装版 · Windows 10/11 x64 · Software
@@ -77,9 +78,8 @@ Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination $notices
 foreach ($renderer in $renderers) {
     $rendererNotices = Join-Path $notices $renderer
     New-Item -ItemType Directory -Path $rendererNotices | Out-Null
-    foreach ($name in 'licenses','dependency-inventory.json') {
-        Copy-Item -LiteralPath (Join-Path $OutputDirectory "$renderer/package/content/$name") -Destination $rendererNotices -Recurse
-    }
+    Copy-Item -LiteralPath (Join-Path $OutputDirectory "$renderer/package/licenses") -Destination $rendererNotices -Recurse
+    Copy-Item -LiteralPath (Join-Path $OutputDirectory "$renderer/package/content/dependency-inventory.json") -Destination $rendererNotices
 }
 Compress-Archive -Path (Join-Path $notices '*') -DestinationPath (Join-Path $assets "velo-rust-$version-licenses.zip")
 [ordered]@{

@@ -82,6 +82,23 @@ function Test-ReleaseAssets {
     Assert-Rejected { & $check -Directory $assets } '*non-local asset name*'
 }
 
+function Test-InstallerLicenses {
+    . (Join-Path $PSScriptRoot 'lib/rust-license-policy.ps1')
+    $licenses = Join-Path $fixture 'licenses'
+    $destination = Join-Path $fixture 'licenses.zip'
+    [void][IO.Directory]::CreateDirectory("$licenses/one")
+    [void][IO.Directory]::CreateDirectory("$licenses/two/嵌套")
+    foreach ($path in 'one/LICENSE','two/嵌套/LICENSE') {
+        [IO.File]::WriteAllBytes("$licenses/$path", [byte[]](0,10,13,255))
+    }
+    New-VeloInstallerLicenses -Directory $licenses -Archive $destination
+    $zip = [IO.Compression.ZipFile]::OpenRead($destination)
+    try {
+        if ($zip.Entries.Count -ne 2 -or -not $zip.GetEntry('licenses/one/LICENSE') -or
+            -not $zip.GetEntry('licenses/two/嵌套/LICENSE')) { throw 'Missing distinct paths for identical notices.' }
+    } finally { $zip.Dispose() }
+}
+
 function Test-ReleaseInputGate {
     $source = Join-Path $fixture 'release-source'
     $roots = '.cargo', 'src', 'ui', 'examples', 'tests', 'windows', 'licenses', 'scripts/lib',
@@ -385,6 +402,8 @@ function Test-ReleaseTagGate {
 
 try {
     Test-Cleanup
+    Test-InstallerLicenses
+    & (Join-Path $PSScriptRoot 'test-installer-files.ps1')
     Test-ReleaseAssets
     Test-ReleaseInputGate
     Test-ReleasePublisherValidation

@@ -32,17 +32,21 @@ function Stop-Operation([int]$Code, [string]$Message, [string]$DirectoryIssue) {
 }
 function Resolve-InstallDirectory([string]$Path) {
     $path = $Path.Replace('/','\').TrimEnd('\')
-    if ($path -notmatch '^[A-Za-z]:\\[^\\].*$' -or $path.Substring(2) -match '[<>:"|?*\x00-\x1f]') {
+    if ($path -notmatch '^[A-Za-z]:\\[^\\].*$') {
         Stop-Operation 34 'Choose a directory on a local drive.'
     }
-    foreach ($component in $path.Substring(3).Split([char]'\')) {
+    Assert-RelativePath $path.Substring(3)
+    return [IO.Path]::GetFullPath($path)
+}
+function Assert-RelativePath([string]$Path) {
+    if ($Path -match '[<>:"|?*/\x00-\x1f]') { Stop-Operation 34 'Invalid relative path.' }
+    foreach ($component in $Path.Split([char]'\')) {
         if (-not $component -or $component -match '[. ]$' -or
             $component -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[1-9\u00b9\u00b2\u00b3])(\.|$)' -or
             $component -in '.velo-rust','.velo-rollback') {
             Stop-Operation 34 'The install path contains an unsupported directory name.'
         }
     }
-    return [IO.Path]::GetFullPath($path)
 }
 function Assert-Protected([string]$Path, [switch]$Ancestor, [switch]$VolumeRoot) {
     try { $acl = Get-Acl -LiteralPath $Path }
@@ -130,14 +134,14 @@ function Assert-InstallDirectory([string]$Directory, [switch]$Create, [switch]$C
 function Assert-Ordinary([string]$Path) {
     $next = [IO.Path]::GetFullPath($Path)
     while ($next) {
-        if (Test-Path -LiteralPath $next) {
-            if ((Get-Item -LiteralPath $next -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                Stop-Operation 35 'Directory links and other reparse points are not supported by the machine installer.'
-            }
+        # A destination may not exist yet. Still inspect all its ancestors,
+        # including dangling reparse points, without invoking a provider per level.
+        try { $attributes = [IO.File]::GetAttributes($next) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $attributes = 0 }
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Stop-Operation 35 'Directory links and other reparse points are not supported by the machine installer.'
         }
-        $parent = Split-Path -Parent $next
-        if ($parent -eq $next) { break }
-        $next = $parent
+        $next = [IO.Path]::GetDirectoryName($next)
     }
 }
 function Write-DurableJson([string]$Path, $Value) {
@@ -149,32 +153,47 @@ function Write-DurableJson([string]$Path, $Value) {
     # NullString is required for Replace's optional backup file name.
     if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temporary,$Path,[System.Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($temporary,$Path) }
 }
-function Copy-Durable([string]$Source,[string]$Destination) {
-    Assert-Ordinary $Source
+function Get-StreamSHA256([IO.Stream]$Stream) {
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($hasher.ComputeHash($Stream)).Replace('-','') }
+    finally { $hasher.Dispose() }
+}
+function Write-DurableFile([IO.Stream]$Source,[string]$Destination,[string]$Expected) {
     Assert-Ordinary $Destination
-    [IO.Directory]::CreateDirectory((Split-Path -Parent $Destination)) | Out-Null
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Destination))
+    $outputFile = [IO.File]::Open($Destination,'Create','Write','None')
+    try { $Source.CopyTo($outputFile); $outputFile.Flush($true) } finally { $outputFile.Dispose() }
+    $saved = [IO.File]::OpenRead($Destination)
+    try {
+        if ((Get-StreamSHA256 $saved) -ne $Expected) { throw 'A durable program copy failed verification.' }
+    } finally { $saved.Dispose() }
+}
+function Copy-Durable([string]$Source,[string]$Destination,[string]$Expected,[switch]$PassThru) {
+    Assert-Ordinary $Source
     $inputFile = [IO.File]::Open($Source,'Open','Read','Read')
     try {
-        $outputFile = [IO.File]::Open($Destination,'Create','Write','None')
-        try { $inputFile.CopyTo($outputFile); $outputFile.Flush($true) } finally { $outputFile.Dispose() }
+        if (-not $Expected) {
+            $Expected = Get-StreamSHA256 $inputFile
+            $inputFile.Position = 0
+        }
+        Write-DurableFile $inputFile $Destination $Expected
+        if ($PassThru) { return $Expected }
     } finally { $inputFile.Dispose() }
-    if ((Get-FileHash -LiteralPath $Source).Hash -ne (Get-FileHash -LiteralPath $Destination).Hash) { throw 'A durable program copy failed verification.' }
 }
 function Relative-Files([string]$Directory,[switch]$ProtectedTree) {
-    if (Test-Path -LiteralPath $Directory) {
-        if ($ProtectedTree -and [IO.Directory]::Exists($Directory)) { Assert-Protected $Directory }
-        foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
-            Assert-Ordinary $item.FullName
-            if ($item.PSIsContainer) { Relative-Files $item.FullName -ProtectedTree:$ProtectedTree } else { $item.FullName }
-        }
+    Assert-Ordinary $Directory
+    if ($ProtectedTree) { Assert-Protected $Directory }
+    foreach ($item in [IO.DirectoryInfo]::new($Directory).EnumerateFileSystemInfos()) {
+        if ($item -is [IO.DirectoryInfo]) { Relative-Files $item.FullName -ProtectedTree:$ProtectedTree }
+        else { Assert-Ordinary $item.FullName; $item.FullName }
     }
 }
 function Remove-Owned([string]$Path,[switch]$ProtectedTree) {
     # Only three fixed program resources or a checked transaction directory.
     Assert-Ordinary $Path
     if (Test-Path -LiteralPath $Path) {
-        foreach ($file in @(Relative-Files $Path -ProtectedTree:$ProtectedTree)) { [IO.File]::Delete($file) }
         if ([IO.Directory]::Exists($Path)) {
+            foreach ($file in @(Relative-Files $Path -ProtectedTree:$ProtectedTree)) { [IO.File]::Delete($file) }
             foreach ($directory in @(Get-ChildItem -LiteralPath $Path -Directory -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending)) { [IO.Directory]::Delete($directory.FullName) }
             [IO.Directory]::Delete($Path)
         } else { [IO.File]::Delete($Path) }
@@ -199,7 +218,7 @@ function Test-TransactionSnapshotLayout([string]$Directory,[switch]$Nested) {
                 }
                 default { return $false }
             }
-        } elseif ($item.Name -notmatch '^(snapshot\.json(\.[0-9a-f]{32}\.tmp)?|shortcut-[01]\.lnk)$') {
+        } elseif ($item.Name -notmatch '^(snapshot\.json(\.[0-9a-f]{32}\.tmp)?|shortcut-[01]\.lnk|resources\.zip)$') {
             return $false
         }
     }
@@ -409,26 +428,85 @@ function Related-Directory([string]$Target,[string]$Other) {
     }
     return $Other
 }
+function Write-ResourceSnapshot([string]$Directory,[string]$Resources) {
+    # Old releases have hundreds of small license files. Make one durable
+    # write and verify every entry before publishing the pending journal.
+    Add-Type -AssemblyName System.IO.Compression
+    $stream = [IO.File]::Open([IO.Path]::Combine($Directory,'resources.zip'),'CreateNew','Write','None')
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($stream,'Create',$true)
+        try {
+            foreach ($file in Relative-Files $Resources) {
+                $name = $file.Substring($Resources.Length+1)
+                Assert-RelativePath $name
+                $entry = $zip.CreateEntry($name.Replace('\','/'),[IO.Compression.CompressionLevel]::NoCompression)
+                $source = [IO.File]::OpenRead($file)
+                try {
+                    $hash = Get-StreamSHA256 $source
+                    $source.Position = 0
+                    $dest = $entry.Open()
+                    try { $source.CopyTo($dest) } finally { $dest.Dispose() }
+                } finally { $source.Dispose() }
+                [ordered]@{ Path=$name; SHA256=$hash }
+            }
+        } finally { $zip.Dispose() }
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+}
+function Read-ResourceSnapshot([string]$Directory,$State,[string]$RestoreTo) {
+    $path = [IO.Path]::Combine($Directory,'resources.zip')
+    Assert-SnapshotFile $path $Directory
+    Add-Type -AssemblyName System.IO.Compression
+    $stream = [IO.File]::OpenRead($path)
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($stream,'Read')
+        try {
+            if ($zip.Entries.Count -ne $State.Resources.Count) { throw 'Incomplete rollback resource list.' }
+            $seen = @{}
+            for ($i = 0; $i -lt $zip.Entries.Count; $i++) {
+                $item = $State.Resources[$i]
+                $name = [string]$item.Path
+                Assert-RelativePath $name
+                # Restore only validated manifest paths, never ZIP-supplied paths.
+                $entry = $zip.Entries[$i]
+                if ($seen.ContainsKey($name) -or $entry.FullName -cne $name.Replace('\','/')) { throw 'Invalid rollback resource path.' }
+                $seen[$name] = $true
+                $source = $entry.Open()
+                try {
+                    if ($RestoreTo) {
+                        Write-DurableFile $source ([IO.Path]::Combine($RestoreTo,$name)) $item.SHA256
+                    } elseif ((Get-StreamSHA256 $source) -ne $item.SHA256) {
+                        throw 'Rollback resource checksum mismatch.'
+                    }
+                } finally { $source.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+    } finally { $stream.Dispose() }
+}
 function Snapshot([string]$Directory, [string]$ProgramDirectory) {
     Assert-ProgramResources $ProgramDirectory
     [IO.Directory]::CreateDirectory($Directory) | Out-Null
-    $entries = @()
+    $state = [ordered]@{ Schema=1; ProgramDirectory=$ProgramDirectory; Files=@() }
     foreach ($name in $programResources) {
         $path = Join-Path $ProgramDirectory $name
-        $files = if ([IO.File]::Exists($path)) { @($path) } else { @(Relative-Files $path) }
-        foreach ($file in $files) {
-            $relative = $file.Substring($ProgramDirectory.Length+1)
-            Copy-Durable $file (Join-Path $Directory ('files\'+$relative))
-            $entries += [ordered]@{ Path=$relative; SHA256=(Get-FileHash -LiteralPath $file).Hash }
+        if ([IO.File]::Exists($path)) {
+            $hash = Copy-Durable $path (Join-Path $Directory ('files\'+$name)) -PassThru
+            $state.Files += [ordered]@{ Path=$name; SHA256=$hash }
+        } elseif ([IO.Directory]::Exists($path)) {
+            # Old installers must refuse a snapshot they cannot restore fully.
+            $state.Schema = 2
+            $state.Resources = @(Write-ResourceSnapshot $Directory $path)
         }
     }
     $shortcuts = @(); $i = 0
     foreach ($path in Shortcut-Paths) {
         $exists = Test-Path -LiteralPath $path
-        if ($exists) { Copy-Durable $path (Join-Path $Directory ('shortcut-'+$i+'.lnk')) }
-        $shortcuts += [ordered]@{ Index=$i; Exists=[bool]$exists; SHA256=$(if ($exists) { (Get-FileHash -LiteralPath $path).Hash } else { $null }) }; $i++
+        $hash = if ($exists) { Copy-Durable $path (Join-Path $Directory ('shortcut-'+$i+'.lnk')) -PassThru }
+        $shortcuts += [ordered]@{ Index=$i; Exists=[bool]$exists; SHA256=$hash }; $i++
     }
-    Write-DurableJson (Join-Path $Directory 'snapshot.json') ([ordered]@{ Schema=1; ProgramDirectory=$ProgramDirectory; Files=$entries; Registry=(Registry-State); Shortcuts=$shortcuts })
+    $state.Registry = Registry-State
+    $state.Shortcuts = $shortcuts
+    Write-DurableJson (Join-Path $Directory 'snapshot.json') $state
     Verify-Snapshot $Directory | Out-Null
 }
 function Verify-Snapshot([string]$Directory) {
@@ -438,12 +516,15 @@ function Verify-Snapshot([string]$Directory) {
     Assert-Ordinary $metadata
     Assert-Protected $metadata
     $state = Get-Content -LiteralPath $metadata -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($state.Schema -ne 1) { throw 'Unsupported rollback snapshot.' }
+    if ($state.Schema -notin 1,2) { throw 'Unsupported rollback snapshot.' }
+    if ($state.Schema -eq 2) { Read-ResourceSnapshot $Directory $state }
     $seen = @{}
     foreach ($entry in $state.Files) {
         $name = [string]$entry.Path
-        if ($name -notmatch '^(velo-launcher\.exe|uninstall\.exe|\.velo-rust\\[^:/]+)$' -or
-            $name -match '[. ](\\|$)' -or $seen.ContainsKey($name)) { throw 'Unsafe rollback file list.' }
+        if ($state.Schema -eq 1 -and $name.StartsWith('.velo-rust\',[StringComparison]::OrdinalIgnoreCase)) {
+            Assert-RelativePath $name.Substring('.velo-rust\'.Length)
+        } elseif ($name -notin 'velo-launcher.exe','uninstall.exe') { throw 'Unsafe rollback file list.' }
+        if ($seen.ContainsKey($name)) { throw 'Duplicate rollback file.' }
         $seen[$name] = $true
         $path = Join-Path $Directory ('files\'+$name)
         Assert-SnapshotFile $path $Directory
@@ -481,13 +562,16 @@ function Remove-Program([string]$Directory) {
 function Restore-Program([string]$Directory,[string]$ProgramDirectory,$State) {
     Remove-Program $ProgramDirectory
     foreach ($entry in $State.Files) {
-        Copy-Durable (Join-Path $Directory ('files\'+$entry.Path)) (Join-Path $ProgramDirectory $entry.Path)
+        Copy-Durable (Join-Path $Directory ('files\'+$entry.Path)) (Join-Path $ProgramDirectory $entry.Path) -Expected $entry.SHA256
+    }
+    if ($State.Schema -eq 2) {
+        Read-ResourceSnapshot $Directory $State -RestoreTo (Join-Path $ProgramDirectory '.velo-rust')
     }
 }
 function Restore-RegistrationAndShortcuts($State,[string]$Directory) {
     $paths = @(Shortcut-Paths)
     foreach ($item in $State.Shortcuts) {
-        if ($item.Exists) { Copy-Durable (Join-Path $Directory ('shortcut-'+$item.Index+'.lnk')) $paths[$item.Index] }
+        if ($item.Exists) { Copy-Durable (Join-Path $Directory ('shortcut-'+$item.Index+'.lnk')) $paths[$item.Index] -Expected $item.SHA256 }
         elseif (Test-Path -LiteralPath $paths[$item.Index]) { [IO.File]::Delete($paths[$item.Index]) }
     }
     Restore-Registry $State.Registry
@@ -598,11 +682,12 @@ function Validate-Payload {
     foreach ($line in Get-Content -LiteralPath (Join-Path $Payload 'SHA256SUMS.txt') -Encoding UTF8) {
         if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Invalid product payload checksum list.' }
         $hash = $Matches[1]; $name = $Matches[2].Replace('/','\')
+        Assert-RelativePath $name
         $file = [IO.Path]::GetFullPath((Join-Path $Payload $name))
         if (-not $file.StartsWith($Payload+'\',[StringComparison]::OrdinalIgnoreCase) -or $list.ContainsKey($name)) { throw 'Unsafe product payload path.' }
         Assert-Ordinary $file
         if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw 'Product payload checksum mismatch.' }
-        $list[$name] = $true
+        $list[$name] = $hash
     }
     foreach ($file in Relative-Files $Payload) {
         $name = $file.Substring($Payload.Length+1)
@@ -617,8 +702,25 @@ function Validate-Payload {
         ($package.ReleaseTag -replace '^v', '') -ne $package.Version) {
         throw 'Product release metadata is not approved.'
     }
-    if ((Get-FileHash -LiteralPath (Join-Path $Payload 'velo-slint.exe')).Hash -ne $package.ExecutableSHA256) { throw 'Product executable identity mismatch.' }
-    return $package
+    if (-not $list['velo-slint.exe'] -or $list['velo-slint.exe'] -ne $package.ExecutableSHA256) { throw 'Product executable identity mismatch.' }
+    return [pscustomobject]@{ Package=$package; Hashes=$list }
+}
+function Install-ProgramFiles($Validated,[string]$MigrationID) {
+    $package = $Validated.Package
+    $hashes = $Validated.Hashes
+    Remove-Program $root
+    Copy-Durable (Join-Path $Payload 'velo-slint.exe') (Join-Path $root 'velo-launcher.exe') -Expected $package.ExecutableSHA256
+    Copy-Durable (Join-Path $Payload 'uninstall.exe') (Join-Path $root 'uninstall.exe')
+    $resources = Join-Path $root '.velo-rust'
+    # Only copy validated entries. Recheck the bytes on disk against their
+    # original hashes, even if a temporary source changed after validation.
+    foreach ($name in $hashes.Keys) {
+        if ($name -notin 'velo-slint.exe','uninstall.exe','SHA256SUMS.txt') {
+            Copy-Durable (Join-Path $Payload $name) (Join-Path $resources $name) -Expected $hashes[$name]
+        }
+    }
+    Copy-Durable (Join-Path $Payload 'SHA256SUMS.txt') (Join-Path $resources 'SHA256SUMS.txt')
+    Write-DurableJson (Join-Path $resources 'installation.json') ([ordered]@{ Schema=1; InstallID=$installID; MigrationID=$MigrationID; Renderer=$package.Renderer; ExecutableSHA256=$package.ExecutableSHA256 })
 }
 if ($Action -eq 'CheckDirectory') {
     try {
@@ -682,8 +784,9 @@ try {
     Remove-CompletedSnapshots $archive
     if ($Action -eq 'Install') {
         $Payload = [IO.Path]::GetFullPath($Payload).TrimEnd('\')
-        try { $package = Validate-Payload }
+        try { $validated = Validate-Payload }
         catch { Stop-Operation 38 $_.Exception.Message }
+        $package = $validated.Package
         $isGo = $false
         if ($registered) {
             $isGo = -not (Test-Path -LiteralPath (Join-Path $root '.velo-rust/installation.json') -PathType Leaf)
@@ -703,16 +806,7 @@ try {
         }
         $transaction = Begin-Transaction
         $exe = Join-Path $root 'velo-launcher.exe'
-        Remove-Program $root
-        Copy-Durable (Join-Path $Payload 'velo-slint.exe') $exe
-        Copy-Durable (Join-Path $Payload 'uninstall.exe') (Join-Path $root 'uninstall.exe')
-        $resources = Join-Path $root '.velo-rust'
-        [IO.Directory]::CreateDirectory($resources) | Out-Null
-        foreach ($file in Relative-Files $Payload) {
-            $name = $file.Substring($Payload.Length+1)
-            if ($name -notin 'velo-slint.exe','uninstall.exe') { Copy-Durable $file (Join-Path $resources $name) }
-        }
-        Write-DurableJson (Join-Path $resources 'installation.json') ([ordered]@{ Schema=1; InstallID=$installID; MigrationID=$transaction.Transaction; Renderer=$package.Renderer; ExecutableSHA256=$package.ExecutableSHA256 })
+        Install-ProgramFiles $validated $transaction.Transaction
         Write-ProgramShortcuts $exe $root
         $key = $machine.CreateSubKey($registration)
         try {

@@ -35,7 +35,9 @@ New-Item -ItemType Directory -Path $content | Out-Null
 Copy-Item -LiteralPath $executable -Destination $content
 Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination $content
 Copy-Item -LiteralPath $build.IdentityPath, $build.VerificationPath -Destination $content
-$licenseRoot = Join-Path $content 'licenses'
+# Keep the loose texts for portable and license-only releases. NSIS only
+# receives the verified archive, so the installer never unpacks this tree.
+$licenseRoot = Join-Path $(if ($Product) { $OutputDirectory } else { $content }) 'licenses'
 New-Item -ItemType Directory -Path $licenseRoot | Out-Null
 Copy-Item -LiteralPath (Join-Path $rustRoot 'licenses') -Destination (Join-Path $licenseRoot 'project') -Recurse
 Copy-Item -LiteralPath (Join-Path $rustRoot 'ui/assets/fluent/LICENSE.txt') -Destination (Join-Path $licenseRoot 'Fluent-Icons-MIT.txt')
@@ -149,6 +151,7 @@ $info.ArgumentList.Add(('--data-dir=' + (Join-Path $env:LOCALAPPDATA 'VeloSlintP
     NSISValidated = $false; UpgradeRollbackPackageValidated = $false; G4Passed = $Release.IsPresent
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $content 'package.json') -Encoding utf8NoBOM
 if ($Product) {
+    New-VeloInstallerLicenses -Directory $licenseRoot -Archive (Join-Path $content 'licenses.zip')
     Remove-Item -LiteralPath (Join-Path $content 'RUN-PREVIEW.ps1')
     Copy-Item -LiteralPath (Join-Path $rustRoot 'windows/machine-install.ps1') -Destination $content
     @'
@@ -171,7 +174,7 @@ failure blocks data initialization. They are never deleted by the installer.
 Unknown program files and user data survive Rust uninstall.
 
 The renderer remains an explicit build choice. Keep Settings / AboutSlint and
-all collected dependency license texts. A successful installer test does not
+all collected dependency license texts in licenses.zip. A successful installer test does not
 extend physical driver, IME, performance or public redistribution acceptance.
 '@ | Set-Content -LiteralPath (Join-Path $content 'README.md') -Encoding utf8NoBOM
 }
@@ -201,7 +204,8 @@ Go installation when its snapshot is available.
 Release verification scope: {{ACCEPTANCE_SCOPE}}
 See the release manifest for the validation evidence and build identity.
 
-Keep the project LICENSE, dependency-inventory.json and all licenses/ texts.
+Keep the project LICENSE, dependency-inventory.json and licenses.zip.
+The archive preserves the complete licenses/ tree under .velo-rust.
 Slint uses Royalty-free 2.0; Settings / About provides the actual AboutSlint.
 The MIT project license does not replace third-party terms.
 '@.Replace('{{VERSION}}', $version).Replace('{{ACCEPTANCE_SCOPE}}', $releasePolicy.Scope) | Set-Content -LiteralPath (Join-Path $content 'README.md') -Encoding utf8NoBOM

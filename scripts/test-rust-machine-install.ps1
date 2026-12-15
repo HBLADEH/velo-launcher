@@ -90,6 +90,11 @@ function Assert-Go {
     if((Get-FileHash -LiteralPath $exe).Hash -ne $manifest.GoExeSHA256){throw 'Official Go program identity changed.'}
 }
 function Assert-Rust([string]$Renderer,[string]$Directory=$root,[string]$ID='') {
+    $resources = Join-Path $Directory '.velo-rust'
+    if ((Test-Path -LiteralPath (Join-Path $resources 'licenses')) -or
+        -not (Test-Path -LiteralPath (Join-Path $resources 'licenses.zip') -PathType Leaf)) {
+        throw 'Expected one installed license archive without a loose license tree.'
+    }
     $installation=Get-Content -LiteralPath (Join-Path $Directory '.velo-rust/installation.json') -Raw|ConvertFrom-Json
     if($installation.Renderer -ne $Renderer -or $installation.InstallID -ne $ID -or
         (Get-FileHash -LiteralPath (Join-Path $Directory 'velo-launcher.exe')).Hash -ne $manifest.ExecutableHashes.$Renderer){throw 'Installed Rust program identity differs.'}
