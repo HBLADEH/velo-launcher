@@ -1049,6 +1049,86 @@ impl Controller {
                         && Some(app.window().position()) == self.minimal_launcher_origin.get(),
                     "minimal_launcher_settings_return_keeps_origin",
                 )?;
+                // Supply a release locally. The hint must never start a download.
+                app.set_update_version("v1.2.3".into());
+                app.set_update_release_label("v1.2.3 · 2026-12-15".into());
+                app.set_update_message("发现新版本 v1.2.3".into());
+                app.set_update_notes("改进启动台的更新提示。".into());
+                app.set_update_available(true);
+                self.stage.set(91);
+            }
+            91 => {
+                self.picture(app, "update-hint-compact.png".into())?;
+                app.set_everything_enabled(true);
+                app.set_update_version("v1.2.3-preview.123456789".into());
+                self.stage.set(95);
+            }
+            95 => {
+                self.picture(app, "update-hint-compact-files.png".into())?;
+                crate::interaction_probe::click(app, app.get_viewport_width() - 182.0, 39.0);
+                self.check(
+                    app.get_appearance_open()
+                        && app.get_settings_tab() == 6
+                        && !app.get_file_mode(),
+                    "compact_update_hint_opens_about",
+                )?;
+                app.set_everything_enabled(false);
+                app.set_update_version("v1.2.3".into());
+                self.stage.set(92);
+            }
+            92 if Self::window_height(app) > MAX_SEARCH_HEADER_HEIGHT => {
+                self.picture(app, "update-hint-about.png".into())?;
+                app.set_settings_scroll_y(-300.0);
+                app.invoke_go_back_settings();
+                Self::query(app, QUERY);
+                self.stage.set(93);
+            }
+            93 if !app.get_settings_panel_mounted() && Self::window_height(app) >= 160.0 => {
+                self.picture(app, "update-hint-footer.png".into())?;
+                app.set_dark_theme(true);
+                app.set_reduce_motion(false);
+                self.stage.set(96);
+            }
+            96 => {
+                self.picture(app, "update-hint-dark.png".into())?;
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(
+                            52.0,
+                            Self::window_height(app) - 21.0,
+                        ),
+                    });
+                self.stage.set(97);
+            }
+            97 => {
+                self.picture(app, "update-hint-hover.png".into())?;
+                app.set_update_progress_visible(true);
+                app.set_update_progress(42);
+                self.stage.set(98);
+            }
+            98 => {
+                self.picture(app, "update-hint-progress.png".into())?;
+                app.set_reduce_motion(true);
+                app.set_update_progress_visible(false);
+                crate::interaction_probe::click(app, 52.0, Self::window_height(app) - 21.0);
+                self.check(
+                    app.get_appearance_open()
+                        && app.get_settings_tab() == 6
+                        && app.get_settings_scroll_y() == 0.0
+                        && !app.get_confirmation_open()
+                        && !app.get_update_busy(),
+                    "footer_update_hint_reopens_about_without_downloading",
+                )?;
+                app.invoke_go_back_settings();
+                app.set_update_available(false);
+                self.stage.set(94);
+            }
+            94 if !app.get_settings_panel_mounted() => {
+                crate::interaction_probe::click(app, 52.0, Self::window_height(app) - 21.0);
+                self.check(
+                    !app.get_appearance_open() && app.get_input_text() == QUERY,
+                    "cleared_update_hint_preserves_search_and_releases_footer",
+                )?;
                 self.complete(app);
             }
             40 => {
