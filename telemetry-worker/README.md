@@ -1,13 +1,50 @@
 # Velo 匿名统计服务
 
-独立的 Cloudflare Worker，使用 TypeScript、D1 和 Wrangler，沿用仓库的 [MIT 许可证](../LICENSE)。所有 npm 包都是开发依赖。部署这个目录即可，客户端需要自行实现上报。
+独立的 Cloudflare Worker，使用 TypeScript、D1 和 Wrangler，沿用仓库的 [MIT 许可证](../LICENSE)。包含匿名心跳、私有查询和浏览器统计后台。Worker 使用 [jose](JOSE-LICENSE.md) 验证 Access 签名，其余 npm 包为开发依赖。
+
+## 查看统计
+
+打开统计域名的 **`/admin`**。启用 Cloudflare Access 后，用获准的邮箱验证身份，进入页面即可查看统计。浏览器刷新沿用 Access 会话，「退出」会清空页面并转到 [Access 注销入口](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/)。
+
+尚未配置 Access 时，登录页公开可见，输入部署时保存的 `STATS_API_TOKEN` 原值即可查询，无需加 `Bearer`。这种模式只在页面内存中保留密钥，刷新、离开或退出后需要重新输入。
+
+- 选择今日活跃、本周活跃、本月活跃或今日新增即可切换图表。悬停、点按或通过左右方向键读取数据。在图上点选日期后可跳转至对应明细，键盘可按 Enter。四个概览数字始终反映当前周期，比较值为昨日、上周同一星期几或上月同一天（超出时取月末）截至当天结束的累计值。
+- 近 7、30、90、365 天控制趋势、分布、采用率和每日明细。日历周期与更新时间均使用北京时间（Asia/Shanghai，UTC+8），零点换日，周一开周。周、月趋势按周期结束日期筛选，当前周期统计到今天。查询上限为 365 天，缺少周期起点的最早一周或一月会跳过。
+- 线上服务于 2026 年 12 月 14 日从 UTC 切换到北京时间。数据库只存每日汇总，历史日期保持原样。切换日仅覆盖北京时间 08:00 至次日 00:00，12 月 15 日起为完整的北京时间自然日。
+- 点击「版本 / 系统 / 渲染器 / 渠道」查看按活跃人天计算的分布。功能采用率可重叠，无法计算时显示「—」。在「每日明细」中可导出整个所选区间的 UTF-8 CSV，无上报日补零。导出文件包含私有汇总数据，请妥善保管。
+- 后台仅加载同源静态资源。标志复用仓库的 [Velo 图标](../ui/assets/logo.png)。已有部署更新时，在本机 `wrangler.deploy.toml` 同步模板的 `[assets]` 段后重新部署，保留原域名、D1 绑定和密钥，无需迁移数据库。
+
+## 启用 Cloudflare Access
+
+1. 在 Cloudflare 控制台为当前账号[启用 Zero Trust](https://developers.cloudflare.com/cloudflare-one/setup/)。先核对免费计划的付款资料和计费条款，再由账号所有人决定是否激活。
+2. 在 Zero Trust 的「集成 → 身份提供商」中启用[邮箱一次性验证码](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/)。在「访问控制 → 应用程序」创建一个[自托管应用](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)。同一个应用内为统计域名添加 `/admin`、`/admin/*`、`/v1/stats` 三个路径。不要覆盖整个域名，避免影响 `/v1/pulse` 与 `/health`。
+3. 此应用只允许邮箱验证码，应用会话设置为 24 小时。使用一条 Allow 策略，Include 精确指定一个管理员邮箱。不要放行整个邮箱域或所有验证码用户。保存后确认匿名请求会被 Access 拦截，心跳和健康检查保持原状。
+4. 将以下三项一起写入受 Git 忽略的 `wrangler.deploy.toml` 的 `[vars]` 段，再执行类型检查、测试、部署预检和部署。团队名只填 `https://<团队名>.cloudflareaccess.com` 中的团队名。应用 AUD 从应用详情复制。将示例值全部替换。
+
+   ```toml
+   [vars]
+   ACCESS_TEAM = "team-name"
+   ACCESS_AUD = "应用的 64 位十六进制 AUD"
+   ACCESS_EMAIL_SHA256 = "管理员邮箱的 64 位小写 SHA-256 摘要"
+   ```
+
+   用当前 Wrangler 账号作为唯一管理员时，以下命令可生成邮箱摘要。摘要只用于核对已签名的身份，不能作为密钥。
+
+   ```powershell
+   $admin = (npx wrangler whoami --json | Out-String | ConvertFrom-Json).email.Trim().ToLowerInvariant()
+   [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($admin))).ToLowerInvariant()
+   ```
+
+5. 登录后确认后台无需再输入查询密钥，退出后重新访问会要求认证。Worker 通过团队公钥验证 [Access 应用令牌](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/) 的签名、签发方、受众、有效期、应用类型和邮箱。缺少任一配置、密钥获取失败或身份不匹配都会拒绝访问。密钥模式仅在三项配置全都不存在时启用。
+
+启用后，原有脚本也需要先通过同一应用的 Access 认证。单独的 `STATS_API_TOKEN` 不再能访问查询接口。仍携带 Bearer 密钥的请求会额外校验密钥。如需恢复密钥模式，应先确认原密钥可用，再移除这三项配置并部署，验证后再调整 Access 策略。
 
 ## 隐私边界
 
-- 公开上报只读取 `Content-Type`，私有查询只读取 `Authorization`。Worker 不访问客户端 IP、User-Agent、Cookie 或设备指纹，不生成用户标识，也不打印请求或异常。
-- 主表按 UTC 日期、版本、系统、渲染器、渠道累加，功能表按 UTC 日期、功能累加。两表通过一次 [D1 批量事务](https://developers.cloudflare.com/d1/worker-api/d1-database/) 一起提交或回滚。应用不建事件明细表。
+- 公开上报只读取 `Content-Type`。私有查询使用 `Authorization` 或 `Cf-Access-Jwt-Assertion`。Access 通过 Cookie 管理后台会话，Worker 只核验签名断言，不将管理员邮箱、令牌或身份写入 D1。Worker 不读取客户端 IP、User-Agent、Cookie 或设备指纹，不打印请求或异常。
+- 主表按北京时间日期、版本、系统、渲染器、渠道累加，功能表按同一日期、功能累加。两表通过一次 [D1 批量事务](https://developers.cloudflare.com/d1/worker-api/d1-database/) 一起提交或回滚。应用不建事件明细表。
 - 默认关闭 [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)、`workers.dev` 和预览地址。不要为该路由开启请求日志、追踪、请求体采样或日志导出。Cloudflare 作为网络入口仍会处理连接信息，平台安全事件及其留存策略需单独核查。
-- 同一维度组合可能只有一次上报。汇总结果仅供持有查询令牌的管理员使用。不要在客户端分发令牌，也不要将令牌放进 URL。
+- 同一维度组合可能只有一次上报。汇总结果仅供获准的管理员使用。不要在客户端分发令牌，也不要将令牌放进 URL。
 
 ## 本地运行
 
@@ -22,7 +59,7 @@ npx wrangler d1 migrations apply DB --local
 npm run dev
 ```
 
-测试使用 Node 内置测试器、Miniflare 和临时 D1，直接执行迁移中的 SQL。本地开发数据库保存在 `.wrangler/`。要测试私有查询，可在启动前创建已被 Git 忽略的 `.dev.vars`，写入 `STATS_API_TOKEN=<仅供本地使用的随机值>`，替换尖括号及其内容。缺少令牌时只有查询接口返回 401。
+测试使用 Node 内置测试器、Miniflare 和临时 D1，直接执行迁移中的 SQL。本地开发数据库保存在 `.wrangler/`。要测试私有查询，可在启动前创建已被 Git 忽略的 `.dev.vars`，写入 `STATS_API_TOKEN=<仅供本地使用的随机值>`，替换尖括号及其内容。启动后访问 [本地后台](http://127.0.0.1:8787/admin)。缺少令牌时查询接口返回 401。
 
 另开一个终端验证本地服务。示例上报会增加本地计数。
 
@@ -66,20 +103,22 @@ $body = @{
 | `flags` | 可省略。原数组最多 10 项，只能包含 `everything`、`groups`、`workbench`。同一请求内去重，未知值会拒绝整次上报 |
 | `period` | 仅含 `d`、`w`、`m`、`n` 四个数字，均为 0 或 1，至少有一个 1 |
 
-客户端可在本地记录已上报的周期，不需要生成标识符。建议在每天首次活跃时上报，按 UTC 日、自然周（周一开始）、自然月的首次活跃情况分别设置 `d`、`w`、`m`，首次使用时设置 `n`。同时满足多个条件时合并到一次请求中。仅在 `d=1` 时附上当天启用的功能列表。
+Velo 客户端按本机日期、ISO 周（周一开始）、自然月的首次活跃情况分别设置 `d`、`w`、`m`，首次上报设置 `n`。同时满足多个条件时合并到一次请求中。仅在 `d=1` 时附上当天启用的功能列表。服务器按收到请求时的北京时间入账，其他时区的客户端可能产生周期偏差。
 
 成功提交后返回空响应 204。校验失败返回 400，超限返回 413，内部失败返回 500。错误只含简短代码，如 `{"error":"invalid_pulse"}`。所有接口对未知路径返回 404，对错误方法返回 405 和 `Allow` 响应头。
 
 ### `GET /v1/stats?days=30`
 
-通过 HTTPS 发送 `Authorization: Bearer <token>`。使用 [Workers Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) 对两个令牌的 SHA-256 摘要做常量时间比较。密钥未配置或凭据错误返回 401。`days` 默认为 30，接受 1 至 365 的整数，越界、格式错误或重复传入返回 400。成功响应为 JSON，禁止缓存。
+Access 模式要求已验证的应用会话，Worker 校验失败返回 403。密钥模式通过 HTTPS 发送 `Authorization: Bearer <token>`。使用 [Workers Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) 对两个令牌的 SHA-256 摘要做常量时间比较。密钥未配置或凭据错误返回 401。`days` 默认为 30，接受 1 至 365 的整数，越界、格式错误或重复传入返回 400。成功响应为 JSON，禁止缓存。
 
 | 字段 | 含义 |
 | --- | --- |
-| `days`、`from`、`to` | 包含今天在内的最近 N 个 UTC 自然日，两端均包含 |
+| `days`、`from`、`to` | 包含今天在内的最近 N 个北京时间自然日，两端均包含 |
 | `trend` | 按日期升序，每项含 `day`、`dau`、`wau`、`mau`、`new_users`。没有上报的日期省略 |
 | `versions`、`os`、`renderers`、`distributions` | 各项分别以 `version`、`os`、`renderer`、`dist` 标识。`count` 是该维度累计 DAU，`share` 是它占全期累计 DAU 的比例（0 到 1）。省略零计数 |
 | `features` | 每项含 `feature`、累计触发次数 `count` 和估算采用率 `adoption_rate`。无触发的功能省略 |
+
+后台查询附加 `&calendar=1` 时返回两个额外字段。`since` 是补充查询的起始日，`prior` 为 `[since, from)` 范围内与 `trend` 同格式的每日汇总。它们只用于补全自然周、自然月和同期对比，不计入所选时段的日均、占比或 CSV。合计最多读取 365 天，鉴权要求不变。
 
 例如，某功能在 100 个活跃人天中出现 35 次，采用率为 `0.35`。每次合法上报都会累加去重后的功能，因此该比率依赖客户端遵循每天仅附带一次功能列表的约定。累计 DAU 为零或触发数超过累计 DAU 时，返回 `null`。
 

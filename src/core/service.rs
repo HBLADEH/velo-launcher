@@ -522,7 +522,7 @@ pub struct Runtime {
     refresh: Option<SyncSender<()>>,
     actions: Option<SyncSender<Work>>,
     action_busy: Arc<AtomicBool>,
-    updates: Option<SyncSender<bool>>,
+    updates: Option<SyncSender<Option<updater::ProgressView>>>,
     file_search: Option<FileSearchWorker>,
     file_search_enabled: bool,
     update_busy: Arc<AtomicBool>,
@@ -1122,7 +1122,8 @@ impl Runtime {
         }
     }
 
-    pub fn update(&self, install: bool) -> bool {
+    /// An install request carries the current window settings. None only checks releases.
+    pub fn update(&self, install: Option<updater::ProgressView>) -> bool {
         let Some(sender) = &self.updates else {
             return false;
         };
@@ -1573,9 +1574,7 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 .update(|library| library::delete(library, &id))?;
             "已移除自定义项目及其固定项，磁盘内容保留".into()
         }
-        Manage::Backup => store
-            .config
-            .backup(&shared.directory.join("backups"))?
+        Manage::Backup => storage::backup_settings(&shared.directory)?
             .to_string_lossy()
             .into_owned(),
         Manage::OpenBackups(owner) => {
@@ -1608,7 +1607,11 @@ fn check_home_pin_limit(snapshot: &Snapshot, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, busy: &AtomicBool) {
+fn update_worker(
+    shared: &Shared,
+    requests: std::sync::mpsc::Receiver<Option<updater::ProgressView>>,
+    busy: &AtomicBool,
+) {
     let portable_distribution = shared
         .options
         .as_ref()
@@ -1632,7 +1635,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
     }
     let mut first = true;
     loop {
-        let (install, automatic) = if first {
+        let (view, automatic) = if first {
             first = false;
             match requests.recv_timeout(Duration::from_secs(12)) {
                 Ok(install) => (install, false),
@@ -1648,7 +1651,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
                     if busy.swap(true, Ordering::AcqRel) {
                         continue;
                     }
-                    (false, true)
+                    (None, true)
                 }
                 Err(_) => return,
             }
@@ -1661,6 +1664,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
         if shared.stopping.load(Ordering::Acquire) {
             return;
         }
+        let install = view.is_some();
         state.busy = true;
         state.progress = (install && !portable_distribution).then_some(InstallProgress::Preparing);
         state.scheduled = false;
@@ -1687,7 +1691,7 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
             }
             let info = Arc::new(client.check(update::CURRENT, &shared.stopping)?);
             state.info = info.clone();
-            if !install {
+            let Some(view) = view else {
                 state.message = if state.info.release.is_none() {
                     "当前已是最新版本".into()
                 } else if let Some(release) = state
@@ -1710,10 +1714,11 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
                     )
                 };
                 return Ok(());
-            }
-            if state.info.release.is_none() {
-                return Err(DataError::new("install update", "no newer version"));
-            }
+            };
+            let release = info
+                .release
+                .as_ref()
+                .ok_or_else(|| DataError::new("install update", "no newer version"))?;
             let current =
                 std::env::current_exe().map_err(|e| DataError::new("find update executable", e))?;
             let installed_product = shared
@@ -1742,28 +1747,46 @@ fn update_worker(shared: &Shared, requests: std::sync::mpsc::Receiver<bool>, bus
             shared.event(Event::Update(Box::new(state.clone())));
             let script = prepare_update(shared, &source, portable, &hash)?;
             update::check_cancel(&shared.stopping)?;
-            updater::schedule(&script)?;
+            updater::schedule_with_progress(
+                &script,
+                &current,
+                view,
+                &release.tag_name,
+                &shared.stopping,
+            )?;
             state.scheduled = true;
-            state.message = "更新已准备，将重新启动 Velo".into();
             Ok(())
         })();
         if let Err(error) = result {
-            state.message = format!(
-                "{}；请检查网络、代理和目录权限后重试",
-                match error.operation {
-                    "verify update SHA-256" => "更新文件校验失败，已丢弃下载内容",
-                    "require update checksum" | "find update checksum" =>
-                        "更新缺少有效的 SHA-256 校验记录，已停止安装",
-                    "require matching Rust update artifact" => "发布页未提供适用的 Rust 更新包",
-                    "read backup source" | "create backup" | "write backup" | "flush backup"
-                    | "commit backup" => "更新前配置备份失败，已停止安装",
-                    _ => "更新未完成",
+            let reason = match error.operation {
+                "start update window" => "无法显示更新窗口，已停止安装",
+                "start update script" => "无法启动更新脚本，已停止安装",
+                "verify update SHA-256" => "更新文件校验失败，已丢弃下载内容",
+                "require update checksum" | "find update checksum" => {
+                    "更新缺少有效的 SHA-256 校验记录，已停止安装"
                 }
-            );
+                "require matching Rust update artifact" => "发布页未提供适用的 Rust 更新包",
+                "backup settings" | "backup before update" => "更新前配置备份失败，已停止安装",
+                _ => "更新未完成",
+            };
+            state.message = if matches!(
+                error.operation,
+                "start update window" | "start update script"
+            ) {
+                format!("{reason}。请重试，或手动运行官方安装包。")
+            } else {
+                format!("{reason}；请检查网络、代理和目录权限后重试")
+            };
             eprintln!("event=update_failed operation={}", error.operation);
         }
         if automatic && let Some(message) = &startup_failure {
             state.message.clone_from(message);
+        }
+        if state.scheduled {
+            // The launcher must exit before the script can replace it.
+            // Never accept a second install while the UI is winding down.
+            shared.event(Event::Update(Box::new(state)));
+            return;
         }
         state.busy = false;
         state.progress = None;
@@ -1780,9 +1803,8 @@ fn prepare_update(shared: &Shared, source: &Path, portable: bool, hash: &str) ->
     shared
         .store
         .get()
-        .ok_or_else(|| DataError::new("backup before update", "not initialized"))?
-        .config
-        .backup(&shared.directory.join("backups"))?;
+        .ok_or_else(|| DataError::new("backup before update", "not initialized"))?;
+    storage::backup_settings(&shared.directory)?;
     let identity = &shared
         .options
         .as_ref()
@@ -2518,9 +2540,10 @@ mod tests {
         let state = directory.join("telemetry-state.json");
         assert!(!state.exists());
         fs::write(&state, b"unrelated state").unwrap();
-        let backup = manage(&shared, Manage::Backup).unwrap();
+        let backup = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        assert_eq!(fs::read_dir(&backup).unwrap().count(), 1);
         assert_eq!(
-            fs::read(backup).unwrap(),
+            fs::read(backup.join("config.json")).unwrap(),
             fs::read(directory.join("config.json")).unwrap()
         );
         assert_eq!(fs::read(state).unwrap(), b"unrelated state");
@@ -2536,6 +2559,11 @@ mod tests {
         initialize(&shared).unwrap();
         assert!(shared.snapshot().unwrap().is_some());
         assert!(!shared.snapshot().unwrap().unwrap().groups_available);
+        let backup = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        assert_eq!(
+            fs::read(backup.join("launch-groups.json")).unwrap(),
+            original
+        );
         assert_eq!(fs::read(path).unwrap(), original);
         assert!(manage(&shared, Manage::DeleteGroup("group:missing".into())).is_err());
     }
@@ -3400,11 +3428,11 @@ mod tests {
                 .as_deref(),
             Some(&workspace),
         );
-        let backup = store
-            .config
-            .backup(&directory.path().join("backups"))
-            .unwrap();
-        assert_eq!(fs::read(backup).unwrap(), fs::read(path).unwrap());
+        let backup = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        assert_eq!(
+            fs::read(backup.join("config.json")).unwrap(),
+            fs::read(path).unwrap()
+        );
     }
 
     #[test]
@@ -3706,21 +3734,110 @@ mod tests {
     }
 
     #[test]
+    fn backup_round_trips_group_members_custom_apps_and_pin_order() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("原始数据");
+        let source = shared(&data);
+        initialize(&source).unwrap();
+        let apps: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|id| AppItem {
+                id: id.into(),
+                name: id.into(),
+                path: format!(r"C:\apps\{id}.exe"),
+                ..AppItem::default()
+            })
+            .collect();
+        let group = Group {
+            id: "group:pair".into(),
+            name: "工作".into(),
+            members: apps
+                .iter()
+                .map(|app| launch_groups::Member::from_app(app).unwrap())
+                .collect(),
+            ..Group::default()
+        };
+        let library = ApplicationLibrary {
+            applications: Some(apps.clone()),
+            pin_order: vec![group.id.clone(), apps[0].id.clone()],
+            ..ApplicationLibrary::empty().with_new_pin(&apps[0]).unwrap()
+        };
+        source
+            .store
+            .get()
+            .unwrap()
+            .library
+            .update(|_| Ok(library.clone()))
+            .unwrap();
+        manage(&source, Manage::SaveGroup(group.clone())).unwrap();
+        manage(&source, Manage::Pin(group.id.clone(), true)).unwrap();
+        for file in [
+            "history.json",
+            "index.json",
+            "quick-launch.json",
+            "other.json",
+        ] {
+            fs::write(data.join(file), b"excluded").unwrap();
+        }
+        let backup = PathBuf::from(manage(&source, Manage::Backup).unwrap());
+        let restored = root.path().join("恢复");
+        fs::create_dir(&restored).unwrap();
+        assert_eq!(fs::read_dir(&backup).unwrap().count(), 3);
+        for name in [
+            "config.json",
+            "application-library.json",
+            "launch-groups.json",
+        ] {
+            assert_eq!(
+                fs::read(backup.join(name)).unwrap(),
+                fs::read(data.join(name)).unwrap()
+            );
+            fs::copy(backup.join(name), restored.join(name)).unwrap();
+        }
+        let reopened = shared(&restored);
+        initialize(&reopened).unwrap();
+        let snapshot = reopened.snapshot().unwrap().unwrap();
+        assert_eq!(*snapshot.library, library);
+        assert!(snapshot.groups.is_pinned(&group.id));
+        assert_eq!(snapshot.groups.groups, [group]);
+    }
+
+    #[test]
     fn backup_preserves_disk_original_and_failure_prevents_any_update_script() {
         let directory = tempfile::tempdir().unwrap();
         let shared = shared(directory.path());
         let bytes = b" { \"version\": 1, \"extra\": [12345678901234567890123456789] }\r\n";
         fs::write(directory.path().join("config.json"), bytes).unwrap();
         initialize(&shared).unwrap();
-        let backup = manage(&shared, Manage::Backup).unwrap();
-        assert_eq!(fs::read(backup).unwrap(), bytes);
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(directory.path().join("config.json"))
-            .unwrap();
-        assert!(prepare_update(&shared, Path::new("verified.exe"), true, &"a".repeat(64)).is_err());
-        assert!(!directory.path().join("updates").exists());
-        drop(lock);
+        let backup = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        let second = PathBuf::from(manage(&shared, Manage::Backup).unwrap());
+        assert_ne!(backup, second);
+        assert_eq!(fs::read(backup.join("config.json")).unwrap(), bytes);
+        for name in [
+            "config.json",
+            "application-library.json",
+            "launch-groups.json",
+        ] {
+            let path = directory.path().join(name);
+            if !path.exists() {
+                fs::write(&path, b"{}").unwrap();
+            }
+            let _lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap();
+            assert!(manage(&shared, Manage::Backup).is_err());
+            let error = prepare_update(&shared, Path::new("verified.exe"), true, &"a".repeat(64))
+                .unwrap_err();
+            assert_eq!(error.operation, "backup settings");
+            assert!(!directory.path().join("updates").exists());
+            assert_eq!(
+                fs::read_dir(directory.path().join("backups"))
+                    .unwrap()
+                    .count(),
+                2
+            );
+        }
     }
 }

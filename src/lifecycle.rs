@@ -42,6 +42,7 @@ struct State {
     visible: bool,
     closing: bool,
     recording: bool,
+    quitting_for_update: bool,
     generation: u64,
 }
 
@@ -283,6 +284,10 @@ impl Controller {
         let weak = Rc::downgrade(&controller);
         app.on_native_interaction_finished(move || {
             if let Some(controller) = weak.upgrade() {
+                if controller.state.borrow().quitting_for_update {
+                    controller.quit();
+                    return;
+                }
                 controller.focused(controller.native.get().is_some_and(NativeWindow::active));
             }
         });
@@ -326,6 +331,10 @@ impl Controller {
                 return;
             };
             app.set_native_dialog_active(false);
+            if controller.state.borrow().quitting_for_update {
+                controller.quit();
+                return;
+            }
             let visible = {
                 let state = controller.state.borrow();
                 if state.generation != generation || state.closing {
@@ -375,6 +384,13 @@ impl Controller {
         let weak = Rc::downgrade(&controller);
         app.on_quit_requested(move || {
             if let Some(controller) = weak.upgrade() {
+                if controller
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.get_update_handoff())
+                {
+                    controller.state.borrow_mut().quitting_for_update = true;
+                }
                 controller.quit();
             }
         });
@@ -514,6 +530,11 @@ impl Controller {
             self.log("lifecycle_error", "operation=show");
             return;
         }
+        if app.get_update_restarting() {
+            // Slint may have pre-rendered while hidden. Request a visible paint
+            // even when reduced motion disables the home entry animation.
+            app.window().request_redraw();
+        }
         if let Some(native) = self.native.get() {
             native.activate();
             // The first activation can precede Slint's native event routing.
@@ -647,7 +668,8 @@ impl Controller {
             };
             let importing = app.get_import_open() || app.get_groups_open();
             let modal = app.get_native_dialog_active();
-            let keep_open = app.get_keep_open_on_blur();
+            // Do not let the new progress HWND hide Settings before its first paint.
+            let keep_open = app.get_keep_open_on_blur() || app.get_update_handoff();
             let action = controller
                 .state
                 .borrow_mut()
@@ -1040,6 +1062,13 @@ impl Controller {
         }
         self.state.borrow_mut().closing = true;
         if let Some(app) = self.app.upgrade() {
+            if self.state.borrow().quitting_for_update
+                && app.get_presented()
+                && !app.get_reduce_motion()
+                && let Some(native) = self.native.get()
+            {
+                native.fade_out();
+            }
             app.set_presented(false);
             app.invoke_suspend_input();
         }

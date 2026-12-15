@@ -1,5 +1,6 @@
 import { FileEntry, FileResultRow } from "file-search.slint";
 export { WorkspaceTile, WorkspaceWindow } from "workspace.slint";
+export { UpdateWindow } from "update.slint";
 export { FileEntry } from "file-search.slint";
 import { CustomPanel } from "custom.slint";
 import { LaunchGroupsPanel, GroupMemberRow } from "launch-groups.slint";
@@ -29,7 +30,9 @@ export component AppWindow inherits Window {
     min-height: root.viewport-height * 1px;
     max-height: root.viewport-height * 1px;
     no-frame: true;
-    always-on-top: true;
+    // Keep the progress window above the initial launcher frame during restart.
+    in property <bool> update-restarting;
+    always-on-top: !root.update-restarting;
     background: Theme.bg;
     default-font-family: "Segoe UI";
     default-font-size: 12px;
@@ -152,6 +155,7 @@ export component AppWindow inherits Window {
     in property <string> update-notes;
     in property <string> update-release-label;
     in property <int> update-progress;
+    in property <bool> update-handoff;
     in property <bool> update-progress-visible;
     in property <string> update-progress-detail;
     in property <bool> update-busy: false;

@@ -42,7 +42,7 @@ if ($Action -eq 'Prepare') {
     & (Join-Path $PSScriptRoot 'package-rust-preview.ps1') -Renderer $Renderer -OutputDirectory $preview
     $payload = Join-Path $preview 'content/velo-slint.exe'
     $fixture = Join-Path $OutputDirectory 'fixture'
-    # The original helper prepares a real ConfigStore backup and isolated data.
+    # The helper prepares a real settings backup and isolated data.
     # The second helper emits core::update::script for the actual NSIS payload.
     & $FixtureHelper --prepare $fixture $payload
     if ($LASTEXITCODE) { throw 'Production update template/backup preparation failed.' }
@@ -81,7 +81,7 @@ if ($Action -eq 'Prepare') {
         throw 'The normal test token can write the protected target; elevation boundary not established.'
     }
     $config = Join-Path $fixture 'data/config.json'
-    $backup = @(Get-ChildItem -LiteralPath (Join-Path $fixture 'data/backups') -File)
+    $backup = @(Get-ChildItem -Path (Join-Path $fixture 'data/backups/velo-*/config.json') -File)
     if ($backup.Count -ne 1) { throw 'Exactly one original configuration backup is required.' }
     [ordered]@{
         Renderer=$Renderer; Case=$Case; Fixture=$fixture; FixtureHelper=$FixtureHelper

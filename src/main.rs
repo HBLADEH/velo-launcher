@@ -37,6 +37,7 @@ mod navigation;
 mod pages_probe;
 use velo_slint::platform::{self, windows::window::NativeWindow};
 mod ui;
+mod update_window;
 mod workspace_preview;
 use velo_slint::platform::windows::workspace_input::Button as WorkspaceButton;
 
@@ -56,6 +57,9 @@ struct Probe {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--update-progress")) {
+        return update_window::run();
+    }
     if let Some(code) = platform::windows::group_elevation::child_exit_code(std::env::args_os()) {
         std::process::exit(code);
     }
@@ -87,6 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut allow_hotkey_fullscreen = false;
     let mut instance_id = None;
     let mut data_dir = None;
+    let mut update_frame = None;
     for argument in std::env::args().skip(1) {
         match argument.as_str() {
             "--diagnostics" => diagnostics = true,
@@ -150,6 +155,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                         WorkspaceButton::parse(text)
                             .ok_or("--workspace-xbutton accepts xbutton1 or xbutton2")?,
                     );
+                } else if let Some(id) = argument.strip_prefix("--update-frame=") {
+                    // Failure to contact the previous version must not prevent startup.
+                    update_frame = platform::windows::updater::FrameSignal::open(id)
+                        .ok()
+                        .map(|signal| (id.to_owned(), signal));
                 } else if let Some(id) = argument.strip_prefix("--instance-id=") {
                     instance_id = Some(id.to_owned());
                 } else if let Some(path) = argument.strip_prefix("--data-dir=") {
@@ -266,6 +276,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         })
         .select()?;
     let app = AppWindow::new()?;
+    app.set_update_restarting(update_frame.is_some());
     app.set_portable_distribution(identity.is_portable());
     if identity.is_scoop() {
         use platform::windows::instance::SCOOP_PACKAGE;
@@ -399,6 +410,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if update_frame.is_some()
+                    && let Some(app) = weak_app.upgrade()
+                    && app.get_presented()
+                    && app.window().is_visible()
+                    && let Some((id, signal)) = update_frame.take()
+                {
+                    update_window::launcher_painted(&app, id, signal);
+                }
                 if event_probe.borrow().redraw_events == 0 {
                     measurement::event(
                         &event_measurement,

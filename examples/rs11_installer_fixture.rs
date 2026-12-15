@@ -72,9 +72,8 @@ fn main() -> Result {
                 ..Config::default()
             },
         )?;
-        DataStore::open(&root.join("data"))?
-            .config
-            .backup(&root.join("data/backups"))?;
+        DataStore::open(&root.join("data"))?;
+        storage::backup_settings(&root.join("data"))?;
         let arguments = vec![
             "--background".into(),
             "--diagnostics".into(),

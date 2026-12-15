@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Velo 统计后台</title>
+  <link rel="icon" href="/admin/logo.png">
+  <link rel="stylesheet" href="/admin/style.css">
+  <script type="module" src="/admin/app.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" class="symbols" aria-hidden="true">
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14a9 9 0 0 1-11-11 9.2 9.2 0 1 0 11 11Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><path d="M14 14a6 6 0 1 0-4-4l-7 7v4h4v-3h3v-2z"/><circle cx="16" cy="8" r="1"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12-4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="eye-off" viewBox="0 0 24 24"><path d="m3 3 18 18M9 5q8-2 13 7l-3 4M6 7l-4 5q6 10 14 6M10 10a3 3 0 0 0 4 4"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M4 6l8-3 8 3v5q0 6-8 10-8-4-8-10Z M9 12l2 2 4-4"/></symbol>
+    <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 9a8.5 8.5 0 1 0 .2 5M20 4v5h-5"/></symbol>
+    <symbol id="logout-icon" viewBox="0 0 24 24"><path d="M11 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h6M10 12h11m-4-4 4 4-4 4"/></symbol>
+    <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.6"/></symbol>
+    <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 14h1m3 0h1m3 0h1m-9 3h1m3 0h1"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 1 1 1h14q1 0 1-1v-4"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  </svg>
+
+  <div id="gate">
+    <button class="theme icon-btn" aria-label="切换主题"><svg><use href="#moon"/></svg></button>
+    <form id="login" class="panel" autocomplete="off">
+      <div class="illustration" aria-hidden="true">
+        <svg viewBox="0 0 420 126" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="fade"><stop stop-color="currentColor"/><stop offset=".48" stop-color="currentColor" stop-opacity=".08"/><stop offset="1" stop-color="currentColor"/></linearGradient>
+            <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M0 28V0h28" fill="none" stroke="currentColor" opacity=".2"/></pattern>
+          </defs>
+          <rect width="420" height="126" fill="url(#grid)"/>
+          <path d="M-5 79 32 58 65 73 99 44 128 56 156 40 249 81 289 62 317 74 343 43 380 52 424 24" stroke="url(#fade)" stroke-width="2" fill="none"/>
+          <path d="M-5 98 38 80 70 92 115 66 145 82 189 73 255 89 301 75 331 87 367 66 399 72 425 57" stroke="url(#fade)" stroke-width="1.5" opacity=".45" fill="none"/>
+          <g fill="var(--surface)" stroke="currentColor" stroke-width="2"><circle cx="65" cy="73" r="3.5"/><circle cx="99" cy="44" r="3.5"/><circle cx="343" cy="43" r="3.5"/><circle cx="380" cy="52" r="3.5"/></g>
+        </svg>
+        <img width="90" height="90" alt="" src="/admin/logo.png">
+      </div>
+      <h1>Velo 统计后台</h1>
+      <label for="token">查询密钥</label>
+      <p id="access-status" role="status">正在验证 Cloudflare Access 登录状态…</p>
+      <div class="input">
+        <svg class="icon"><use href="#key"/></svg>
+        <input id="token" type="password" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="输入 STATS_API_TOKEN" required>
+        <button type="button" id="reveal" class="icon-btn" aria-label="显示密钥"><svg><use href="#eye"/></svg></button>
+      </div>
+      <p id="login-error" role="alert" hidden></p>
+      <button type="submit" class="primary" id="enter"><span>查看统计</span><svg class="icon"><use href="#arrow"/></svg></button>
+      <small><svg class="icon"><use href="#shield"/></svg>密钥仅在当前页面使用，刷新或退出后清除</small>
+      <noscript>请启用 JavaScript 以查看统计。</noscript>
+    </form>
+  </div>
+
+  <div id="dashboard" hidden>
+    <header>
+      <div class="wrap top">
+        <h1><img src="/admin/logo.png" width="43" height="43" alt="">Velo 统计后台</h1>
+        <nav aria-label="统计视图">
+          <button aria-pressed="true" data-view="overview">数据概览</button>
+          <button aria-pressed="false" data-view="daily">每日明细</button>
+        </nav>
+        <div class="tools">
+          <span id="updated" role="status"></span>
+          <button class="icon-btn" id="refresh" aria-label="刷新数据" title="刷新数据"><svg><use href="#refresh-icon"/></svg></button>
+          <button class="theme icon-btn" aria-label="切换主题"><svg><use href="#moon"/></svg></button>
+          <button id="logout" aria-label="退出登录"><svg class="icon"><use href="#logout-icon"/></svg>退出</button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="toolbar">
+        <h2 tabindex="-1" id="page-title">活跃概览</h2>
+        <button class="icon-btn" title="统计口径" aria-label="统计口径" id="explain"><svg><use href="#info"/></svg></button>
+        <span class="date"><svg class="icon"><use href="#calendar"/></svg><span id="dates"></span></span>
+        <div class="switch" id="range" role="group" aria-label="统计范围">
+          <button data-days="7">近 7 天</button><button data-days="30">近 30 天</button>
+          <button data-days="90">近 90 天</button><button data-days="365">近 365 天</button>
+        </div>
+      </div>
+      <div id="notice" role="alert" hidden><span></span><button id="retry">重试</button></div>
+      <div id="overview">
+        <section class="panel history">
+          <div id="metrics" role="group" aria-label="趋势指标"></div>
+          <div class="chart">
+            <div class="title-row"><h3 id="chart-title"></h3><span id="summary"></span></div>
+            <div id="plot" tabindex="0" aria-labelledby="chart-title" aria-describedby="plot-hint">
+              <svg aria-hidden="true"></svg>
+              <div id="tip" role="status" hidden></div>
+              <div id="empty" hidden>这段时间还没有收到上报</div>
+            </div>
+            <span id="plot-hint" class="sr-only">用左右方向键查看各期数据，按 Enter 查看对应日期的明细，按 Esc 关闭提示。</span>
+          </div>
+        </section>
+        <div class="breakdowns">
+          <section class="panel">
+            <div class="title-row">
+              <h3>客户端分布</h3>
+              <div class="switch" role="group" id="dimension" aria-label="分布维度">
+                <button data-dim="versions">版本</button><button data-dim="os">系统</button>
+                <button data-dim="renderers">渲染器</button><button data-dim="distributions">渠道</button>
+              </div>
+            </div>
+            <div id="breakdown"></div>
+          </section>
+          <section class="panel">
+            <div class="title-row"><h3>功能采用率</h3><span>按活跃人天计算</span></div>
+            <div id="features"></div>
+          </section>
+        </div>
+      </div>
+      <section id="daily" class="panel" hidden>
+        <div class="title-row"><h3>每日上报</h3><button id="export"><svg class="icon"><use href="#download"/></svg>导出 CSV</button></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>日期 (北京时间)</th><th>日活跃</th><th>周首次</th><th>月首次</th><th>新增</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div id="pages"><span></span><button id="prev">上一页</button><button id="next">下一页</button></div>
+      </section>
+      <footer>北京时间（UTC+8）· 匿名上报估算，今天的数据仍在更新</footer>
+    </main>
+    <dialog aria-labelledby="about">
+      <h2 id="about">统计口径</h2>
+      <p><b>统计时间</b> 每天按北京时间零点划分，以上报到达服务器的时间为准。2026 年 12 月 14 日为切换日，此前的数据保留原 UTC 汇总。</p>
+      <p><b>匿名去重</b> 客户端按本机日期和本地数据目录去重。服务器不保存设备标识，清空数据、重复上报或时区不同都可能影响人数估算。</p>
+      <p><b>日活与新增</b> 分别统计当天首次活跃和首次成功上报。没有上报的日期按 0 计。</p>
+      <p><b>周活与月活</b> 分别累加自然周（周一开始）和自然月的首次上报。横轴标注周期起点，按结束日期筛选。首期会补齐至期初，超出 365 天限制则略过，当前周期累计至今天。</p>
+      <p><b>同期对比</b> 截至同一星期几或同一日，日期超出上月时取月末。今天尚未结束，对比期按整天计算。</p>
+      <p><b>分布与功能</b> 以所选区间的累计日活为分母。同一人活跃两天计为两个活跃人天。功能可同时启用，比例无法计算时显示「—」。</p>
+      <form method="dialog"><button class="primary">知道了</button></form>
+    </dialog>
+  </div>
+</body>
+</html>

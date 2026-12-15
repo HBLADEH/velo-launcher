@@ -121,7 +121,7 @@ foreach ($mode in @('success', 'failure')) {
     $plan | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $planPath -Encoding utf8NoBOM
     $configPath = Join-Path $root 'data/config.json'
     $configHash = (Get-FileHash -LiteralPath $configPath).Hash
-    $backup = @(Get-ChildItem -LiteralPath (Join-Path $root 'data/backups') -File)
+    $backup = @(Get-ChildItem -Path (Join-Path $root 'data/backups/velo-*/config.json') -File)
     if ($backup.Count -ne 1 -or (Get-FileHash -LiteralPath $backup[0].FullName).Hash -ne $configHash) {
         throw 'Installation did not preserve the saved configuration bytes.'
     }

@@ -12,6 +12,8 @@ use super::storage::{self, Store};
 use super::{DataError, JsonDocument, Result, UnknownFields, decode_fields, defaults, overlay};
 
 pub(super) const MAX_HOME_PINS: usize = 200;
+pub(super) const CONFIG_FILE: &str = "config.json";
+pub(super) const LIBRARY_FILE: &str = "application-library.json";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -250,7 +252,7 @@ fn optional_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
 
 impl DataStore {
     pub fn open(directory: &Path) -> Result<Self> {
-        let config_path = directory.join("config.json");
+        let config_path = directory.join(CONFIG_FILE);
         let (config, config_load) = match optional_bytes(&config_path)? {
             None => {
                 let config = Config::default();
@@ -288,7 +290,7 @@ impl DataStore {
             .map(|bytes| History::decode(&bytes))
             .transpose()?
             .unwrap_or_default();
-        let library_path = directory.join("application-library.json");
+        let library_path = directory.join(LIBRARY_FILE);
         let library = match optional_bytes(&library_path)? {
             Some(bytes) => ApplicationLibrary::decode(&bytes)?,
             None => match optional_bytes(&directory.join("quick-launch.json"))? {

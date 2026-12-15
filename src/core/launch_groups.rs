@@ -16,6 +16,7 @@ use super::{DataError, JsonDocument, Result, UnknownFields};
 
 pub const MAX_GROUPS: usize = 50;
 pub const MAX_MEMBERS: usize = 20;
+pub(super) const GROUPS_FILE: &str = "launch-groups.json";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -317,7 +318,7 @@ impl Collection {
 /// Failure only disables this optional feature. The caller can retain the error
 /// and continue loading the normal application catalogue; no source is rewritten.
 pub fn open(directory: &Path) -> Result<Store<Collection>> {
-    let path = directory.join("launch-groups.json");
+    let path = directory.join(GROUPS_FILE);
     let collection = match std::fs::read(&path) {
         Ok(bytes) => Collection::decode(&bytes)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Collection::default(),
