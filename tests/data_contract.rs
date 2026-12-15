@@ -14,6 +14,7 @@ use velo_slint::core::data::{
     ApplicationLibrary, ConfigLoad, DataStore, History, HistoryEntry, IndexCache, IndexLoad,
 };
 use velo_slint::core::model::cached_icon_path;
+use velo_slint::core::search_aliases::{AliasError, KEY as SEARCH_ALIASES, SearchAliases};
 
 fn fixture() -> support::Fixture {
     support::Fixture::load(Path::new(concat!(
@@ -49,6 +50,8 @@ fn new_config_enables_cursor_monitor() {
     let bytes = fs::read(directory.path().join("config.json")).unwrap();
     let saved: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(saved["show_on_cursor_monitor"], true);
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["prefer_existing_window"], false);
     assert_eq!(saved["telemetry_enabled"], true);
 }
 
@@ -64,6 +67,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         assert!(matches!(data.config_load, ConfigLoad::Existing));
         assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
         assert!(!data.config.snapshot().unwrap().space_launch);
+        assert!(!data.config.snapshot().unwrap().prefer_existing_window);
         assert!(!data.config.snapshot().unwrap().keep_open_on_blur);
         assert!(data.config.snapshot().unwrap().show_on_cursor_monitor);
         assert!(data.config.snapshot().unwrap().show_pinned_projects);
@@ -79,6 +83,7 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
             let mut next = current.clone();
             next.theme = "dark".into();
             next.keep_open_on_blur = true;
+            next.prefer_existing_window = true;
             next.show_on_cursor_monitor = false;
             next.show_pinned_projects = false;
             next.show_frequent_projects = false;
@@ -102,12 +107,129 @@ fn reading_valid_old_config_never_rewrites_it_and_saving_preserves_unknown_field
         .unwrap();
     assert_eq!(reopened.theme, "dark");
     assert!(reopened.keep_open_on_blur);
+    assert_eq!(reopened.version, 1);
+    assert!(reopened.prefer_existing_window);
     assert!(!reopened.show_on_cursor_monitor);
     assert!(!reopened.show_pinned_projects);
     assert!(!reopened.show_frequent_projects);
     assert!(!reopened.show_system_shortcuts);
     assert!(!reopened.telemetry_enabled);
     assert!(reopened.auto_check_updates);
+}
+
+#[test]
+fn aliases_round_trip_through_legacy_application_library_reads_and_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("application-library.json");
+    let original = b"{\r\n  \"version\":1, \"pinned\":null, \"extra\":{\"keep\":true}\r\n}\r\n";
+    fs::write(&path, original).unwrap();
+    let data = DataStore::open(directory.path()).unwrap();
+    let library = data.library.snapshot().unwrap();
+    assert!(SearchAliases::read(&library).unwrap().by_id.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    data.library
+        .update(|library| {
+            let mut next = library.clone();
+            let mut aliases = SearchAliases::read(library).unwrap();
+            aliases.write(&mut next)?;
+            assert!(!next.unknown.contains_key(SEARCH_ALIASES));
+            aliases.by_id.insert(
+                "scan-id".into(),
+                SearchAliases::parse(" DY， 视频 ").unwrap(),
+            );
+            aliases.write(&mut next)?;
+            Ok(next)
+        })
+        .unwrap();
+    let on_disk = fs::read(&path).unwrap();
+    let legacy = ApplicationLibrary::decode(&on_disk).unwrap();
+    let mut legacy_style_save = legacy.clone();
+    legacy_style_save.pin_order.push("scan-id".into());
+    // A legacy writer carries the extension as an ordinary unknown field.
+    velo_slint::core::storage::write(&path, &legacy_style_save).unwrap();
+    let reopened = DataStore::open(directory.path()).unwrap();
+    let library = reopened.library.snapshot().unwrap();
+    assert_eq!(library.version, 1);
+    assert_eq!(library.unknown["extra"], json!({"keep": true}));
+    assert_eq!(
+        library.unknown[SEARCH_ALIASES],
+        legacy.unknown[SEARCH_ALIASES]
+    );
+    assert_eq!(
+        SearchAliases::read(&library).unwrap().by_id["scan-id"],
+        ["DY", "视频"]
+    );
+}
+
+#[test]
+fn alias_child_unknown_fields_survive_save_and_last_binding_removal() {
+    let mut library = ApplicationLibrary::decode(
+        br#"{"version":1,"search_aliases":{"version":1,"by_id":{"scan-id":["old"]},
+        "extension":{"large":18446744073709551617,"other":[null,0]}}}"#,
+    )
+    .unwrap();
+    let extension = library.unknown[SEARCH_ALIASES]["extension"].clone();
+    let mut aliases = SearchAliases::read(&library).unwrap();
+    aliases.by_id.insert("scan-id".into(), vec!["new".into()]);
+    aliases.write(&mut library).unwrap();
+    assert_eq!(
+        library.unknown[SEARCH_ALIASES]["by_id"]["scan-id"],
+        json!(["new"])
+    );
+    assert_eq!(library.unknown[SEARCH_ALIASES]["extension"], extension);
+    SearchAliases::remove_id(&mut library, "scan-id").unwrap();
+    assert_eq!(library.unknown[SEARCH_ALIASES]["by_id"], json!({}));
+    assert_eq!(library.unknown[SEARCH_ALIASES]["extension"], extension);
+}
+
+#[test]
+fn corrupt_and_future_alias_documents_keep_original_bytes_on_failed_edit() {
+    for (raw, expected) in [
+        (
+            json!({"version": 2, "by_id": false}),
+            AliasError::FutureVersion,
+        ),
+        (json!(null), AliasError::Corrupt),
+        (
+            json!({"version": 1, "by_id": {"id": 42}}),
+            AliasError::Corrupt,
+        ),
+        (
+            json!({"version": 1, "by_id": {"id": ["dy", "DY"]}}),
+            AliasError::Corrupt,
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("application-library.json");
+        let original = format!("{{\r\n  \"version\":1, \"search_aliases\":{raw}\r\n}}\r\n");
+        fs::write(&path, &original).unwrap();
+        let data = DataStore::open(directory.path()).unwrap();
+        let before = data.library.snapshot().unwrap();
+        assert_eq!(SearchAliases::read(&before).unwrap_err(), expected);
+        let mut draft = SearchAliases::default();
+        draft.by_id.insert("id".into(), vec!["dy".into()]);
+        assert!(
+            data.library
+                .update(|library| {
+                    let mut next = library.clone();
+                    draft.write(&mut next)?;
+                    Ok(next)
+                })
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+        assert!(Arc::ptr_eq(&before, &data.library.snapshot().unwrap()));
+        let saved = data
+            .library
+            .update(|library| {
+                let mut next = library.clone();
+                SearchAliases::remove_id(&mut next, "id")?;
+                next.pin_order.push("id".into());
+                Ok(next)
+            })
+            .unwrap();
+        assert_eq!(saved.unknown[SEARCH_ALIASES], raw);
+    }
 }
 
 #[test]
@@ -220,8 +342,9 @@ fn replacement_failure_keeps_config_library_and_history_snapshots() {
                 .library
                 .update(|current| {
                     let mut next = current.clone();
-                    next.applications = Some(vec![]);
-                    next.pinned = Some(vec![]);
+                    let mut aliases = SearchAliases::read(current).unwrap();
+                    aliases.by_id.insert("scan-id".into(), vec!["dy".into()]);
+                    aliases.write(&mut next)?;
                     Ok(next)
                 })
                 .is_err(),

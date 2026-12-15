@@ -47,8 +47,14 @@ pub struct Member {
 }
 
 impl Member {
+    pub fn is_eligible(item: &AppItem) -> bool {
+        supports_entry(item) && has_member_identity(&item.id, &item.name)
+    }
+
     pub fn from_app(item: &AppItem) -> Result<Self> {
-        validate_entry(item)?;
+        if !supports_entry(item) {
+            return Err(invalid("unsupported local application"));
+        }
         let member = Self {
             app_id: item.id.clone(),
             display_name: item.name.clone(),
@@ -59,7 +65,7 @@ impl Member {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.app_id.is_empty() || self.display_name.trim().is_empty() {
+        if !has_member_identity(&self.app_id, &self.display_name) {
             return Err(invalid("member identity and name required"));
         }
         if self.running_rule.kind == Detection::Executable
@@ -87,6 +93,10 @@ impl Member {
         }
         Some(PathBuf::from(path))
     }
+}
+
+fn has_member_identity(id: &str, name: &str) -> bool {
+    !id.is_empty() && !name.trim().is_empty()
 }
 
 fn target(item: &AppItem) -> &str {
@@ -120,28 +130,24 @@ pub(crate) fn generic_host(path: &str) -> bool {
 
 pub fn supports_admin_launch(item: &AppItem) -> bool {
     (indexer::extension(&item.path, "exe") || indexer::extension(&item.path, "lnk"))
-        && validate_entry(item).is_ok()
+        && supports_entry(item)
         && !generic_host(target(item))
 }
 
-fn validate_entry(item: &AppItem) -> Result<()> {
+fn supports_entry(item: &AppItem) -> bool {
     let supported = if indexer::extension(&item.path, "url") {
         target(item) == item.path && item.arguments.is_empty()
     } else {
         executable_path(target(item))
             && (indexer::extension(&item.path, "exe") || indexer::extension(&item.path, "lnk"))
     };
-    if item.id.is_empty()
-        || item.source == "System"
-        || item.is_folder()
-        || item.is_launch_group()
-        || !Path::new(&item.path).is_absolute()
-        || !supported
-        || item.path.contains('\0')
-    {
-        return Err(invalid("unsupported local application"));
-    }
-    Ok(())
+    supported
+        && !item.id.is_empty()
+        && item.source != "System"
+        && !item.is_folder()
+        && !item.is_launch_group()
+        && Path::new(&item.path).is_absolute()
+        && !item.path.contains('\0')
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -365,6 +371,12 @@ impl Draft {
         self.group != self.baseline
     }
 
+    pub fn is_new_member(&self, app_id: &str) -> bool {
+        self.baseline
+            .as_ref()
+            .is_none_or(|group| !group.members.iter().any(|member| member.app_id == app_id))
+    }
+
     pub fn rename(&mut self, name: String) {
         if let Some(group) = &mut self.group {
             group.name = name;
@@ -497,6 +509,61 @@ mod tests {
         draft.close();
         assert!(draft.merge(ticket, Vec::new()).stale);
         assert!(!draft.dirty());
+    }
+
+    #[test]
+    fn result_draft_marks_the_preselection_dirty_and_expires_its_ticket_on_cancel() {
+        let mut draft = Draft::default();
+        let blank = Group {
+            id: "group:picking".into(),
+            ..Group::default()
+        };
+        let first = Member::from_app(&app("A")).unwrap();
+        draft.open(blank.clone());
+        let ticket = draft.ticket();
+        assert!(!draft.dirty());
+        assert_eq!(draft.merge(ticket, vec![first.clone()]).added, 1);
+        assert!(draft.dirty());
+        assert!(draft.is_new_member(&first.app_id));
+        assert_eq!(draft.merge(ticket, vec![first.clone()]).duplicate, 1);
+
+        let remaining = (1..=MAX_MEMBERS)
+            .map(|i| Member::from_app(&app(&format!("App{i}"))).unwrap())
+            .collect();
+        assert_eq!(
+            draft.merge(ticket, remaining),
+            Merge {
+                added: MAX_MEMBERS - 1,
+                overflow: 1,
+                ..Merge::default()
+            }
+        );
+        draft.remove(&first.app_id);
+        assert_eq!(draft.group().unwrap().members.len(), MAX_MEMBERS - 1);
+
+        let last_ticket = draft.ticket();
+        draft.close();
+        draft.open(Group {
+            id: "group:another".into(),
+            ..blank
+        });
+        assert!(draft.merge(last_ticket, vec![first]).stale);
+        assert!(draft.group().unwrap().members.is_empty());
+    }
+
+    #[test]
+    fn existing_members_are_distinguished_from_same_name_additions_by_id() {
+        let existing = group();
+        let original = existing.members[0].clone();
+        let replacement = Member {
+            app_id: "different-entry".into(),
+            ..original.clone()
+        };
+        let mut draft = Draft::default();
+        draft.open(existing);
+        draft.merge(draft.ticket(), vec![replacement.clone()]);
+        assert!(!draft.is_new_member(&original.app_id));
+        assert!(draft.is_new_member(&replacement.app_id));
     }
 
     #[test]

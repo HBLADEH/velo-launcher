@@ -3,6 +3,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use velo_slint::platform::windows::window_switch::SwitchTicket;
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::{
@@ -129,6 +131,7 @@ pub struct Controller {
     current: Cell<Option<Key>>,
     modifiers: Cell<ModifiersState>,
     launch_generation: Cell<Option<u64>>,
+    switch: RefCell<Option<Arc<SwitchTicket>>>,
     observer: Option<Observer>,
     diagnostics: bool,
 }
@@ -182,6 +185,7 @@ impl Controller {
             current: Cell::new(None),
             modifiers: Cell::new(ModifiersState::empty()),
             launch_generation: Cell::new(None),
+            switch: RefCell::default(),
             observer,
             diagnostics,
         });
@@ -237,6 +241,7 @@ impl Controller {
             if let Some(controller) = weak.upgrade()
                 && let Some(app) = controller.app.upgrade()
             {
+                app.invoke_ctrl_numbers_invalidated();
                 let success = app
                     .window()
                     .with_winit_window(|window| window.drag_window().is_ok())
@@ -299,6 +304,17 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(&controller);
+        app.on_group_launch_submitted(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.hide("launch");
+                if let Some(app) = controller.app.upgrade()
+                    && !app.get_presented()
+                {
+                    app.invoke_clear_input();
+                }
+            }
+        });
+        let weak = Rc::downgrade(&controller);
         app.on_launch_finished(move |success| {
             let Some(controller) = weak.upgrade() else {
                 return;
@@ -336,6 +352,7 @@ impl Controller {
                     app.invoke_confirmation_answered(false);
                     return CloseRequestResponse::KeepWindowShown;
                 }
+                controller.cancel_switch();
                 let state = controller.state.borrow();
                 let recording = state.recording;
                 let recoverable = state.hotkey_available || state.tray_available;
@@ -405,7 +422,61 @@ impl Controller {
         }
     }
 
+    pub fn begin_switch(&self, app: &AppWindow, ticket: Arc<SwitchTicket>) {
+        self.switch.replace(Some(ticket));
+        app.invoke_ctrl_numbers_invalidated();
+        app.invoke_launch_started(false);
+    }
+
+    fn cancel_switch(&self) {
+        if let Some(ticket) = self.switch.take() {
+            ticket.cancel();
+            self.launch_generation.take();
+            if let Some(app) = self.app.upgrade() {
+                app.set_native_dialog_active(false);
+            }
+        }
+    }
+
+    // Switch failures never use the normal Shell failure path that can show
+    // the launcher again. A late completion must not release a newer dialog.
+    pub fn finish_switch(
+        &self,
+        app: &AppWindow,
+        ticket: &Arc<SwitchTicket>,
+        success: bool,
+        manual: bool,
+    ) -> bool {
+        if !self
+            .switch
+            .borrow()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, ticket))
+        {
+            return false;
+        }
+        self.switch.take();
+        let generation = self.launch_generation.take();
+        app.set_native_dialog_active(false);
+        if ticket.cancelled() || !generation.is_some_and(|g| self.state.borrow().focus_allowed(g)) {
+            return false;
+        }
+        if success {
+            self.hide("launch");
+            if !manual {
+                app.invoke_clear_input();
+            }
+            return true;
+        }
+        if !self.native.get().is_some_and(NativeWindow::active) {
+            return false;
+        }
+        app.invoke_focus_input();
+        true
+    }
+
     fn show(self: &Rc<Self>, reason: &str) {
+        self.cancel_switch();
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -476,9 +547,11 @@ impl Controller {
     }
 
     fn hide(&self, reason: &str) {
+        self.cancel_switch();
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        app.invoke_ctrl_numbers_invalidated();
         if app.get_native_dialog_active() {
             return;
         }
@@ -495,6 +568,7 @@ impl Controller {
         drop(state);
         self.record(false);
         app.set_presented(false);
+        app.invoke_group_interaction_left();
         app.invoke_show_import(false);
         app.set_drop_hovering(false);
         app.set_native_focused(false);
@@ -534,6 +608,14 @@ impl Controller {
         if focused {
             self.defer_focus();
             return;
+        }
+        // A successful transfer can deactivate us before the worker returns.
+        if !self.switch.borrow().as_ref().is_some_and(|ticket| {
+            self.native
+                .get()
+                .is_some_and(|window| ticket.awaiting_transfer(window.hwnd() as isize))
+        }) {
+            self.cancel_switch();
         }
         // Explorer can deactivate us before its tray thread sends mouse down.
         // Snapshot this click before the normal blur path hides the owner.
@@ -603,6 +685,7 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        self.cancel_switch();
         if app.get_native_dialog_active() {
             self.log("global_hotkey", "action=None native_dialog=true");
             return;
@@ -632,26 +715,29 @@ impl Controller {
         if self.state.borrow().closing {
             return;
         }
-        if self
-            .app
-            .upgrade()
-            .is_some_and(|app| app.get_native_dialog_active())
-            && [
-                desktop::Event::Open,
-                desktop::Event::Toggle,
-                desktop::Event::Hide,
-                desktop::Event::SecondInstance,
-                desktop::Event::Settings,
-                desktop::Event::Quit,
-            ]
-            .iter()
-            .any(|action| *action as i32 == event)
+        if [
+            desktop::Event::Open,
+            desktop::Event::Toggle,
+            desktop::Event::Hide,
+            desktop::Event::SecondInstance,
+            desktop::Event::Settings,
+            desktop::Event::Quit,
+        ]
+        .iter()
+        .any(|action| *action as i32 == event)
         {
-            self.log(
-                "desktop_event_deferred",
-                &format!("action={event} native_dialog=true"),
-            );
-            return;
+            self.cancel_switch();
+            if self
+                .app
+                .upgrade()
+                .is_some_and(|app| app.get_native_dialog_active())
+            {
+                self.log(
+                    "desktop_event_deferred",
+                    &format!("action={event} native_dialog=true"),
+                );
+                return;
+            }
         }
         self.log("desktop_event", &format!("action={event}"));
         match event {
@@ -792,7 +878,8 @@ impl Controller {
             };
         let heights_for_width = |width| {
             let min_height = if compact { header_height } else { 160 }
-                .max(app.get_confirmation_minimum_height().ceil() as i32);
+                .max(app.get_confirmation_minimum_height().ceil() as i32)
+                .max(app.get_alias_minimum_height().ceil() as i32);
             let max_height = if layout_editing { 900 } else { 720 };
             let height = if layout_editing {
                 app.invoke_layout_height_for_width(width).ceil() as i32
@@ -832,6 +919,9 @@ impl Controller {
             // Slint may paint a Software frame before Winit delivers Resized.
             // Reveal the panel when its actual height reaches the work-area-clamped target.
             app.set_confirmation_layout_height(height);
+        }
+        if app.get_alias_open() {
+            app.set_alias_layout_height(height.min(app.get_alias_minimum_height()));
         }
         let changed = (app.get_viewport_width() - width).abs() > 0.1
             || (app.get_viewport_height() - height).abs() > 0.1;
@@ -939,6 +1029,7 @@ impl Controller {
     }
 
     pub fn quit(&self) {
+        self.cancel_switch();
         if self
             .app
             .upgrade()

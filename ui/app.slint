@@ -8,6 +8,7 @@ import { AboutSlint, Palette } from "std-widgets.slint";
 import { ActionButton, AppTile, ContentScroll, Glyph, LauncherItem, PageTransition, PreviewEntry, ResultRow, SurfaceBackground, Theme } from "components.slint";
 import { LauncherFooter, LauncherHeader, LauncherHome, LauncherMetrics, VisibleIconRange } from "launcher-home.slint";
 import { Confirmation, ConfirmationDialog } from "confirmation.slint";
+import { SearchAliasEditor } from "search-alias-editor.slint";
 export { Confirmation } from "confirmation.slint";
 export { ContextMenuEntry, ContextMenuWindow } from "context-menu.slint";
 import { ControlBounds, LicenseEntry, SettingsLayoutMetrics, SettingsPanel, SettingsDraft } from "settings.slint";
@@ -53,18 +54,41 @@ export component AppWindow inherits Window {
     in property <string> group-notice;
     in property <string> group-summary;
     in property <string> group-report-id;
+    in property <bool> group-report-can-return;
+    in property <bool> group-can-return-to-picking;
     callback groups-requested(); callback group-new(); callback group-edit(string);
-    callback group-delete(string); callback group-save(); callback group-close();
+    callback group-delete(string); callback group-save(); callback group-save-and-run(); callback group-close();
+    callback group-interaction-left();
+    callback group-focus-lost();
+    callback group-launch-submitted();
+    callback group-run(string);
     callback group-add(string); callback group-remove(string); callback group-detect(string);
     callback group-admin-launch-changed(string, bool);
     callback group-detection-selected(string); callback group-picker-cancelled();
+    callback group-activate(string, string, string);
     callback group-retry(); callback group-force(string); callback group-cancel();
     callback group-filter-changed(); callback group-draft-changed();
+    callback group-return-to-picking();
     in property <[PreviewEntry]> preview-entries;
     in property <bool> import-busy: false;
     in property <bool> import-elevated: false;
     in property <bool> drop-hovering: false;
     in property <bool> native-dialog-active: false;
+    out property <bool> alias-open;
+    out property <length> alias-minimum-height: root.alias-open ? alias-editor.minimum-window-height : 0px;
+    in-out property <float> alias-layout-height;
+    out property <bool> alias-layout-ready: !root.lifecycle-enabled
+        || (root.alias-layout-height > 0 && root.height + 1px >= root.alias-layout-height * 1px);
+    in-out property <string> alias-text;
+    in property <string> alias-name;
+    in property <string> alias-notice;
+    in property <bool> alias-busy;
+    in property <bool> alias-read-only;
+    in property <bool> alias-needs-release;
+    callback alias-save();
+    callback alias-cancel();
+    callback alias-release();
+    callback alias-text-changed(string);
     in property <bool> confirmation-open;
     in property <Confirmation> confirmation;
     out property <length> confirmation-minimum-height: root.confirmation-open ? dialog.minimum-window-height : 0px;
@@ -84,7 +108,7 @@ export component AppWindow inherits Window {
     in property <int> file-total;
     in property <bool> file-loading;
     in property <bool> file-retryable;
-    out property <bool> file-active: root.presented && !root.appearance-open && !root.import-open && !root.groups-open;
+    out property <bool> file-active: root.presented && !root.appearance-open && !root.import-open && !root.groups-open && !root.alias-open;
     in property <string> everything-executable;
     in-out property <string> app-query: "";
     in-out property <string> file-query: "";
@@ -153,8 +177,18 @@ export component AppWindow inherits Window {
     in-out property <bool> all-system-tools: false;
     callback system-expansion-changed();
     in property <[LauncherItem]> result-items;
+    in property <bool> can-build-group;
+    in property <bool> picking-members;
+    in property <bool> picking-viewing;
+    in property <int> picking-count;
+    callback build-group();
+    callback picking-toggle-view();
+    callback picking-cancel();
+    callback picking-next();
+    callback picking-escape();
     in-out property <string> input-text;
     in-out property <string> selected-id;
+    callback selected-id-changed(string);
     in-out property <string> selection-notice;
     in-out property <bool> is-home: true;
     in-out property <bool> dark-theme <=> Theme.dark;
@@ -176,9 +210,20 @@ export component AppWindow inherits Window {
     in property <bool> keep-open-on-blur: false;
     in property <bool> show-on-cursor-monitor: true;
     out property <bool> input-has-focus: launcher-header.input-has-focus;
-    out property <bool> has-preedit: launcher-header.has-preedit;
+    out property <bool> has-preedit: launcher-header.has-preedit || alias-editor.has-preedit;
+    in property <bool> ctrl-numbers-visible;
+    out property <bool> ctrl-numbers-eligible: root.file-active && root.native-focused
+        && root.input-has-focus && root.input-text != "" && !root.is-home && !root.file-mode
+        && !root.picking-members && !root.native-composing && !root.has-preedit
+        && !root.native-dialog-active && !root.confirmation-open && !root.drop-hovering
+        && !root.hotkey-recording && !root.workspace-recording && !home.dragging;
+    private property <bool> show-ctrl-numbers: root.ctrl-numbers-visible && root.ctrl-numbers-eligible;
+    callback ctrl-numbers-invalidated();
+    callback ctrl-numbers-results-changed();
     in-out property <length> home-scroll-y <=> home.content-y;
     in-out property <length> result-scroll-y <=> results.content-y;
+    private property <bool> keep-restored-scroll;
+    private property <string> restored-scroll-query;
     in-out property <length> import-scroll-y <=> custom-panel.scroll-y;
     in-out property <length> settings-scroll-y;
     private property <[ControlBounds]> settings-bounds: [];
@@ -217,6 +262,8 @@ export component AppWindow inherits Window {
     callback import-menu-requested(length, length, length, bool);
     callback import-native-completed(int, [string], string);
     callback native-interaction-finished();
+    in-out property <string> launch-original-id;
+    callback launch-original(string);
     callback launch-started(bool);
     callback launch-finished(bool);
     callback settings-requested();
@@ -290,14 +337,42 @@ export component AppWindow inherits Window {
     }
     public function focus-input() {
         if root.presented && !root.native-dialog-active {
-            if root.groups-open { groups-panel.focus-panel(); }
+            if root.alias-open && !root.confirmation-open { alias-editor.focus-editor(); }
+            else if root.groups-open { groups-panel.focus-panel(); }
             else if root.import-open { custom-panel.focus-panel(); }
             else if !root.appearance-open { launcher-header.focus-input(); }
         }
     }
+    public function focus-and-select-query() {
+        if launcher-header.interactive { launcher-header.focus-and-select-query(); }
+    }
+    public function focus-group-name() {
+        if root.presented && root.groups-open && root.group-mode == 1 && !root.native-dialog-active {
+            groups-panel.focus-name();
+        }
+    }
+    public function restore-result-scroll(position: length) {
+        // The input-text change handler may run after a new result model and its scroll position are set.
+        root.keep-restored-scroll = true;
+        root.restored-scroll-query = root.input-text;
+        results.content-y = position;
+    }
     public function focus-confirmation() { dialog.focus-default(); }
     public function focus-import-menu() {
-        if root.presented && root.import-open && !root.native-dialog-active { custom-panel.focus-menu(); }
+        if root.presented && root.import-open && !root.native-dialog-active && !root.alias-open { custom-panel.focus-menu(); }
+    }
+    public function show-alias-editor(open: bool) {
+        if open && (!root.presented || root.appearance-open || root.groups-open || root.file-mode
+            || root.picking-members || root.confirmation-open || root.native-dialog-active
+            || root.native-composing || root.has-preedit || root.hotkey-recording
+            || root.workspace-recording || home.dragging) { return; }
+        if open == root.alias-open { return; }
+        if open {
+            root.alias-layout-height = 0;
+            root.ctrl-numbers-invalidated();
+        }
+        root.alias-open = open;
+        root.focus-input();
     }
     public function restore-confirmation-focus() {
         if root.presented && !root.native-dialog-active {
@@ -319,6 +394,11 @@ export component AppWindow inherits Window {
         return true;
     }
     public function show-appearance(open: bool) {
+        if open && (root.alias-open || root.picking-members || root.group-can-return-to-picking) { return; }
+        if open != root.appearance-open {
+            root.ctrl-numbers-invalidated();
+            root.group-interaction-left();
+        }
         if open && !root.appearance-open && root.business-enabled {
             root.settings-requested();
             root.initial-settings-draft = root.settings-draft;
@@ -329,6 +409,7 @@ export component AppWindow inherits Window {
         if open { if root.business-enabled { root.request-settings-focus(); } else { appearance-focus.focus(); } } else { launcher-header.focus-input(); }
     }
     public function show-workspace-editor(open: bool) {
+        if open && (root.alias-open || root.picking-members || root.group-can-return-to-picking) { return; }
         if open {
             if !root.appearance-open { root.show-appearance(true); }
             root.settings-tab = 7;
@@ -347,6 +428,11 @@ export component AppWindow inherits Window {
         else { root.show-appearance(false); }
     }
     public function show-import(open: bool) {
+        if open && (root.alias-open || root.picking-members || root.group-can-return-to-picking) { return; }
+        if open != root.import-open {
+            root.ctrl-numbers-invalidated();
+            root.group-interaction-left();
+        }
         if open { root.appearance-open = false; root.groups-open = false; root.hotkey-record(false); }
         root.import-open = open;
         if !open && root.import-return-settings { root.import-return-settings = false; root.appearance-open = true; root.request-settings-focus(); return; }
@@ -355,6 +441,11 @@ export component AppWindow inherits Window {
         }
     }
     public function show-groups(open: bool) {
+        if open && (root.alias-open || root.picking-members) { return; }
+        if open != root.groups-open {
+            root.ctrl-numbers-invalidated();
+            root.group-interaction-left();
+        }
         if open && !root.groups-open { root.group-return-settings = root.appearance-open; }
         if open { root.appearance-open = false; root.import-open = false; root.hotkey-record(false); }
         root.groups-open = open;
@@ -365,7 +456,7 @@ export component AppWindow inherits Window {
         root.input-text = "";
         if root.file-mode { root.file-query = ""; } else { root.app-query = ""; }
         root.input-edited("");
-        launcher-header.focus-input();
+        if root.presented && !root.alias-open { launcher-header.focus-input(); }
     }
     public function ensure-selection-visible(index: int) {
         if root.file-mode { file-results.ensure-visible(6px + index * 58px, 58px); return; }
@@ -380,8 +471,20 @@ export component AppWindow inherits Window {
         Palette.color-scheme = root.dark-theme ? ColorScheme.dark : ColorScheme.light;
         root.window-border-changed(Theme.window-border);
     }
-    changed input-text => { results.content-y = 0px; file-results.content-y = 0px; }
+    changed input-text => {
+        root.launch-original-id = "";
+        root.ctrl-numbers-results-changed();
+        if !root.keep-restored-scroll || root.restored-scroll-query != root.input-text { results.content-y = 0px; }
+        root.keep-restored-scroll = false;
+        file-results.content-y = 0px;
+    }
+    changed selected-id => {
+        if root.launch-original-id != root.selected-id { root.launch-original-id = ""; }
+        root.selected-id-changed(root.selected-id);
+    }
     changed file-mode => {
+        root.ctrl-numbers-invalidated();
+        root.group-interaction-left();
         if root.file-mode {
             root.app-query = root.input-text;
             if root.file-query == "" { root.file-query = root.app-query; }
@@ -411,6 +514,7 @@ export component AppWindow inherits Window {
     }
     changed native-dialog-active => { root.workspace-input-suspended(root.native-dialog-active || root.hotkey-recording || root.workspace-recording); }
     changed confirmation-minimum-height => { root.layout-changed(); }
+    changed alias-open => { root.layout-changed(); }
     changed hotkey-recording => { root.workspace-input-suspended(root.native-dialog-active || root.hotkey-recording || root.workspace-recording); }
     changed workspace-recording => { root.workspace-input-suspended(root.native-dialog-active || root.hotkey-recording || root.workspace-recording); }
     changed import-open => { root.layout-changed(); root.icon-viewport-changed(); }
@@ -429,7 +533,9 @@ export component AppWindow inherits Window {
     changed show-system-shortcuts => { root.icon-viewport-changed(); }
     changed home-scroll-y => { root.icon-viewport-changed(); }
     changed result-scroll-y => { root.icon-viewport-changed(); }
-    changed grid-results => { root.icon-viewport-changed(); }
+    changed ctrl-numbers-eligible => { if !root.ctrl-numbers-eligible { root.ctrl-numbers-invalidated(); } }
+    changed result-items => { root.ctrl-numbers-results-changed(); }
+    changed grid-results => { root.ctrl-numbers-invalidated(); root.icon-viewport-changed(); }
     changed grid-columns => { root.icon-viewport-changed(); }
     changed viewport-height => { root.icon-viewport-changed(); }
     changed settings-panel-mounted => {
@@ -447,6 +553,7 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
+            if root.alias-open { return reject; }
             if home.dragging {
                 if event.text == Key.Escape { home.cancel-drag(); }
                 return accept;
@@ -472,9 +579,10 @@ export component AppWindow inherits Window {
             x: 0px; y: 0px; width: parent.width;
             show-divider: !root.search-only-home;
             draggable: root.lifecycle-enabled && self.interactive;
-            interactive: root.presented && !root.appearance-open && !root.import-open && !root.groups-open && !root.native-dialog-active;
+            interactive: root.file-active && !root.native-dialog-active;
             business-enabled: root.business-enabled; everything-enabled: root.everything-enabled;
             file-mode: root.file-mode; settings-open: root.appearance-open;
+            picking-members: root.picking-members;
             input-text <=> root.input-text;
             input-edited(text) => {
                 if root.file-mode { root.file-query = text; }
@@ -482,7 +590,12 @@ export component AppWindow inherits Window {
                 root.input-edited(text);
             }
             clear => { root.clear-input(); }
-            switch-mode => { root.file-mode = !root.file-mode; }
+            switch-mode => {
+                if !root.picking-members {
+                    root.ctrl-numbers-invalidated();
+                    root.file-mode = !root.file-mode;
+                }
+            }
             open-settings => { root.show-appearance(true); }
             drag => { root.drag-requested(); }
         }
@@ -505,7 +618,7 @@ export component AppWindow inherits Window {
             selected-id: root.selected-id;
             reorder-enabled: root.business-enabled && root.is-home && root.file-active && !root.file-mode
                 && (!root.lifecycle-enabled || root.native-focused) && !root.native-dialog-active
-                && !root.confirmation-open && !root.management-busy;
+                && !root.confirmation-open && !root.management-busy && !root.picking-members;
             custom => { root.show-import(true); }
             groups => { root.show-groups(true); }
             expansion-toggled => { root.all-system-tools = !root.all-system-tools; }
@@ -530,6 +643,9 @@ export component AppWindow inherits Window {
             for item[index] in root.result-items: ResultRow {
                 x: 12px; y: root.result-top(index); width: results.visible-width - 24px;
                 item: item; selected: root.selected-id == item.id;
+                choice-number: root.show-ctrl-numbers && index < 9 ? index + 1 : 0;
+                picking: root.picking-members;
+                interactive: root.file-active && !root.native-dialog-active && !root.confirmation-open;
                 hovered(id) => { root.selected-id = id; }
                 chosen(id) => { root.item-chosen(id); }
                 context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
@@ -546,6 +662,9 @@ export component AppWindow inherits Window {
                     height: root.result-grid-tile-height;
                     grid: true;
                     item: item; selected: root.selected-id == item.id; entered: true; animate-entry: false;
+                    choice-number: root.show-ctrl-numbers && index < 9 ? index + 1 : 0;
+                    picking: root.picking-members;
+                    interactive: root.file-active && !root.native-dialog-active && !root.confirmation-open;
                     hovered(id) => { root.selected-id = id; }
                     chosen(id) => { root.item-chosen(id); }
                     context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
@@ -593,23 +712,38 @@ export component AppWindow inherits Window {
             x: 0px; y: launcher-header.height; width: parent.width; height: max(0px, parent.height - launcher-header.height - LauncherMetrics.footer-height);
             background: transparent;
             if !root.business-enabled: Glyph { x: 24px; y: 16px; width: 24px; height: 24px; icon-key: "search"; }
-            Text { y: 10px; height: 26px; width: parent.width; text: "没有找到匹配的应用"; font-size: 13px; color: Theme.muted; horizontal-alignment: center; }
+            Text {
+                y: 10px; height: 26px; width: parent.width;
+                text: root.picking-members && (root.picking-viewing || root.input-text == "") ? "还没有选中应用。输入名称继续搜索" : "没有找到匹配的应用";
+                font-size: 13px; color: Theme.muted; horizontal-alignment: center;
+            }
             if !root.business-enabled: ActionButton { x: (parent.width - 100px) / 2; y: 44px; width: 100px; height: 28px; text: "清空搜索"; activated => { root.clear-input(); } }
         }
 
         if !root.search-only-home: LauncherFooter {
             x: 0px; y: parent.height - self.height; width: parent.width;
-            status: root.file-mode ? (root.selection-notice != "" ? root.selection-notice : root.file-items.length > 0 ? root.file-items.length + " / " + root.file-total + " 个结果" : root.file-status) : root.platform-error != "" ? root.platform-error : root.hotkey-error != "" ? "快捷键不可用，请打开设置" : root.selection-notice != "" ? root.selection-notice : root.workspace-notice != "" ? root.workspace-notice : root.scanning ? "正在更新索引…" : root.item-count + " 个应用就绪";
+            status: root.picking-members ? root.selection-notice : root.file-mode ? (root.selection-notice != "" ? root.selection-notice : root.file-items.length > 0 ? root.file-items.length + " / " + root.file-total + " 个结果" : root.file-status) : root.platform-error != "" ? root.platform-error : root.hotkey-error != "" ? "快捷键不可用，请打开设置" : root.selection-notice != "" ? root.selection-notice : root.workspace-notice != "" ? root.workspace-notice : root.scanning ? "正在更新索引…" : root.item-count + " 个应用就绪";
+            offer-original: root.launch-original-id != "" && root.launch-original-id == root.selected-id && !root.file-mode;
+            launch-original => { root.launch-original(root.launch-original-id); }
             escape-label: home.dragging ? "取消拖动" : root.input-text == "" ? (root.file-mode ? "返回" : "隐藏") : "清空";
             space-launch: root.space-launch; file-mode: root.file-mode;
             grid-navigation: !root.file-mode && !root.is-home && root.grid-results;
             show-custom: !root.file-mode && !root.is-home;
             show-more-files: root.file-mode && root.file-total > root.file-items.length && root.file-items.length < 200;
             refreshing: root.scanning && !root.appearance-open && !root.import-open;
-            interactive: root.file-active && !root.native-dialog-active;
+            interactive: root.file-active && !root.native-dialog-active && !root.confirmation-open;
+            can-build-group: root.can-build-group && !root.file-mode && !root.is-home && root.selected-id != "";
+            picking-members: root.picking-members;
+            picking-viewing: root.picking-viewing;
+            picking-can-view: root.picking-viewing || (root.input-text != "" && root.picking-count > 0);
+            picking-count: root.picking-count;
             custom => { root.show-import(true); }
             more-files => { root.file-load-more(); }
             refresh => { root.refresh-requested(); }
+            build-group => { root.build-group(); }
+            picking-toggle-view => { root.picking-toggle-view(); }
+            picking-cancel => { root.picking-cancel(); }
+            picking-next => { root.picking-next(); }
         }
 
         PageTransition {
@@ -617,7 +751,7 @@ export component AppWindow inherits Window {
             width: parent.width; height: parent.height;
             custom-panel := CustomPanel {
                 width: parent.width; height: parent.height;
-                enabled: root.presented && root.import-open && !root.native-dialog-active;
+                enabled: root.presented && root.import-open && !root.native-dialog-active && !root.alias-open;
                 items: root.custom-items; previews: root.preview-entries; path <=> root.import-path;
                 busy: root.management-busy; import-busy: root.import-busy; elevated: root.import-elevated;
                 drop-hovering: root.drop-hovering; notice: root.import-notice; summary: root.import-summary;
@@ -631,6 +765,12 @@ export component AppWindow inherits Window {
             }
         }
 
+        // The panel background is painted but cannot receive pointer input.
+        TouchArea {
+            width: parent.width; height: parent.height;
+            enabled: root.presented && root.groups-open;
+            scroll-event(event) => { return accept; }
+        }
         PageTransition {
             open: root.groups-open; presented: root.presented;
             width: parent.width; height: parent.height;
@@ -640,15 +780,22 @@ export component AppWindow inherits Window {
                 groups: root.group-items; sources: root.group-sources; members: root.group-members; results: root.group-results;
                 name <=> root.group-name; aliases <=> root.group-aliases; filter <=> root.group-filter; mode <=> root.group-mode;
                 busy: root.group-busy; run-busy: root.group-run-busy; retryable: root.group-retryable; available: root.groups-available;
+                can-cancel: root.presented && root.group-run-busy && !root.native-dialog-active;
+                composing: root.native-composing || root.has-preedit;
                 notice: root.group-notice; summary: root.group-summary;
-                report-id: root.group-report-id;
+                report-id: root.group-report-id; report-can-return: root.group-report-can-return;
+                can-return-to-picking: root.group-can-return-to-picking;
+                return-to-picking => { root.group-return-to-picking(); }
                 pin-busy: root.management-busy;
                 pin-toggled(id) => { root.item-pin-toggled(id); }
                 close => { root.group-close(); } create => { root.group-new(); } edit(id) => { root.group-edit(id); } remove-group(id) => { root.group-delete(id); }
-                save => { root.group-save(); } add(id) => { root.group-add(id); } remove(id) => { root.group-remove(id); }
+                save => { root.group-save(); } save-and-run => { root.group-save-and-run(); }
+                run(id) => { root.group-run(id); }
+                add(id) => { root.group-add(id); } remove(id) => { root.group-remove(id); }
                 detect(id) => { root.group-detect(id); }
                 admin-launch-changed(id, enabled) => { root.group-admin-launch-changed(id, enabled); }
                 viewport-changed => { root.icon-viewport-changed(); }
+                activate-member(run, group, id) => { root.group-activate(run, group, id); }
                 retry => { root.group-retry(); } force(id) => { root.group-force(id); } cancel => { root.group-cancel(); }
                 drag => { root.drag-requested(); }
             }
@@ -776,6 +923,18 @@ export component AppWindow inherits Window {
             }
         }
         }
+    }
+    alias-editor := SearchAliasEditor {
+        width: parent.width; height: parent.height;
+        open: root.presented && root.alias-open && !root.confirmation-open && !root.native-dialog-active;
+        layout-ready: root.alias-layout-ready;
+        composing: root.native-composing;
+        busy: root.alias-busy; read-only: root.alias-read-only; needs-release: root.alias-needs-release;
+        application-name: root.alias-name; notice: root.alias-notice; text <=> root.alias-text;
+        save => { root.alias-save(); }
+        cancel => { root.alias-cancel(); }
+        release => { root.alias-release(); }
+        edited(text) => { root.alias-text-changed(text); }
     }
     dialog := ConfirmationDialog {
         width: parent.width; height: parent.height;

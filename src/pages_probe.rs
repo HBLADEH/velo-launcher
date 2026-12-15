@@ -269,6 +269,10 @@ impl Controller {
                         !app.get_settings_draft().telemetry_enabled,
                         "telemetry_opt_out_reloaded",
                     )?;
+                    self.check(
+                        app.get_settings_draft().prefer_existing_window,
+                        "prefer_existing_window_reloaded",
+                    )?;
                     self.check(app.get_grid_results(), "saved_grid_reloaded")?;
                     self.check(
                         app.get_keep_open_on_blur(),
@@ -379,6 +383,12 @@ impl Controller {
                         .iter()
                         .find(|control| control.name == "show-on-cursor-monitor")
                         .ok_or("missing cursor monitor switch")?;
+                    let previous = app.get_settings_draft().prefer_existing_window;
+                    Self::click_setting(app, "prefer-existing-window")?;
+                    self.check(
+                        app.get_settings_draft().prefer_existing_window != previous,
+                        "prefer_existing_window_toggle",
+                    )?;
                     let saved = app.get_show_on_cursor_monitor();
                     let x = control.x + control.width / 2.0;
                     let y = control.y + control.height / 2.0;
@@ -550,6 +560,7 @@ impl Controller {
                 draft.theme = 1;
                 draft.maximum = "20".into();
                 draft.space = false;
+                draft.prefer_existing_window = true;
                 draft.updates = false;
                 draft.startup = false;
                 draft.keep_open_on_blur = true;
@@ -931,6 +942,10 @@ impl Controller {
                 self.stage.set(78);
             }
             78 if Self::window_height(app) <= MAX_MINIMAL_EDITOR_HEIGHT => {
+                // A tray reveal can follow the cursor to another monitor. Compare
+                // the saved layout with the position of this visible window.
+                self.module_launcher_origin
+                    .set(Some(app.window().position()));
                 Self::click_setting(app, "save")?;
                 self.stage.set(69);
             }

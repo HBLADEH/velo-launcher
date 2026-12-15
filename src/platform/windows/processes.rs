@@ -354,6 +354,74 @@ fn inspect_process(
     }
 }
 
+pub(super) fn visit_processes(
+    mut visit: impl FnMut(u32, &[u16]) -> io::Result<()>,
+) -> io::Result<()> {
+    // SAFETY: ToolHelp returns a snapshot handle owned by this scope.
+    let snapshot = OwnedHandle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+    let mut raw = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..PROCESSENTRY32W::default()
+    };
+    // SAFETY: raw has the required dwSize and snapshot is alive.
+    let mut found = unsafe { Process32FirstW(snapshot.0, &mut raw) } != 0;
+    let mut count = 0;
+    while found {
+        count += 1;
+        if count > PROCESS_LIMIT {
+            return Err(io::Error::other("process snapshot limit exceeded"));
+        }
+        if raw.th32ProcessID != 0 {
+            let len = raw
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(raw.szExeFile.len());
+            visit(raw.th32ProcessID, &raw.szExeFile[..len])?;
+        }
+        // SAFETY: same writable structure and still-owned snapshot.
+        found = unsafe { Process32NextW(snapshot.0, &mut raw) } != 0;
+    }
+    // SAFETY: immediately read the error of the failed enumeration call.
+    if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) struct SwitchScope {
+    session: u32,
+    user: Vec<u8>,
+    integrity: u32,
+}
+
+impl SwitchScope {
+    pub(super) fn current() -> Option<Self> {
+        let session = session(std::process::id()).ok()?;
+        // SAFETY: borrowed pseudo handle, never closed.
+        let user = user(unsafe { GetCurrentProcess() }).ok()?;
+        (session != 0).then_some(Self {
+            session,
+            user,
+            integrity: AppProcess::own_integrity()?,
+        })
+    }
+
+    pub(super) fn matches(&self, pid: u32, process: &AppProcess) -> Option<bool> {
+        Some(
+            session(pid).ok()? == self.session
+                && user(process.0.0).ok()? == self.user
+                && process.integrity()? == self.integrity,
+        )
+    }
+}
+
+impl AppProcess {
+    pub(super) fn image_identity(&self) -> io::Result<FileIdentity> {
+        image(self.0.0)
+    }
+}
+
 pub struct Snapshot {
     entries: Vec<Entry>,
 }
@@ -365,45 +433,17 @@ impl Snapshot {
         // SAFETY: borrow the current-process pseudo handle; it must not be closed.
         let (current_session, current_user) =
             unsafe { (session(GetCurrentProcessId())?, user(GetCurrentProcess())?) };
-        // SAFETY: ToolHelp returns a snapshot handle owned by this scope.
-        let snapshot =
-            OwnedHandle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
-        let mut raw = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..PROCESSENTRY32W::default()
-        };
         let mut entries = Vec::new();
-        // SAFETY: raw has the required dwSize and snapshot is alive.
-        let mut found = unsafe { Process32FirstW(snapshot.0, &mut raw) } != 0;
-        let mut count = 0;
-        while found {
-            count += 1;
-            if count > PROCESS_LIMIT {
-                return Err(io::Error::other("process snapshot limit exceeded"));
-            }
-            if raw.th32ProcessID != 0
-                && !session(raw.th32ProcessID).is_ok_and(|id| id != current_session)
-            {
-                let name = String::from_utf16_lossy(
-                    &raw.szExeFile[..raw
-                        .szExeFile
-                        .iter()
-                        .position(|c| *c == 0)
-                        .unwrap_or(raw.szExeFile.len())],
-                );
-                match inspect_process(raw.th32ProcessID, current_session, &current_user) {
+        visit_processes(|pid, name| {
+            if !session(pid).is_ok_and(|id| id != current_session) {
+                match inspect_process(pid, current_session, &current_user) {
                     Ok(Some(entry)) => entries.push(entry),
                     Ok(None) => {}
-                    Err(_) => entries.push(Entry::UnknownName(name)),
+                    Err(_) => entries.push(Entry::UnknownName(String::from_utf16_lossy(name))),
                 }
             }
-            // SAFETY: same writable structure and still-owned snapshot.
-            found = unsafe { Process32NextW(snapshot.0, &mut raw) } != 0;
-        }
-        // SAFETY: immediately read the error of the failed enumeration call.
-        if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
-            return Err(io::Error::last_os_error());
-        }
+            Ok(())
+        })?;
         Ok(Self { entries })
     }
 

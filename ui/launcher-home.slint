@@ -24,6 +24,7 @@ export component LauncherHeader inherits Rectangle {
     in property <bool> file-mode: false;
     in property <bool> everything-enabled: false;
     in property <bool> settings-open: false;
+    in property <bool> picking-members;
     in-out property <string> input-text;
     out property <bool> input-has-focus: input.has-focus;
     out property <bool> has-preedit: input.preedit-text != "";
@@ -35,6 +36,7 @@ export component LauncherHeader inherits Rectangle {
     callback drag();
 
     public function focus-input() { input.focus(); }
+    public function focus-and-select-query() { input.focus(); input.select-all(); }
     forward-focus: input;
     height: LauncherMetrics.header-height;
     background: Theme.surface;
@@ -69,7 +71,7 @@ export component LauncherHeader inherits Rectangle {
         Glyph { x: 12px; y: (parent.height - self.height) / 2; width: 17px; height: 17px; icon-key: root.file-mode ? "folder" : "search"; }
         Text {
             x: input.x; y: input.y; width: input.width; height: input.height;
-            text: input.text == "" && input.preedit-text == "" ? (root.file-mode ? "搜索文件与文件夹…" : "搜索应用与系统功能…") : "";
+            text: input.text == "" && input.preedit-text == "" ? (root.file-mode ? "搜索文件与文件夹…" : root.picking-members ? "搜索应用…" : "搜索应用与系统功能…") : "";
             font-size: input.font-size; color: Theme.muted; vertical-alignment: center; overflow: elide;
         }
         input := TextInput {
@@ -82,7 +84,7 @@ export component LauncherHeader inherits Rectangle {
             selection-background-color: Theme.selected;
             selection-foreground-color: Theme.fg;
             edited => { root.input-edited(self.text); }
-            accessible-label: root.file-mode ? "搜索文件与文件夹" : "搜索应用与系统功能";
+            accessible-label: root.file-mode ? "搜索文件与文件夹" : root.picking-members ? "搜索应用" : "搜索应用与系统功能";
         }
         if root.file-mode: Text {
             x: 36px; y: 0px; width: 32px; height: 44px; text: "文件";
@@ -93,13 +95,13 @@ export component LauncherHeader inherits Rectangle {
             text: "清空"; enabled: root.interactive;
             activated => { root.clear(); }
         }
-        if root.everything-enabled: ActionButton {
+        if root.everything-enabled && !root.picking-members: ActionButton {
             x: parent.width - 66px; y: 9px; width: 62px; height: 26px;
             text: root.file-mode ? "应用 Tab" : "文件 Tab"; text-size: 10px; flat: true;
             enabled: root.interactive;
             activated => { root.switch-mode(); }
         }
-        if !root.everything-enabled && (root.business-enabled || root.input-text == ""): Text {
+        if (!root.everything-enabled || root.picking-members) && (root.business-enabled || root.input-text == ""): Text {
             x: parent.width - 39px; y: 0px; width: 30px; height: parent.height;
             text: "搜索"; font-size: 10px; color: Theme.muted;
             horizontal-alignment: center; vertical-alignment: center;
@@ -111,7 +113,7 @@ export component LauncherHeader inherits Rectangle {
         text: root.business-enabled ? "设置" : "外观与关于"; icon-key: "settings";
         rotate-on-hover: true; flat: root.business-enabled;
         checked: root.settings-open;
-        enabled: root.interactive;
+        enabled: root.interactive && !root.picking-members;
         activated => { root.open-settings(); }
     }
 }
@@ -139,6 +141,8 @@ component FooterKey inherits Rectangle {
 
 export component LauncherFooter inherits Rectangle {
     in property <string> status;
+    in property <bool> offer-original;
+    callback launch-original();
     in property <string> escape-label;
     in property <bool> space-launch;
     in property <bool> file-mode;
@@ -147,20 +151,34 @@ export component LauncherFooter inherits Rectangle {
     in property <bool> show-more-files;
     in property <bool> refreshing;
     in property <bool> interactive: true;
+    in property <bool> can-build-group;
+    in property <bool> picking-members;
+    in property <bool> picking-viewing;
+    in property <bool> picking-can-view;
+    in property <int> picking-count;
     callback custom();
     callback more-files();
     callback refresh();
+    callback build-group();
+    callback picking-toggle-view();
+    callback picking-cancel();
+    callback picking-next();
 
     height: LauncherMetrics.footer-height;
     background: Theme.surface;
     Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.border; }
-    Rectangle { x: 20px; y: 19px; width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
-    FooterHint { x: 31px; height: parent.height; width: max(0px, actions.x - self.x - 12px); overflow: elide; text: root.status; }
+    if !root.picking-members: Rectangle { x: 20px; y: 19px; width: 5px; height: 5px; border-radius: 3px; background: Theme.accent; }
+    if !root.picking-members: FooterHint { x: 31px; height: parent.height; width: max(0px, actions.x - self.x - 12px); overflow: elide; text: root.status; }
     // Keep the key groups intact and elide the status first.
     actions := HorizontalLayout {
+        visible: !root.picking-members;
         x: parent.width - self.width - 20px; y: 10px;
         width: self.preferred-width; height: 22px; spacing: 12px;
-        HorizontalLayout {
+        if root.offer-original: ActionButton {
+            width: 112px; height: 24px; text: "按原方式启动"; text-size: 12px;
+            enabled: root.interactive; activated => { root.launch-original(); }
+        }
+        if !root.offer-original && (!root.can-build-group || root.width >= 440px): HorizontalLayout {
             width: self.preferred-width; height: 22px; spacing: 4px;
             for key in (root.grid-navigation ? ["↑", "↓", "←", "→"] : ["↑", "↓"]): FooterKey { label: key; }
             FooterHint { text: "选择"; }
@@ -171,9 +189,31 @@ export component LauncherFooter inherits Rectangle {
             FooterKey { width: 28px; label: "Esc"; }
             FooterHint { text: root.escape-label; }
         }
+        if root.can-build-group: ActionButton { width: 62px; height: 24px; text: "建组合"; text-size: 12px; radius: 12px; checked: true; enabled: root.interactive; activated => { root.build-group(); } }
         if root.show-custom: ActionButton { width: 70px; height: 22px; text: "自定义项目"; text-size: 12px; flat: true; enabled: root.interactive; activated => { root.custom(); } }
         if root.show-more-files: ActionButton { width: 62px; height: 22px; text: "更多结果"; text-size: 12px; flat: true; enabled: root.interactive; activated => { root.more-files(); } }
         if !root.file-mode: ActionButton { width: 20px; height: 22px; text: "刷新索引"; icon-key: "refresh"; flat: true; enabled: root.interactive; spinning: root.refreshing; activated => { root.refresh(); } }
+    }
+    if root.picking-members: HorizontalLayout {
+        x: 12px; y: 8px; width: parent.width - 24px; height: 27px; spacing: root.width < 390px ? 5px : 9px;
+        FooterHint { text: "已选 " + root.picking-count; color: Theme.fg; }
+        if root.picking-can-view: ActionButton {
+            width: root.picking-viewing ? 62px : 44px; height: 26px; text: root.picking-viewing ? "继续搜索" : "查看";
+            text-size: 12px; enabled: root.interactive; activated => { root.picking-toggle-view(); }
+        }
+        if root.picking-count < 2 || root.width >= 390px: FooterHint {
+            text: root.picking-count < 2 ? "再选 " + (2 - root.picking-count) + " 项可继续" : root.picking-count == 20 ? "已达 20 项上限" : "还能选 " + (20 - root.picking-count) + " 项";
+            font-size: root.width < 390px ? 10px : 12px; color: Theme.muted;
+        }
+        FooterHint { text: root.status; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+        if root.width >= 500px: ActionButton { width: 22px; height: 26px; text: "刷新索引"; icon-key: "refresh"; flat: true; enabled: root.interactive; spinning: root.refreshing; activated => { root.refresh(); } }
+        ActionButton { width: 46px; height: 26px; text: "取消"; text-size: 12px; enabled: root.interactive; activated => { root.picking-cancel(); } }
+        ActionButton {
+            width: 60px; height: 26px; text: "下一步"; text-size: 12px;
+            primary: root.picking-count >= 2; opacity: root.picking-count < 2 ? 0.65 : 1;
+            enabled: root.interactive && root.picking-count >= 2;
+            activated => { root.picking-next(); }
+        }
     }
 }
 

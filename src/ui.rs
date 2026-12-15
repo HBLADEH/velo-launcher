@@ -1,14 +1,127 @@
 //! UI-thread adapters. Disk, Shell and persistence remain on bounded workers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::winit_030::winit::keyboard::{ModifiersState, PhysicalKey};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::fixtures::{self, FixtureItem, Group};
 use crate::input::{self, Command, Context};
 use crate::navigation;
 use crate::{AppWindow, LauncherItem};
+
+#[derive(Default)]
+pub struct NumberShortcuts {
+    ctrl_down: Cell<bool>,
+    snapshot: RefCell<Option<NumberSnapshot>>,
+}
+
+struct NumberSnapshot {
+    query: SharedString,
+    ids: Vec<SharedString>,
+    grid: bool,
+}
+
+impl NumberShortcuts {
+    pub fn connect(app: &AppWindow) -> Rc<Self> {
+        let shortcuts = Rc::new(Self::default());
+        let weak = app.as_weak();
+        let state = shortcuts.clone();
+        app.on_ctrl_numbers_invalidated(move || {
+            if let Some(app) = weak.upgrade() {
+                state.invalidate(&app);
+            }
+        });
+        let weak = app.as_weak();
+        let state = shortcuts.clone();
+        app.on_ctrl_numbers_results_changed(move || {
+            if let Some(app) = weak.upgrade() {
+                state.revalidate(&app);
+            }
+        });
+        shortcuts
+    }
+
+    pub fn modifiers(&self, app: &AppWindow, modifiers: ModifiersState) {
+        let was_down = self.ctrl_down.replace(modifiers.control_key());
+        if modifiers != ModifiersState::CONTROL {
+            self.invalidate(app);
+        } else if !was_down
+            && app.get_ctrl_numbers_eligible()
+            && app.get_result_items().row_count() != 0
+        {
+            *self.snapshot.borrow_mut() = Some(NumberSnapshot {
+                query: app.get_input_text(),
+                ids: app
+                    .get_result_items()
+                    .iter()
+                    .take(9)
+                    .map(|row| row.id)
+                    .collect(),
+                grid: app.get_grid_results(),
+            });
+            app.set_ctrl_numbers_visible(true);
+        }
+    }
+
+    pub fn invalidate(&self, app: &AppWindow) {
+        self.snapshot.borrow_mut().take();
+        if app.get_ctrl_numbers_visible() {
+            app.set_ctrl_numbers_visible(false);
+        }
+    }
+
+    pub fn revalidate(&self, app: &AppWindow) {
+        let stale = self.snapshot.borrow().as_ref().is_some_and(|snapshot| {
+            !app.get_ctrl_numbers_eligible()
+                || snapshot.query != app.get_input_text()
+                || snapshot.grid != app.get_grid_results()
+                || !app
+                    .get_result_items()
+                    .iter()
+                    .take(9)
+                    .map(|row| row.id)
+                    .eq(snapshot.ids.iter().cloned())
+        });
+        if stale {
+            self.invalidate(app);
+        }
+    }
+
+    pub fn press(&self, app: &AppWindow, key: PhysicalKey, repeat: bool) -> bool {
+        let Some(index) = input::choice_number(key).map(|number| number - 1) else {
+            return false;
+        };
+        self.revalidate(app);
+        if repeat || !self.ctrl_down.get() || !app.get_ctrl_numbers_eligible() {
+            return false;
+        }
+        let row = {
+            let snapshot = self.snapshot.borrow();
+            let Some(id) = snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.ids.get(index))
+            else {
+                return false;
+            };
+            app.get_result_items()
+                .row_data(index)
+                .filter(|row| row.id == *id)
+        };
+        let Some(row) = row else {
+            return false;
+        };
+        self.invalidate(app);
+        app.set_selected_id(row.id.clone());
+        app.set_selection_notice("".into());
+        app.invoke_ensure_selection_visible(index as i32);
+        if !row.system {
+            app.invoke_item_chosen(row.id);
+        }
+        true
+    }
+}
 
 pub fn telemetry_settings(app: &AppWindow, isolated: bool) {
     use velo_slint::core::telemetry;
@@ -47,6 +160,8 @@ fn model(items: impl Iterator<Item = FixtureItem>) -> ModelRc<LauncherItem> {
                     .into(),
                 system: item.group == Group::System,
                 pinned: item.pinned,
+                checked: false,
+                unavailable: false,
                 icon: slint::Image::default(),
             })
             .collect::<Vec<_>>(),
@@ -187,6 +302,7 @@ pub fn connect_commands(
             space_launch: app.get_space_launch(),
             everything_enabled: app.get_everything_enabled(),
             file_mode: app.get_file_mode(),
+            picking_members: app.get_picking_members(),
         };
         let Some(command) = input::command_with_modifiers(
             &text,
@@ -213,8 +329,10 @@ pub fn connect_commands(
                     app.invoke_file_chosen(app.get_selected_id(), locate);
                 }
             }
-            Command::SwitchFileMode => app.set_file_mode(!app.get_file_mode()),
-            Command::ReturnToApps => app.set_file_mode(false),
+            Command::SwitchFileMode | Command::ReturnToApps => {
+                app.invoke_ctrl_numbers_invalidated();
+                app.set_file_mode(command == Command::SwitchFileMode && !app.get_file_mode());
+            }
             Command::FileMenu => app.invoke_file_context_menu(app.get_selected_id(), true),
             Command::ApplicationMenu => {
                 let id = app.get_selected_id();
@@ -235,6 +353,8 @@ pub fn connect_commands(
                 }
             }
             Command::ClearQuery => app.invoke_clear_input(),
+            Command::PickingEscape => app.invoke_picking_escape(),
+            Command::PickingNext => app.invoke_picking_next(),
             Command::Hide => app.invoke_hide_requested(),
             Command::Consume => {}
         }

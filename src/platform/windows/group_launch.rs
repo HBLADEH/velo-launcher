@@ -39,6 +39,7 @@ pub(crate) struct Request {
     pub run_id: u64,
     pub owner: isize,
     pub force: Option<String>,
+    pub whole_group: bool,
 }
 
 type Outcome = (State, &'static str);
@@ -109,6 +110,7 @@ fn coordinate(
             .collect(),
         done: false,
         history_saved: true,
+        whole_group: request.whole_group,
     });
     // Collect consent while Velo is in front, before normal apps can take focus.
     execute_elevated(&request, &|index, (state, message)| {
@@ -398,16 +400,11 @@ fn complete(
     }
 }
 
-fn prepare(
-    member: &Member,
+pub(super) fn checked_entry(
     item: &AppItem,
     apartment: &shell::Apartment,
-    request: &Request,
-    pending: &Pending,
-    stopping: &AtomicBool,
-    cancelled: &AtomicBool,
-) -> Result<Prepared, Outcome> {
-    let Ok(resolved) = library::item(
+) -> Result<AppItem, Outcome> {
+    let Ok(mut resolved) = library::item(
         std::path::Path::new(&item.path),
         &mut shell::ShortcutResolver(apartment),
     ) else {
@@ -420,17 +417,28 @@ fn prepare(
     } else {
         &item.exec_path
     };
-    let resolved_arguments = if crate::core::indexer::extension(&item.path, "lnk") {
-        &resolved.arguments
-    } else {
-        &item.arguments
-    };
-    if identity(&resolved.exec_path, resolved_arguments) != identity(target, &item.arguments) {
+    if !crate::core::indexer::extension(&item.path, "lnk") {
+        resolved.arguments.clone_from(&item.arguments);
+    }
+    if identity(&resolved.exec_path, &resolved.arguments) != identity(target, &item.arguments) {
         return Err((
             State::NeedsConfiguration,
             "快捷方式目标已变化，请重新选择应用",
         ));
     }
+    Ok(resolved)
+}
+
+fn prepare(
+    member: &Member,
+    item: &AppItem,
+    apartment: &shell::Apartment,
+    request: &Request,
+    pending: &Pending,
+    stopping: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> Result<Prepared, Outcome> {
+    let resolved = checked_entry(item, apartment)?;
     let Some(program) = member.running_program(item) else {
         return Err((State::NeedsConfiguration, "请选择实际运行的主程序"));
     };
@@ -442,7 +450,7 @@ fn prepare(
             snapshot.presence(&program)
         });
     let target = if member.launch_as_admin && presence != processes::Presence::Running {
-        Some(elevation_target(item, &resolved, resolved_arguments)?)
+        Some(elevation_target(item, &resolved, &resolved.arguments)?)
     } else {
         None
     };
@@ -508,6 +516,7 @@ mod tests {
             run_id: 7,
             owner: 0,
             force: None,
+            whole_group: true,
         }
     }
 

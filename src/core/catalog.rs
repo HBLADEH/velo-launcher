@@ -3,11 +3,13 @@
 
 use super::config::Config;
 use super::data::{ApplicationLibrary, History};
-use super::launch_groups::Collection;
+use super::launch_groups::{Collection, Member};
 use super::model::AppItem;
 use super::normalize::normalize;
-use super::search::{Index, SearchResult};
+use super::search::{Index, ManualAliases, SearchResult};
+use super::search_aliases::SearchAliases;
 use super::storage::Store;
+use super::system_tools;
 use super::{DataError, Result};
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +30,7 @@ pub struct Catalog {
     tools: Vec<Arc<AppItem>>,
     pinned: Vec<Arc<AppItem>>,
     frequent_dismissals: BTreeMap<String, i64>,
+    suspended_aliases: BTreeSet<String>,
 }
 
 impl Catalog {
@@ -77,7 +80,7 @@ impl Catalog {
                 Arc::new(item)
             })
             .collect();
-        let group_index = Index::new(
+        let group_index = Index::for_groups(
             groups
                 .groups
                 .iter()
@@ -110,8 +113,10 @@ impl Catalog {
             // Keep the existing relative order of pins added since the last drag.
             pinned.sort_by_key(|item| ranks.get(item.id.as_str()).copied().unwrap_or(usize::MAX));
         }
+        let (active_aliases, suspended_aliases) =
+            active_aliases(library, &items, &tools, &group_index);
         Self {
-            index: Index::new(items.values().cloned()),
+            index: Index::with_aliases(items.values().cloned(), active_aliases),
             tool_index: Index::new(tools.iter().cloned()),
             group_index,
             application_count: items.values().filter(|item| !item.is_folder()).count(),
@@ -119,6 +124,7 @@ impl Catalog {
             tools,
             pinned,
             frequent_dismissals: library.frequent_dismissals.clone(),
+            suspended_aliases,
         }
     }
 
@@ -138,6 +144,45 @@ impl Catalog {
 
     pub fn applications(&self) -> impl Iterator<Item = &Arc<AppItem>> {
         self.items.values().filter(|item| !item.is_folder())
+    }
+
+    pub fn alias_eligible(&self, id: &str) -> bool {
+        self.items.get(id).is_some_and(|item| alias_eligible(item))
+    }
+
+    pub fn alias_suspended(&self, id: &str) -> bool {
+        self.suspended_aliases.contains(id)
+    }
+
+    pub fn reserved_alias_owner(&self, normalized: &str) -> Option<&str> {
+        system_tools::reserved_alias_owner(normalized).or_else(|| {
+            catalogue_alias_terms(&self.items, &self.tools, &self.group_index)
+                .find_map(|(term, name)| (term == normalized).then_some(name))
+        })
+    }
+
+    pub fn group_candidate(&self, id: &str) -> Option<&Arc<AppItem>> {
+        self.items.get(id).filter(|item| Member::is_eligible(item))
+    }
+
+    pub fn search_group_candidates(
+        &self,
+        query: &str,
+        config: &Config,
+        history: &History,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<SearchResult>> {
+        let query = normalize(query);
+        let weights = history.scores(&query, now)?;
+        let limit = usize::try_from(config.max_results).unwrap_or(0);
+        Ok(self.index.query_matching(
+            &query,
+            limit,
+            config.search.fuzzy,
+            &weights,
+            config.search.history_weight,
+            Member::is_eligible,
+        ))
     }
 
     pub fn search(
@@ -299,7 +344,12 @@ impl Catalog {
         }
         let mut next = library.clone();
         if !pinned && let Some(pins) = &mut next.pinned {
+            let remove_aliases = pins.iter().any(|item| item.id == id && item.is_folder())
+                && !library.has_custom_app(id);
             pins.retain(|item| item.id != id);
+            if remove_aliases {
+                SearchAliases::remove_id(&mut next, id)?;
+            }
         }
         Ok(next)
     }
@@ -332,5 +382,377 @@ impl Store<ApplicationLibrary> {
         pinned: bool,
     ) -> Result<Arc<ApplicationLibrary>> {
         self.update(|library| Catalog::new(visible, library, tools).with_pin(library, id, pinned))
+    }
+}
+
+fn alias_eligible(item: &AppItem) -> bool {
+    !item.id.is_empty() && item.source != "System" && !item.is_launch_group()
+}
+
+fn catalogue_alias_terms<'a>(
+    apps: &'a BTreeMap<String, Arc<AppItem>>,
+    tools: &'a [Arc<AppItem>],
+    groups: &'a Index,
+) -> impl Iterator<Item = (String, &'a str)> {
+    let names = apps
+        .values()
+        .map(|item| (normalize(&item.name), item.name.as_str()));
+    let explicit = tools.iter().chain(groups.items()).flat_map(|item| {
+        std::iter::once(&item.name)
+            .chain(item.keywords.iter().flatten())
+            .map(move |term| (normalize(term), item.name.as_str()))
+    });
+    names.chain(explicit)
+}
+
+fn active_aliases(
+    library: &ApplicationLibrary,
+    apps: &BTreeMap<String, Arc<AppItem>>,
+    tools: &[Arc<AppItem>],
+    groups: &Index,
+) -> (ManualAliases, BTreeSet<String>) {
+    let Ok(rows) = SearchAliases::index_keys(library) else {
+        return Default::default();
+    };
+    if rows.is_empty() {
+        return Default::default();
+    }
+
+    let mut active = ManualAliases::with_capacity(rows.iter().map(|(_, keys)| keys.len()).sum());
+    let mut suspended = BTreeSet::new();
+    for (id, keys) in rows {
+        let owner = apps.get(id).filter(|item| alias_eligible(item));
+        for key in keys {
+            // Missing owners still reserve their keys. Keep an empty entry
+            // until all owners have been seen, including a third duplicate.
+            match active.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(owner.cloned().into_iter().collect());
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if let Some(previous) = slot.get_mut().pop() {
+                        suspended.insert(previous.id.clone());
+                    }
+                    if let Some(item) = owner {
+                        suspended.insert(item.id.clone());
+                    }
+                }
+            }
+        }
+    }
+    active.retain(|_, owners| !owners.is_empty());
+    let mut reserve = |key: &str| {
+        if let Some(owners) = active.remove(key) {
+            suspended.extend(owners.iter().map(|item| item.id.clone()));
+        }
+    };
+    for key in system_tools::reserved_aliases().keys() {
+        reserve(key);
+    }
+    for (key, _) in catalogue_alias_terms(apps, tools, groups) {
+        reserve(&key);
+    }
+    (active, suspended)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::launch_groups::Group;
+
+    #[test]
+    fn repeated_or_missing_owners_suspend_only_the_conflicting_keys() {
+        let apps = ["one", "two", "three"].map(|id| AppItem {
+            id: id.into(),
+            name: id.into(),
+            ..AppItem::default()
+        });
+        let mut library = ApplicationLibrary::empty();
+        library.unknown.insert(
+            crate::core::search_aliases::KEY.into(),
+            serde_json::json!({
+                "version": 1,
+                "by_id": {
+                    "one": ["x-one", "shared", "lost"],
+                    "two": ["SHARED"],
+                    "three": ["Shared"],
+                    "missing": ["LOST"]
+                }
+            }),
+        );
+        let catalog = Catalog::new(&apps, &library, &[]);
+        for app in &apps {
+            assert!(catalog.alias_suspended(&app.id));
+        }
+        assert!(!catalog.alias_suspended("missing"));
+        let hits = |q| catalog.index.query(q, 3, false, &BTreeMap::new(), 0.0);
+        assert!(hits("shared").is_empty());
+        assert!(hits("lost").is_empty());
+        assert_eq!(hits("X-ONE")[0].item.id, "one");
+    }
+
+    #[test]
+    fn exact_alias_ranks_before_application_limit_for_both_searches() {
+        let target = AppItem {
+            id: "target".into(),
+            name: "Video Editor".into(),
+            path: r"C:\SyntheticApps\editor.exe".into(),
+            ..AppItem::default()
+        };
+        let prefix = AppItem {
+            id: "prefix".into(),
+            name: "Dynamic Video".into(),
+            path: r"C:\SyntheticApps\dynamic.exe".into(),
+            ..AppItem::default()
+        };
+        let apps = [target, prefix];
+        let mut library = ApplicationLibrary::empty().with_new_pin(&apps[1]).unwrap();
+        let mut aliases = SearchAliases::default();
+        aliases.by_id.insert("target".into(), vec!["DY".into()]);
+        aliases.write(&mut library).unwrap();
+        let catalog = Catalog::new(&apps, &library, &[]);
+        let config = Config {
+            max_results: 1,
+            ..Config::default()
+        };
+        let history = History::default();
+        let now = DateTime::UNIX_EPOCH;
+        for hits in [
+            catalog.search("dy", &config, &history, now).unwrap(),
+            catalog
+                .search_group_candidates("dy", &config, &history, now)
+                .unwrap(),
+        ] {
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].item.id, "target");
+            assert_eq!(hits[0].score, 1500.0);
+        }
+    }
+
+    #[test]
+    fn changed_catalogue_suspends_only_conflicting_aliases() {
+        let app = |id: &str, name: &str| AppItem {
+            id: id.into(),
+            name: name.into(),
+            ..AppItem::default()
+        };
+        let apps = [app("target", "Video Editor"), app("exact", "DY")];
+        let mut library = ApplicationLibrary::empty();
+        let mut aliases = SearchAliases::default();
+        aliases.by_id.insert(
+            "target".into(),
+            ["dy", "free-alias", "group-label", "fixture-tool"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        aliases.write(&mut library).unwrap();
+        let mut groups = Collection::default();
+        groups.groups.push(Group {
+            id: "group:one".into(),
+            name: "Our group".into(),
+            aliases: vec!["group-label".into()],
+            ..Group::default()
+        });
+        let tool = AppItem {
+            source: "System".into(),
+            keywords: Some(vec!["fixture-tool".into()]),
+            ..app("system:fixture", "Fixture menu")
+        };
+        let catalog = Catalog::with_groups(&apps, &library, &[tool], &groups);
+        let config = Config::default();
+        let history = History::default();
+        let now = DateTime::UNIX_EPOCH;
+        let search =
+            |catalog: &Catalog, query| catalog.search(query, &config, &history, now).unwrap();
+        assert!(catalog.alias_suspended("target"));
+        assert!(catalog.alias_eligible("target"));
+        assert!(!catalog.alias_eligible("system:fixture"));
+        assert!(!catalog.alias_eligible("group:one"));
+        assert_eq!(
+            catalog.reserved_alias_owner("fixture-tool"),
+            Some("Fixture menu")
+        );
+        for (query, owner) in [
+            ("dy", "exact"),
+            ("group-label", "group:one"),
+            ("fixture-tool", "system:fixture"),
+        ] {
+            let hits = search(&catalog, query);
+            assert_eq!(hits[0].item.id, owner);
+            assert!(hits.iter().all(|hit| hit.item.id != "target"));
+        }
+        assert_eq!(search(&catalog, "free-alias")[0].item.id, "target");
+        assert_eq!(SearchAliases::read(&library).unwrap().by_id, aliases.by_id);
+        let rebuilt = Catalog::new(&apps[..1], &library, &[]);
+        assert!(!rebuilt.alias_suspended("target"));
+        assert_eq!(search(&rebuilt, "dy")[0].item.id, "target");
+    }
+
+    #[test]
+    fn phrase_search_merges_stable_scores_without_expanding_tools_or_group_aliases() {
+        let plain = AppItem {
+            id: "plain".into(),
+            name: "重庆工具".into(),
+            ..AppItem::default()
+        };
+        let used = AppItem {
+            id: "used".into(),
+            ..plain.clone()
+        };
+        let pinned = AppItem {
+            id: "pinned".into(),
+            ..plain.clone()
+        };
+        let exact = AppItem {
+            id: "exact".into(),
+            name: "Chongqing".into(),
+            ..AppItem::default()
+        };
+        let tool = AppItem {
+            id: "tool".into(),
+            source: "System".into(),
+            ..plain.clone()
+        };
+        let mut groups = Collection::default();
+        groups.groups.push(Group {
+            id: "group:one".into(),
+            name: "Chongqing".into(),
+            aliases: vec!["重庆工具".into()],
+            ..Group::default()
+        });
+        groups.groups.push(Group {
+            id: "group:alias".into(),
+            name: "工作".into(),
+            aliases: vec!["重庆".into()],
+            ..Group::default()
+        });
+        let library = ApplicationLibrary::empty().with_new_pin(&pinned).unwrap();
+        let apps = [used, pinned, exact, plain];
+        let catalog = Catalog::with_groups(&apps, &library, &[tool], &groups);
+        let now = DateTime::UNIX_EPOCH;
+        let history = History::default()
+            .record("used", "chongqing", now.fixed_offset())
+            .unwrap();
+        let mut config = Config::default();
+        config.search.fuzzy = false;
+        let ids = |query| {
+            catalog
+                .search(query, &config, &history, now)
+                .unwrap()
+                .into_iter()
+                .map(|result| result.item.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids("chongqing"),
+            ["exact", "group:one", "pinned", "used", "plain"]
+        );
+        assert_eq!(
+            ids("zhongqing"),
+            [
+                "pinned",
+                "used",
+                "plain",
+                "tool",
+                "group:one",
+                "group:alias"
+            ]
+        );
+    }
+
+    #[test]
+    fn phrase_search_finds_saved_group_names_and_mixed_application_readings() {
+        let music = AppItem {
+            id: "music".into(),
+            name: "网易云音乐".into(),
+            ..AppItem::default()
+        };
+        let mut groups = Collection::default();
+        for (id, name) in [
+            ("group:city", "长安"),
+            ("group:bank", "银行"),
+            ("group:broker", "长江证券"),
+        ] {
+            groups.groups.push(Group {
+                id: id.into(),
+                name: name.into(),
+                ..Group::default()
+            });
+        }
+        let catalog = Catalog::with_groups(&[music], &ApplicationLibrary::empty(), &[], &groups);
+        let history = History::default();
+        let mut config = Config::default();
+        for fuzzy in [false, true] {
+            config.search.fuzzy = fuzzy;
+            for (query, expected) in [
+                ("changan", "group:city"),
+                ("zhangan", "group:city"),
+                ("yinhang", "group:bank"),
+                ("yinxing", "group:bank"),
+                ("cjzq", "group:broker"),
+                ("changjiangzhengquan", "group:broker"),
+                ("wyyyinyue", "music"),
+            ] {
+                let hits = catalog
+                    .search(query, &config, &history, DateTime::UNIX_EPOCH)
+                    .unwrap();
+                assert_eq!(
+                    hits.iter()
+                        .map(|hit| hit.item.id.as_str())
+                        .collect::<Vec<_>>(),
+                    [expected],
+                    "{query} fuzzy={fuzzy}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn group_candidate_search_filters_before_taking_the_top_result() {
+        let compatible = AppItem {
+            id: "studio-app".into(),
+            name: "Studio Painter".into(),
+            path: r"C:\SyntheticApps\StudioPainter.exe".into(),
+            ..AppItem::default()
+        };
+        let document = AppItem {
+            id: "studio-document".into(),
+            name: "Studio".into(),
+            path: r"C:\SyntheticApps\studio.txt".into(),
+            ..AppItem::default()
+        };
+        let system = AppItem {
+            id: "studio-system".into(),
+            name: "Studio".into(),
+            source: "System".into(),
+            ..AppItem::default()
+        };
+        let config = Config {
+            max_results: 1,
+            ..Config::default()
+        };
+        let history = History::default();
+        let now = DateTime::UNIX_EPOCH;
+        let library = ApplicationLibrary::default();
+
+        for (applications, tools, winner) in [
+            (
+                vec![compatible.clone(), document.clone()],
+                vec![],
+                &document,
+            ),
+            (vec![compatible.clone()], vec![system.clone()], &system),
+        ] {
+            let catalog = Catalog::new(&applications, &library, &tools);
+            let main = catalog.search("Studio", &config, &history, now).unwrap();
+            assert_eq!(main[0].item.id, winner.id);
+
+            let candidates = catalog
+                .search_group_candidates("Studio", &config, &history, now)
+                .unwrap();
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].item.id, compatible.id);
+            assert!(catalog.group_candidate(&winner.id).is_none());
+        }
     }
 }

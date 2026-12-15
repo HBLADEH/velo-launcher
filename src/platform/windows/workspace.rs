@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::geometry::{self, Bounds, Layout};
 use super::window::NativeWindow;
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Foreground {
     hwnd: isize,
     process: u32,
@@ -30,7 +30,16 @@ pub struct Foreground {
 }
 
 impl Foreground {
-    fn identify(hwnd: HWND) -> Option<Self> {
+    #[cfg(test)]
+    pub(super) const fn synthetic(hwnd: isize, process: u32, thread: u32) -> Self {
+        Self {
+            hwnd,
+            process,
+            thread,
+        }
+    }
+
+    pub(super) fn identify(hwnd: HWND) -> Option<Self> {
         if hwnd.is_null() {
             return None;
         }
@@ -95,6 +104,10 @@ impl Foreground {
 
     pub fn process(self) -> u32 {
         self.process
+    }
+
+    pub(super) fn hwnd(self) -> HWND {
+        self.hwnd as HWND
     }
 
     pub fn thread(self) -> u32 {

@@ -1,8 +1,8 @@
 //! Catalogue data is checked against Go's private definitions by its regression
 //! test. Only locally available commands enter the searchable snapshot.
-use super::{DataError, Result, model::AppItem};
+use super::{DataError, Result, model::AppItem, normalize::normalize};
 use serde::Deserialize;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 
 #[derive(Deserialize)]
 struct Definition {
@@ -18,6 +18,27 @@ struct Definition {
 fn definitions() -> Result<Vec<Definition>> {
     serde_json::from_slice(include_bytes!("system_tools.json"))
         .map_err(|e| DataError::new("read system catalogue", e))
+}
+
+pub(super) fn reserved_aliases() -> &'static BTreeMap<String, String> {
+    static TERMS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        // The embedded definitions are also decoded by discover(). Reserve
+        // their explicit terms even when this machine cannot show the tool.
+        let mut terms = BTreeMap::new();
+        for definition in definitions().into_iter().flatten() {
+            for term in std::iter::once(&definition.name).chain(&definition.keywords) {
+                terms
+                    .entry(normalize(term))
+                    .or_insert_with(|| definition.name.clone());
+            }
+        }
+        terms
+    });
+    &TERMS
+}
+
+pub(super) fn reserved_alias_owner(normalized: &str) -> Option<&'static str> {
+    reserved_aliases().get(normalized).map(String::as_str)
 }
 pub struct Environment<'a> {
     pub windows: &'a Path,

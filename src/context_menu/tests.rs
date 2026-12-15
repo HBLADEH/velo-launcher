@@ -5,6 +5,7 @@ use super::*;
 use crate::interaction_probe::wait;
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+use std::time::Instant;
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_HOME, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -31,6 +32,20 @@ fn menu_key(popup: NativeWindow, key: u16, scan: isize) {
             PostMessageW(popup.hwnd(), WM_KEYUP, key.into(), flags | 0xc000_0000),
             0
         );
+    }
+}
+
+async fn wait_for<T>(operation: &str, mut observe: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(value) = observe() {
+            return value;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timed out waiting for {operation}"
+        );
+        wait(Duration::from_millis(10)).await;
     }
 }
 
@@ -61,13 +76,19 @@ fn tray_overflow_menu_preserves_foreground_and_handles_input() {
     app.set_reduce_motion(true);
     app.show().unwrap();
     slint::spawn_local(async move {
-        wait(Duration::from_millis(200)).await;
-        let host = NativeWindow::new(business::owner(&app).unwrap());
+        let host = wait_for("flyout HWND", || {
+            business::owner(&app).map(NativeWindow::new)
+        })
+        .await;
         host.activate();
         assert!(native::exact_foreground(host));
         let request = TrayMenuRequest::locate(None, center(host));
         assert!(request.overflow.is_some());
         for (step, expected) in [("click", 2), ("keyboard", 1), ("escape", 0), ("hide", 0)] {
+            assert!(
+                native::exact_foreground(host),
+                "{step}: flyout lost foreground"
+            );
             let result = Rc::new(Cell::new(None));
             let reply = result.clone();
             let menu = Menu::utility(
@@ -77,15 +98,25 @@ fn tray_overflow_menu_preserves_foreground_and_handles_input() {
                     Entry::new(2, "设置…", "settings"),
                 ],
             );
-            assert!(open(&app, Anchor::tray(request), menu, move |action| {
-                reply.set(Some(action));
-            }));
-            wait(Duration::from_millis(200)).await;
+            assert!(
+                open(&app, Anchor::tray(request), menu, move |action| {
+                    reply.set(Some(action));
+                }),
+                "{step}: menu request rejected"
+            );
             {
-                let session = CURRENT
-                    .with_borrow(Clone::clone)
-                    .expect("overflow menu still open");
-                let popup = session.native.get().unwrap();
+                // Creating the FemtoVG surface can span several event-loop turns.
+                let (session, popup) = wait_for(&format!("{step} popup"), || {
+                    assert_eq!(
+                        result.get(),
+                        None,
+                        "{step}: menu closed before it was ready"
+                    );
+                    let session = CURRENT.with_borrow(Clone::clone)?;
+                    let popup = session.native.get()?;
+                    Some((session, popup))
+                })
+                .await;
                 assert!(popup.visible() && native::exact_foreground(host));
                 assert!(session.menu_keys.borrow().is_some());
                 // SAFETY: the test owns both HWNDs on this UI thread.
@@ -120,8 +151,8 @@ fn tray_overflow_menu_preserves_foreground_and_handles_input() {
                     _ => app.hide().unwrap(),
                 }
             }
-            wait(Duration::from_millis(100)).await;
-            assert_eq!(result.get(), Some(expected), "{step}");
+            let actual = wait_for(&format!("{step} completion"), || result.get()).await;
+            assert_eq!(actual, expected, "{step}");
             assert!(active_ticket().is_none() && !app.get_native_dialog_active());
         }
         assert!(!request.overflow.unwrap().active());

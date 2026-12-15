@@ -14,7 +14,7 @@ fn main() -> std::io::Result<()> {
     file.sync_all()?;
     if executable.with_extension("wait-for-release").is_file() {
         let release = executable.with_extension("release");
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(45);
         while !release.is_file() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(15));
         }

@@ -5,6 +5,7 @@ use super::{
     icons,
     indexer::{self, Resolver},
     model::{AppItem, FOLDER_SOURCE, identity},
+    search_aliases::SearchAliases,
 };
 use std::path::{Component, Path, PathBuf};
 
@@ -198,5 +199,6 @@ pub fn delete(library: &ApplicationLibrary, id: &str) -> Result<ApplicationLibra
     next.pinned
         .iter_mut()
         .for_each(|items| items.retain(|item| item.id != id));
+    SearchAliases::remove_id(&mut next, id)?;
     Ok(next)
 }

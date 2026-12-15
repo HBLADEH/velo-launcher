@@ -1,0 +1,9 @@
+name,command,start,end,exit,log_sha256
+search-Software,pwsh -NoProfile -File ./scripts/test-search-compat.ps1 -Renderer Software,2026-12-15T13:58:49.7659588+08:00,2026-12-15T14:02:10.5832690+08:00,0,785D065F018EF01A9BC099EA5BAE3C84A9D3CF45CE1ADFAB0E21BA7C095F1B96
+search-FemtoVG,pwsh -NoProfile -File ./scripts/test-search-compat.ps1 -Renderer FemtoVG,2026-12-15T14:02:10.6004343+08:00,2026-12-15T14:04:35.5777360+08:00,0,D54F62A5A42D785CC8032290B3C32D71938100C168FDC6FCE6EBFCE2ED9F59EA
+tray-software,cargo test --locked --no-default-features --features renderer-software --bin velo-slint tray_overflow_menu_preserves -- --ignored,2026-12-15T14:04:35.5885838+08:00,2026-12-15T14:05:50.5982974+08:00,0,C766D89D88E4CFDBB1FB5C09AF7F3F5559AE5D1B35118A3E85D5B2C507E9E1EE
+tray-femtovg,cargo test --locked --no-default-features --features renderer-femtovg --bin velo-slint tray_overflow_menu_preserves -- --ignored,2026-12-15T14:05:50.6125674+08:00,2026-12-15T14:07:08.9199040+08:00,0,12E5F2E6E4522FCE681932A81042301E176FE9FD7814CEE3F6D07D9AB3BFD9B0
+verify-product,pwsh -NoProfile -File ./scripts/verify-rust.ps1 -Product -SmokeTest,2026-12-15T14:07:08.9288679+08:00,2026-12-15T14:55:59.3244806+08:00,0,C60F6251F1BA814F7A9C54B454296281DFC1D741008A3F5310019760F79A5088
+verify-preview-blur,pwsh -NoProfile -File ./scripts/verify-rust.ps1 -SmokeTest,2026-12-15T14:56:00.6189406+08:00,2026-12-15T15:36:34.5363019+08:00,1,5C5537449E5C1477D99EB0EE88F9003D1D703A28EDB5A9A93A26EBC1B356949F
+business-software,./scripts/test-business-ui.ps1 -Executable <preview-software> -Helper <rs10_windows> -OutputDirectory <new-directory>,2026-12-15T15:37:45.8073445+08:00,2026-12-15T15:38:46.6565351+08:00,1,ED5419BD02C64C892F2B116CA608FCA90AE7EDCDA0CD9A19C38A8B36E9318910
+verify-preview,pwsh -NoProfile -File ./scripts/verify-rust.ps1 -SmokeTest,2026-12-15T15:38:46.6701296+08:00,2026-12-15T16:09:20.3445871+08:00,0,861ED1871D60658FC51BFADF7F064AAFA46BABA03F1868BCE983F6B77E6365F4

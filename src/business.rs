@@ -7,15 +7,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::platform::windows::window::NativeWindow;
 use crate::platform::windows::{interaction, preferences};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use velo_slint::core::config::Config;
+use velo_slint::core::group_run::Report;
 use velo_slint::core::launch::{self, APPS_FOLDER_PREFIX, Action};
 use velo_slint::core::model::AppItem;
+use velo_slint::core::search_aliases::{AliasError, SearchAliases};
 use velo_slint::core::service::{
-    Event, IconTarget, InstallProgress, Manage, Options, Runtime, Snapshot, WorkspaceUserRequest,
+    AliasSaveError, Event, IconTarget, InstallProgress, LaunchIntent, LaunchOutcome, Manage,
+    Options, Runtime, Snapshot, StaleAlias, WorkspaceUserRequest,
 };
 use velo_slint::core::system_tools::{Prompt as SystemPrompt, needs_confirmation};
 use velo_slint::core::update::DownloadProgress;
@@ -25,18 +29,59 @@ use velo_slint::core::workspace::{
 };
 use velo_slint::core::{icons, normalize::normalize, service};
 use velo_slint::platform::windows::launch::Failure as LaunchFailure;
+use velo_slint::platform::windows::window_switch::{self, Outcome, SwitchTicket};
 use velo_slint::platform::windows::{workspace::Foreground, workspace_actions::Application};
 
+use crate::context_menu::application_action as menu_action;
 use crate::{
     AppWindow, Confirmation, LauncherItem, SettingsDraft, confirmations, context_menu, navigation,
     ui,
 };
 
-const DISMISS_FREQUENT: i32 = 5;
+struct SearchPosition {
+    query: SharedString,
+    selected_id: SharedString,
+    scroll_y: f32,
+}
+
+impl SearchPosition {
+    fn capture(app: &AppWindow) -> Self {
+        Self {
+            query: app.get_input_text(),
+            selected_id: app.get_selected_id(),
+            scroll_y: app.get_result_scroll_y(),
+        }
+    }
+}
+
+struct PickingSession {
+    origin: SearchPosition,
+    before_view: Option<SearchPosition>,
+}
+
+struct GroupRunSession {
+    run_id: u64,
+    group_id: String,
+    origin: Option<SearchPosition>,
+    groups_open: bool,
+    presentation: u64,
+    view: u64,
+}
+
+struct AliasEditor {
+    id: String,
+    release: Vec<StaleAlias>,
+}
 
 pub struct Controller {
+    alias_editor: RefCell<Option<AliasEditor>>,
     groups: RefCell<Option<Rc<crate::group_editor::Controller>>>,
+    picking: RefCell<Option<PickingSession>>,
+    group_run: RefCell<Option<GroupRunSession>>,
+    group_report_return: RefCell<Option<SearchPosition>>,
+    group_view: Cell<u64>,
     app: slint::Weak<AppWindow>,
+    lifecycle: Rc<crate::lifecycle::Controller>,
     confirmations: Rc<confirmations::Controller>,
     runtime: Rc<RefCell<Runtime>>,
     snapshot: RefCell<Option<Arc<Snapshot>>>,
@@ -89,12 +134,26 @@ impl Controller {
     pub fn connect(
         app: &AppWindow,
         confirmations: Rc<confirmations::Controller>,
-        directory: &Path,
+        identity: &crate::platform::windows::instance::Identity,
         diagnostics: bool,
-        options: Option<Options>,
+        lifecycle: Rc<crate::lifecycle::Controller>,
         hotkey_override: bool,
         observer: Option<crate::measurement::Observer>,
     ) -> velo_slint::core::Result<Rc<Self>> {
+        let directory = &identity.data_dir;
+        let options = lifecycle
+            .hotkey_client()
+            .map(|hotkey| {
+                let startup = (!identity.is_portable())
+                    .then(|| preferences::Startup::for_instance(identity))
+                    .transpose()?;
+                Ok::<_, velo_slint::core::DataError>(Options {
+                    hotkey,
+                    startup,
+                    identity: identity.clone(),
+                })
+            })
+            .transpose()?;
         let weak_app = app.as_weak();
         let runtime = Runtime::start_with_options(directory, options, move || {
             let _ = weak_app.upgrade_in_event_loop(|app| app.invoke_backend_changed());
@@ -111,8 +170,14 @@ impl Controller {
         }
         let files = crate::file_search_ui::Controller::connect(app, runtime.clone());
         let controller = Rc::new(Self {
+            alias_editor: RefCell::default(),
             groups: RefCell::new(None),
+            picking: RefCell::new(None),
+            group_run: RefCell::default(),
+            group_report_return: RefCell::default(),
+            group_view: Cell::default(),
             app: app.as_weak(),
+            lifecycle,
             confirmations,
             runtime,
             files,
@@ -161,10 +226,18 @@ impl Controller {
         let weak = Rc::downgrade(&controller);
         app.on_input_edited(move |_| {
             if let Some(controller) = weak.upgrade() {
+                if controller.group_run.borrow().is_some() {
+                    controller.advance_group_view();
+                }
                 if let Some(app) = controller.app.upgrade() {
                     if app.get_file_mode() {
                         controller.files.input(&app.get_input_text());
                     } else {
+                        if let Some(picking) = controller.picking.borrow_mut().as_mut()
+                            && picking.before_view.take().is_some()
+                        {
+                            app.set_picking_viewing(false);
+                        }
                         controller.render(false);
                     }
                 }
@@ -176,9 +249,56 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(&controller);
+        app.on_launch_original(move |id| {
+            if let Some(controller) = weak.upgrade()
+                && let Some(app) = controller.app.upgrade()
+                && !id.is_empty()
+                && app.get_launch_original_id() == id
+                && app.get_selected_id() == id
+                && app.get_file_active()
+                && !app.get_file_mode()
+            {
+                controller.choose_application(&id, Action::Launch, true);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
         app.on_item_chosen(move |id| {
             if let Some(controller) = weak.upgrade() {
-                controller.choose(&id, Action::Launch);
+                controller.item_chosen(&id);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        app.on_alias_save(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.save_aliases(false);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        app.on_alias_release(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.save_aliases(true);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        app.on_alias_cancel(move || {
+            if let Some(controller) = weak.upgrade()
+                && let Some(app) = controller.app.upgrade()
+                && !app.get_alias_busy()
+            {
+                controller.close_alias_editor(&app);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        app.on_alias_text_changed(move |_| {
+            if let Some(controller) = weak.upgrade()
+                && let Some(app) = controller.app.upgrade()
+                && let Some(editor) = controller.alias_editor.borrow_mut().as_mut()
+                && !app.get_alias_busy()
+                && !editor.release.is_empty()
+            {
+                editor.release.clear();
+                app.set_alias_needs_release(false);
+                app.set_alias_notice("".into());
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -195,6 +315,9 @@ impl Controller {
             let Some(app) = controller.app.upgrade() else {
                 return false;
             };
+            if controller.picking.borrow().is_some() {
+                return false;
+            }
             request_management(
                 &app,
                 &controller.runtime.borrow(),
@@ -343,13 +466,14 @@ impl Controller {
         *controller.groups.borrow_mut() = Some(crate::group_editor::Controller::connect(
             app,
             controller.confirmations.clone(),
+            group_foreground,
             move |command| {
                 let Some(controller) = weak.upgrade() else {
                     return false;
                 };
                 match command {
-                    crate::group_editor::Command::Save(group) => {
-                        controller.runtime.borrow().manage(Manage::SaveGroup(group))
+                    crate::group_editor::Command::Save(request_id, group) => {
+                        controller.runtime.borrow().save_group(request_id, group)
                     }
                     crate::group_editor::Command::Delete(id) => {
                         controller.runtime.borrow().manage(Manage::DeleteGroup(id))
@@ -360,13 +484,51 @@ impl Controller {
                     crate::group_editor::Command::Run { id, only, force } => {
                         controller.launch_group(id, only, force)
                     }
+                    crate::group_editor::Command::Activate {
+                        run_id,
+                        group_id,
+                        item,
+                    } => {
+                        let Some(app) = controller.app.upgrade() else {
+                            return false;
+                        };
+                        let ticket = SwitchTicket::new(item);
+                        controller.queue_switch(
+                            &app,
+                            LaunchIntent::ActivateOnly {
+                                run_id,
+                                group_id,
+                                ticket,
+                            },
+                        )
+                    }
                     crate::group_editor::Command::Cancel => {
                         controller.runtime.borrow().cancel_group();
                         true
                     }
+                    crate::group_editor::Command::FinishResultDraft => {
+                        controller.finish_picking();
+                        true
+                    }
+                    crate::group_editor::Command::ReturnFromReport => {
+                        controller.return_from_group_report()
+                    }
                 }
             },
         ));
+        let weak = Rc::downgrade(&controller);
+        app.on_group_interaction_left(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.advance_group_view();
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        app.on_group_focus_lost(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.group_focus_lost();
+            }
+        });
+        controller.connect_picking(app);
         Ok(controller)
     }
 
@@ -387,27 +549,39 @@ impl Controller {
                     ticket,
                     directory,
                     admin,
-                } => context_menu::update_actions(ticket, [(2, directory), (3, admin)]),
+                } => context_menu::update_application_capabilities(ticket, directory, admin),
                 Event::GroupDetection { ticket, result } => {
                     if let Some(editor) = self.groups.borrow().as_ref() {
                         editor.detection_ready(ticket, result);
                     }
                 }
-                Event::GroupElevationPrompt { name, members } => {
-                    self.confirm_group_elevation(name, members);
-                }
-                Event::GroupRun(report) => {
-                    if report.done {
-                        app.invoke_launch_finished(report.has_submissions());
-                        app.set_selection_notice(report.summary().into());
+                Event::GroupElevationPrompt {
+                    run_id,
+                    name,
+                    members,
+                } => {
+                    let current = self.group_run.borrow().as_ref().is_some_and(|run| {
+                        run.run_id == run_id
+                            && run.view == self.group_view.get()
+                            && run.presentation == self.group_presentation()
+                    });
+                    if current && group_foreground(&app) && !app.get_native_dialog_active() {
+                        self.confirm_group_elevation(name, members);
+                    } else {
+                        self.runtime.borrow().answer_system_prompt(false);
                     }
-                    if let Some(editor) = self.groups.borrow().as_ref() {
-                        editor.report(*report);
+                }
+                Event::GroupRun(report) => self.group_run_report(&app, *report),
+                Event::GroupSaved { request_id, result } => {
+                    let editor = self.groups.borrow().clone();
+                    if let Some(editor) = editor {
+                        editor.saved(request_id, result);
                     }
                 }
                 Event::Snapshot(snapshot) => {
                     app.set_workspace_enabled(snapshot.enabled_workspace.is_some());
-                    if let Some(editor) = self.groups.borrow().as_ref() {
+                    let editor = self.groups.borrow().clone();
+                    if let Some(editor) = &editor {
                         editor.snapshot(snapshot.clone());
                     }
                     if let Some(observer) = &self.observer {
@@ -484,12 +658,15 @@ impl Controller {
                         app.invoke_telemetry_requested();
                     }
                     if first || app.get_presented() {
-                        self.render(true);
+                        self.render_with_selection(true, app.get_alias_busy());
                     } else {
                         self.dirty.set(true);
                     }
                     if first {
                         app.invoke_startup_configuration_ready(true);
+                    }
+                    if let Some(editor) = editor {
+                        editor.check_saved_snapshot();
                     }
                 }
                 Event::Status { scanning, notice } => {
@@ -553,13 +730,42 @@ impl Controller {
                 }
                 Event::Launched {
                     id,
+                    intent,
                     result,
                     history_saved,
                 } => {
-                    // Lifecycle owns failure restoration and its visibility
-                    // generation. A late result cannot override a newer hide.
-                    app.invoke_launch_finished(result.is_ok());
-                    if let Err(error) = result {
+                    if let Some(ticket) = intent.ticket() {
+                        let manual = matches!(intent, LaunchIntent::ActivateOnly { .. });
+                        if self.diagnostics {
+                            eprintln!(
+                                "event=switch_completed manual={manual} result={result:?} history_saved={history_saved}"
+                            );
+                        }
+                        if self
+                            .lifecycle
+                            .finish_switch(&app, ticket, result.succeeded(), manual)
+                        {
+                            if let Some(message) = switch_notice(result) {
+                                if manual {
+                                    app.set_group_notice(message.into());
+                                } else {
+                                    app.set_selection_notice(message.into());
+                                    app.set_launch_original_id(id.into());
+                                }
+                            } else if !history_saved {
+                                app.set_selection_notice(
+                                    "操作成功，但历史记录保存失败，请检查数据目录权限".into(),
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    app.invoke_launch_finished(result.succeeded());
+                    if let Some(error) = match result {
+                        LaunchOutcome::Failed(error) => Some(error),
+                        LaunchOutcome::Cancelled => Some(LaunchFailure::Cancelled),
+                        _ => None,
+                    } {
                         let folder = self.snapshot.borrow().as_ref().is_some_and(|snapshot| {
                             snapshot
                                 .catalog
@@ -587,7 +793,7 @@ impl Controller {
                     if self.diagnostics {
                         eprintln!(
                             "event=launch_completed success={} history_saved={history_saved}",
-                            result.is_ok()
+                            result.succeeded()
                         );
                     }
                 }
@@ -641,6 +847,10 @@ impl Controller {
                     }
                 }
                 Event::Managed { kind, result } => {
+                    if kind == "search_aliases" {
+                        self.aliases_saved(&app, result);
+                        continue;
+                    }
                     if kind == "workspace" {
                         let (saved, message) = match result {
                             Ok(message) => (true, message),
@@ -668,9 +878,10 @@ impl Controller {
                         app.invoke_workspace_saved(saved, message.into());
                         continue;
                     }
-                    if matches!(kind, "group_save" | "group_delete") {
-                        if let Some(editor) = self.groups.borrow().as_ref() {
-                            editor.managed(kind, result.is_ok());
+                    if kind == "group_delete" {
+                        let editor = self.groups.borrow().clone();
+                        if let Some(editor) = editor {
+                            editor.deleted(result.is_ok());
                         }
                         continue;
                     }
@@ -803,7 +1014,247 @@ impl Controller {
         }
     }
 
+    fn connect_picking(self: &Rc<Self>, app: &AppWindow) {
+        let weak = Rc::downgrade(self);
+        app.on_selected_id_changed(move |_| {
+            if let Some(controller) = weak.upgrade()
+                && let Some(app) = controller.app.upgrade()
+            {
+                controller.update_build_group(&app);
+            }
+        });
+        let callback = |action: fn(&Rc<Self>, &AppWindow)| {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(controller) = weak.upgrade()
+                    && let Some(app) = controller.app.upgrade()
+                {
+                    action(&controller, &app);
+                }
+            }
+        };
+        app.on_build_group(callback(|controller, app| {
+            controller.begin_picking(app, &app.get_selected_id());
+        }));
+        app.on_picking_toggle_view(callback(Self::toggle_picking_view));
+        app.on_picking_escape(callback(Self::escape_picking));
+        app.on_picking_cancel(callback(Self::cancel_picking));
+        app.on_picking_next(callback(Self::edit_picked_members));
+        app.on_group_return_to_picking(callback(Self::return_to_picking));
+    }
+
+    fn is_current_result(app: &AppWindow, id: &str) -> bool {
+        !app.get_is_home()
+            && !app.get_file_mode()
+            && !normalize(&app.get_input_text()).is_empty()
+            && app.get_result_items().iter().any(|row| row.id == id)
+    }
+
+    fn can_build_group(&self, app: &AppWindow, id: &str) -> bool {
+        self.picking.borrow().is_none()
+            && Self::is_current_result(app, id)
+            && self
+                .groups
+                .borrow()
+                .as_ref()
+                .is_some_and(|editor| editor.can_begin_from_result(id).is_ok())
+    }
+
+    fn update_build_group(&self, app: &AppWindow) {
+        app.set_can_build_group(self.can_build_group(app, &app.get_selected_id()));
+    }
+
+    fn begin_picking(self: &Rc<Self>, app: &AppWindow, id: &str) {
+        if self.picking.borrow().is_some()
+            || !app.get_file_active()
+            || app.get_native_dialog_active()
+            || app.get_native_composing()
+            || app.get_has_preedit()
+        {
+            return;
+        }
+        if !Self::is_current_result(app, id) {
+            app.set_selection_notice("此搜索结果已变化，请重新选择应用。".into());
+            return;
+        }
+        let Some(editor) = self.groups.borrow().clone() else {
+            return;
+        };
+        if let Err(notice) = editor.begin_from_result(id) {
+            app.set_selection_notice(notice.into());
+            return;
+        }
+        self.picking.replace(Some(PickingSession {
+            origin: SearchPosition::capture(app),
+            before_view: None,
+        }));
+        app.set_picking_members(true);
+        self.render(true);
+        app.invoke_focus_and_select_query();
+    }
+
+    fn picking_active(&self, app: &AppWindow) -> bool {
+        self.picking.borrow().is_some()
+            && app.get_picking_members()
+            && app.get_file_active()
+            && !app.get_native_dialog_active()
+            && !app.get_native_composing()
+            && !app.get_has_preedit()
+    }
+
+    fn toggle_picking_view(self: &Rc<Self>, app: &AppWindow) {
+        if !self.picking_active(app) {
+            return;
+        }
+        let before_view = {
+            let mut session = self.picking.borrow_mut();
+            let Some(picking) = session.as_mut() else {
+                return;
+            };
+            let before_view = picking.before_view.take();
+            if before_view.is_none() {
+                picking.before_view = Some(SearchPosition::capture(app));
+            }
+            before_view
+        };
+        if let Some(position) = before_view {
+            app.set_picking_viewing(false);
+            self.restore_search(app, position);
+        } else {
+            app.set_picking_viewing(true);
+            app.set_input_text("".into());
+            self.render(false);
+            app.invoke_restore_result_scroll(0.0);
+        }
+        app.invoke_focus_input();
+    }
+
+    fn cancel_picking(self: &Rc<Self>, app: &AppWindow) {
+        if !self.picking_active(app) {
+            return;
+        }
+        let Some(editor) = self.groups.borrow().clone() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        editor.request_discard_picking(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.finish_picking();
+            }
+        });
+        if !app.get_confirmation_open() {
+            app.invoke_focus_input();
+        }
+    }
+
+    fn escape_picking(self: &Rc<Self>, app: &AppWindow) {
+        if !self.picking_active(app) {
+            return;
+        }
+        if app.get_picking_viewing() {
+            self.toggle_picking_view(app);
+        } else if !app.get_input_text().is_empty() {
+            app.invoke_clear_input();
+        } else {
+            self.cancel_picking(app);
+        }
+    }
+
+    fn edit_picked_members(self: &Rc<Self>, app: &AppWindow) {
+        if !self.picking_active(app) || app.get_picking_count() < 2 {
+            return;
+        }
+        let Some(editor) = self.groups.borrow().clone() else {
+            return;
+        };
+        app.set_picking_members(false);
+        if let Err(notice) = editor.edit_current_draft() {
+            app.set_picking_members(true);
+            app.set_selection_notice(notice.into());
+        }
+    }
+
+    fn return_to_picking(self: &Rc<Self>, app: &AppWindow) {
+        if self.picking.borrow().is_none() {
+            return;
+        }
+        let Some(editor) = self.groups.borrow().clone() else {
+            return;
+        };
+        match editor.return_to_picking() {
+            Ok(()) => {
+                app.set_picking_members(true);
+                self.render(true);
+            }
+            Err(notice) => app.set_group_notice(notice.into()),
+        }
+    }
+
+    fn finish_picking(self: &Rc<Self>) {
+        if let Some(picking) = self.picking.take()
+            && let Some(app) = self.app.upgrade()
+        {
+            app.set_picking_members(false);
+            app.set_picking_viewing(false);
+            app.set_picking_count(0);
+            self.restore_search(&app, picking.origin);
+            app.invoke_focus_input();
+        }
+    }
+
+    fn restore_search(self: &Rc<Self>, app: &AppWindow, position: SearchPosition) {
+        app.set_input_text(position.query);
+        self.render(false);
+        let selected = if app.get_is_home() {
+            visible_home_models(app)
+                .iter()
+                .any(|model| model.iter().any(|row| row.id == position.selected_id))
+        } else {
+            app.get_result_items()
+                .iter()
+                .any(|row| row.id == position.selected_id)
+        };
+        app.set_selected_id(if selected {
+            position.selected_id
+        } else {
+            "".into()
+        });
+        app.invoke_restore_result_scroll(position.scroll_y);
+        self.update_build_group(app);
+    }
+
+    fn item_chosen(self: &Rc<Self>, id: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if app.get_alias_open() {
+            return;
+        }
+        if self.picking.borrow().is_none() {
+            self.choose(id, Action::Launch);
+            return;
+        }
+        if !self.picking_active(&app) || !app.get_result_items().iter().any(|row| row.id == id) {
+            return;
+        }
+        let Some(editor) = self.groups.borrow().clone() else {
+            return;
+        };
+        match editor.toggle_picked(id) {
+            Ok(()) => {
+                self.render(true);
+                app.set_selection_notice("".into());
+            }
+            Err(notice) => app.set_selection_notice(notice.into()),
+        }
+        app.invoke_focus_input();
+    }
+
     fn render(self: &Rc<Self>, preserve_selection: bool) {
+        self.render_with_selection(preserve_selection, false);
+    }
+
+    fn render_with_selection(self: &Rc<Self>, preserve_selection: bool, keep_missing_empty: bool) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -821,8 +1272,44 @@ impl Controller {
             }
             return;
         }
-        let home = normalize(&app.get_input_text()).is_empty();
-        let items = if home {
+        let query = app.get_input_text();
+        let picking = app.get_picking_members();
+        let show_members = picking && (app.get_picking_viewing() || normalize(&query).is_empty());
+        let home = !picking && normalize(&query).is_empty();
+        let editor = self.groups.borrow().clone();
+        let items = if show_members {
+            editor.as_ref().map_or_else(Vec::new, |editor| {
+                editor.with_members(|members| {
+                    members
+                        .iter()
+                        .map(|member| {
+                            snapshot
+                                .catalog
+                                .group_candidate(&member.app_id)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    Arc::new(AppItem {
+                                        id: member.app_id.clone(),
+                                        name: member.display_name.clone(),
+                                        ..AppItem::default()
+                                    })
+                                })
+                        })
+                        .collect()
+                })
+            })
+        } else if picking {
+            let Ok(results) = snapshot.catalog.search_group_candidates(
+                &query,
+                &snapshot.config,
+                &snapshot.history,
+                service::now(),
+            ) else {
+                app.set_selection_notice("搜索失败，请刷新后重试".into());
+                return;
+            };
+            results.into_iter().map(|result| result.item).collect()
+        } else if home {
             let Ok(mut groups) = refresh_home(&app, &snapshot) else {
                 app.set_selection_notice("读取首页失败，请刷新后重试".into());
                 return;
@@ -836,7 +1323,7 @@ impl Controller {
             groups.into_iter().flatten().collect::<Vec<_>>()
         } else {
             let Ok(results) = snapshot.catalog.search(
-                &app.get_input_text(),
+                &query,
                 &snapshot.config,
                 &snapshot.history,
                 service::now(),
@@ -859,8 +1346,11 @@ impl Controller {
         // Keep a blank-click deselection while refreshing an existing result list.
         // A search receiving its first results still selects the first item.
         let deselected = selected.is_empty() && app.get_result_items().row_count() > 0;
-        if !preserve_selection
-            || (!deselected && !items.iter().any(|item| item.id == selected.as_str()))
+        let selection_present = items.iter().any(|item| item.id == selected.as_str());
+        if keep_missing_empty && !selection_present {
+            app.set_selected_id("".into());
+        } else if !keep_missing_empty
+            && (!preserve_selection || (!deselected && !selection_present))
         {
             let initial_selection = if home {
                 ""
@@ -874,10 +1364,23 @@ impl Controller {
         app.set_space_launch(snapshot.config.space_launch);
         app.set_result_items(if home {
             ModelRc::default()
+        } else if picking && let Some(editor) = editor {
+            editor.with_members(|members| {
+                app.set_picking_count(members.len() as i32);
+                launcher_model_with(&items, |item, row| {
+                    row.checked = members.iter().any(|member| member.app_id == item.id);
+                    row.unavailable =
+                        show_members && snapshot.catalog.group_candidate(&item.id).is_none();
+                    if row.unavailable {
+                        row.subtitle = "已不可用".into();
+                    }
+                })
+            })
         } else {
             launcher_model(&items)
         });
         *self.choices.borrow_mut() = items;
+        self.update_build_group(&app);
         if !preserve_selection {
             app.set_selection_notice("".into());
         }
@@ -889,6 +1392,9 @@ impl Controller {
     }
 
     fn choose(self: &Rc<Self>, id: &str, action: Action) {
+        if self.picking.borrow().is_some() {
+            return;
+        }
         if action == Action::Launch
             && self
                 .snapshot
@@ -899,6 +1405,10 @@ impl Controller {
             self.launch_group(id.into(), Vec::new(), None);
             return;
         }
+        self.choose_application(id, action, false);
+    }
+
+    fn choose_application(&self, id: &str, action: Action, original: bool) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -913,6 +1423,21 @@ impl Controller {
             let Some(item) = snapshot.catalog.item(id) else {
                 return;
             };
+            app.set_launch_original_id("".into());
+            if action == Action::Launch
+                && !original
+                && snapshot.config.prefer_existing_window
+                && !app.get_file_mode()
+                && window_switch::supported(item, None)
+            {
+                if !self.queue_switch(
+                    &app,
+                    LaunchIntent::PreferExisting(SwitchTicket::new(item.clone())),
+                ) {
+                    app.set_selection_notice("正在处理启动或保存，请稍候".into());
+                }
+                return;
+            }
             (action == Action::Launch && needs_confirmation(item))
                 || snapshot.library.has_custom_app(id)
                 || (item.pinned
@@ -927,6 +1452,7 @@ impl Controller {
             app.get_input_text().to_string(),
             action,
             owner,
+            LaunchIntent::LaunchNormally,
         ) {
             if action != Action::OpenDirectory {
                 if !keep_visible {
@@ -939,25 +1465,165 @@ impl Controller {
         }
     }
 
+    fn queue_switch(&self, app: &AppWindow, intent: LaunchIntent) -> bool {
+        let Some(ticket) = intent.ticket().cloned() else {
+            return false;
+        };
+        let Some(owner) = owner(app) else {
+            return false;
+        };
+        if !group_foreground(app) || app.get_native_dialog_active() || app.get_confirmation_open() {
+            return false;
+        }
+        let query = if matches!(intent, LaunchIntent::ActivateOnly { .. }) {
+            String::new()
+        } else {
+            app.get_input_text().to_string()
+        };
+        if !self.runtime.borrow().launch_interactive(
+            ticket.item.id.clone(),
+            query,
+            Action::Launch,
+            owner,
+            intent,
+        ) {
+            return false;
+        }
+        self.lifecycle.begin_switch(app, ticket);
+        true
+    }
+
     fn launch_group(&self, id: String, only: Vec<String>, force: Option<String>) -> bool {
+        if self.picking.borrow().is_some() {
+            return false;
+        }
         let Some(app) = self.app.upgrade() else {
             return false;
         };
-        if !app.get_presented() || app.get_native_dialog_active() {
+        if !group_foreground(&app) || app.get_native_dialog_active() {
             return false;
         }
         let Some(owner) = owner(&app) else {
             return false;
         };
-        if self.runtime.borrow().launch_group(id, only, force, owner) {
+        let run_id = self
+            .runtime
+            .borrow()
+            .launch_group(id.clone(), only, force, owner);
+        if let Some(run_id) = run_id {
+            app.set_group_notice("".into());
+            let groups_open = app.get_groups_open();
+            let origin = (!groups_open).then(|| SearchPosition::capture(&app));
+            self.group_run.replace(Some(GroupRunSession {
+                run_id,
+                group_id: id,
+                origin,
+                groups_open,
+                presentation: self.group_presentation(),
+                view: self.group_view.get(),
+            }));
             app.set_group_run_busy(true);
-            app.set_group_mode(2);
-            app.invoke_launch_started(false);
+            if groups_open {
+                app.set_group_mode(2);
+            }
+            app.invoke_suspend_input();
             true
         } else {
             app.set_selection_notice("正在处理启动或保存，请稍候".into());
             false
         }
+    }
+
+    fn group_run_report(&self, app: &AppWindow, report: Report) {
+        let accepted = self
+            .group_run
+            .borrow()
+            .as_ref()
+            .is_some_and(|run| run.run_id == report.run_id && run.group_id == report.group_id);
+        if !accepted {
+            return;
+        }
+        let done = report.done;
+        let submitted = report.has_submissions();
+        let all_running = report.all_already_running();
+        let summary = report.summary();
+        if let Some(editor) = self.groups.borrow().as_ref() {
+            editor.report(report);
+        }
+        if !done {
+            return;
+        }
+        let Some(run) = self.group_run.take() else {
+            return;
+        };
+        if run.view != self.group_view.get()
+            || !app.get_presented()
+            || app.get_native_dialog_active()
+            || app.get_groups_open() != run.groups_open
+        {
+            return;
+        }
+        // A newly submitted app may acquire the foreground before the report.
+        // Hiding the same launcher view does not reactivate either window.
+        if submitted {
+            app.invoke_group_launch_submitted();
+            return;
+        }
+        if run.presentation != self.group_presentation() || !group_foreground(app) {
+            return;
+        }
+        app.set_selection_notice(
+            if !all_running && !run.groups_open {
+                format!("{summary} · 可在启动组合中查看最近启动")
+            } else {
+                summary
+            }
+            .into(),
+        );
+        if all_running || run.groups_open {
+            if let Some(origin) = run.origin {
+                self.group_report_return.replace(Some(origin));
+                app.set_group_report_can_return(true);
+            }
+            app.set_group_mode(2);
+            app.invoke_show_groups(true);
+        } else {
+            // Failure or review states remain available from the latest report.
+            app.invoke_focus_input();
+        }
+    }
+
+    fn advance_group_view(&self) {
+        self.group_view.set(self.group_view.get().wrapping_add(1));
+        self.group_focus_lost();
+    }
+
+    fn group_focus_lost(&self) {
+        let editor = self.groups.borrow().clone();
+        if let Some(editor) = editor {
+            editor.interaction_left();
+        }
+    }
+
+    fn group_presentation(&self) -> u64 {
+        self.groups
+            .borrow()
+            .as_ref()
+            .map_or(0, |editor| editor.presentation())
+    }
+
+    fn return_from_group_report(self: &Rc<Self>) -> bool {
+        let Some(position) = self.group_report_return.take() else {
+            return false;
+        };
+        let Some(app) = self.app.upgrade() else {
+            return false;
+        };
+        app.set_group_report_can_return(false);
+        app.set_group_mode(0);
+        app.invoke_show_groups(false);
+        self.restore_search(&app, position);
+        true
     }
 
     fn preferences(&self, config: &Config) {
@@ -987,6 +1653,7 @@ impl Controller {
             keep_open_on_blur: c.keep_open_on_blur,
             show_on_cursor_monitor: c.show_on_cursor_monitor,
             space: c.space_launch,
+            prefer_existing_window: c.prefer_existing_window,
             maximum: c.max_results.to_string().into(),
             fullscreen: c.disable_hotkey_fullscreen,
             everything: c.everything.enabled,
@@ -1059,6 +1726,7 @@ impl Controller {
         config.keep_open_on_blur = draft.keep_open_on_blur;
         config.show_on_cursor_monitor = draft.show_on_cursor_monitor;
         config.space_launch = draft.space;
+        config.prefer_existing_window = draft.prefer_existing_window;
         config.disable_hotkey_fullscreen = draft.fullscreen;
         config.theme = match draft.theme {
             1 => "light",
@@ -1093,7 +1761,7 @@ impl Controller {
             );
             return;
         }
-        self.manage(Manage::Save(config));
+        self.manage(Manage::Save(Box::new(config)));
     }
     fn manage(&self, request: Manage) {
         if let Some(app) = self.app.upgrade() {
@@ -1207,7 +1875,17 @@ impl Controller {
             confirmations::question("以管理员身份启动应用？", detail, "继续授权", "lock");
         confirmation.subject = name.into();
         confirmation.cancel_label = "跳过提权".into();
-        self.confirm_launch(confirmation);
+        let runtime = Rc::downgrade(&self.runtime);
+        if !self
+            .confirmations
+            .show(confirmation, false, move |accepted| {
+                if let Some(runtime) = runtime.upgrade() {
+                    runtime.borrow().answer_system_prompt(accepted);
+                }
+            })
+        {
+            self.runtime.borrow().answer_system_prompt(false);
+        }
     }
 
     fn confirm_system_action(&self, prompt: SystemPrompt) {
@@ -1261,7 +1939,9 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        if !app.get_presented()
+        if self.picking.borrow().is_some()
+            || app.get_alias_open()
+            || !app.get_presented()
             || app.get_native_dialog_active()
             || app.get_management_busy()
             || app.get_confirmation_open()
@@ -1290,25 +1970,58 @@ impl Controller {
             context_menu::Anchor::cursor(&app)
         };
         let (directory, admin) = launch::capabilities(&item);
-        let mut entries = vec![context_menu::Entry::new(1, "打开", "open").primary()];
+        let mut entries =
+            vec![context_menu::Entry::new(menu_action::OPEN, "打开", "open").primary()];
+        if !app.get_file_mode() && window_switch::supported(&item, None) {
+            entries.push(context_menu::Entry::new(
+                menu_action::LAUNCH_ORIGINAL,
+                "按原方式启动",
+                "open",
+            ));
+        }
         if !item.is_folder() && !item.is_launch_group() {
             let label = if velo_slint::core::indexer::extension(&item.path, "url") {
                 "打开快捷方式所在目录"
             } else {
                 "打开安装目录"
             };
-            entries.push(context_menu::Entry::new(2, label, "locate").disabled_if(true));
-            entries
-                .push(context_menu::Entry::new(3, "以管理员身份打开", "shield").disabled_if(true));
+            entries.push(
+                context_menu::Entry::new(menu_action::OPEN_DIRECTORY, label, "locate")
+                    .disabled_if(true),
+            );
+            entries.push(
+                context_menu::Entry::new(menu_action::RUN_AS_ADMIN, "以管理员身份打开", "shield")
+                    .disabled_if(true),
+            );
+        }
+        if app.get_file_active() && self.can_build_group(&app, id) {
+            entries.push(context_menu::Entry::new(
+                menu_action::BUILD_GROUP,
+                "用此应用建组合",
+                "apps",
+            ));
+        }
+        if !app.get_file_mode()
+            && self
+                .snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.catalog.alias_eligible(id))
+        {
+            entries.push(context_menu::Entry::new(
+                menu_action::EDIT_ALIAS,
+                "设置搜索别名…",
+                "edit",
+            ));
         }
         entries.push(if item.pinned {
-            context_menu::Entry::new(4, "取消固定", "unpin").group_start()
+            context_menu::Entry::new(menu_action::TOGGLE_PIN, "取消固定", "unpin").group_start()
         } else {
-            context_menu::Entry::new(4, "固定到首页", "pin").group_start()
+            context_menu::Entry::new(menu_action::TOGGLE_PIN, "固定到首页", "pin").group_start()
         });
         if can_dismiss_frequent {
             entries.push(context_menu::Entry::new(
-                DISMISS_FREQUENT,
+                menu_action::DISMISS_FREQUENT,
                 "移出常用",
                 "dismiss",
             ));
@@ -1342,17 +2055,159 @@ impl Controller {
         }
     }
     fn application_menu_completed(self: &Rc<Self>, id: &str, action: i32) {
+        if self.picking.borrow().is_some() {
+            return;
+        }
         let Some(app) = self.app.upgrade() else {
             return;
         };
         match action {
-            1 => self.choose(id, Action::Launch),
-            2 => self.choose(id, Action::OpenDirectory),
-            3 => self.choose(id, Action::RunAsAdmin),
-            4 => self.toggle_pin(id),
-            DISMISS_FREQUENT => self.manage(Manage::DismissFrequent(id.into())),
+            menu_action::OPEN => self.choose(id, Action::Launch),
+            menu_action::OPEN_DIRECTORY => self.choose(id, Action::OpenDirectory),
+            menu_action::RUN_AS_ADMIN => self.choose(id, Action::RunAsAdmin),
+            menu_action::TOGGLE_PIN => self.toggle_pin(id),
+            menu_action::DISMISS_FREQUENT => self.manage(Manage::DismissFrequent(id.into())),
+            menu_action::BUILD_GROUP => self.begin_picking(&app, id),
+            menu_action::EDIT_ALIAS => self.open_alias_editor(&app, id),
+            menu_action::LAUNCH_ORIGINAL => self.choose_application(id, Action::Launch, true),
             -1 => app.set_selection_notice("无法打开菜单，请重试".into()),
             _ => {}
+        }
+    }
+
+    fn open_alias_editor(&self, app: &AppWindow, id: &str) {
+        if app.get_file_mode() || app.get_alias_open() || !app.get_presented() {
+            return;
+        }
+        let snapshot = self.snapshot.borrow();
+        let Some(snapshot) = snapshot.as_ref() else {
+            return;
+        };
+        let Some(item) = snapshot
+            .catalog
+            .item(id)
+            .filter(|_| snapshot.catalog.alias_eligible(id))
+        else {
+            app.set_selection_notice("项目已失效，请重新选择应用。".into());
+            return;
+        };
+        let (text, disabled, notice) = match SearchAliases::read(&snapshot.library) {
+            Ok(aliases) => {
+                let text = aliases
+                    .by_id
+                    .get(id)
+                    .map_or_else(String::new, |names| names.join("，"));
+                let notice = if snapshot.catalog.alias_suspended(id) {
+                    "有别名与当前项目冲突，已暂停该别名。请修改后保存。"
+                } else {
+                    ""
+                };
+                (text, false, notice.to_owned())
+            }
+            Err(error) => (String::new(), true, error.to_string()),
+        };
+        *self.alias_editor.borrow_mut() = Some(AliasEditor {
+            id: id.into(),
+            release: vec![],
+        });
+        app.set_alias_name(item.name.as_str().into());
+        app.set_alias_text(text.into());
+        app.set_alias_notice(notice.into());
+        app.set_alias_read_only(disabled);
+        app.set_alias_needs_release(false);
+        app.invoke_show_alias_editor(true);
+        if app.get_alias_open() {
+            app.set_drop_hovering(false);
+        }
+    }
+
+    fn close_alias_editor(&self, app: &AppWindow) {
+        self.alias_editor.borrow_mut().take();
+        app.invoke_show_alias_editor(false);
+    }
+
+    fn save_aliases(&self, confirm_release: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if !app.get_presented()
+            || !app.get_alias_open()
+            || app.get_alias_busy()
+            || app.get_alias_read_only()
+            || app.get_native_composing()
+            || app.get_has_preedit()
+        {
+            return;
+        }
+        let request = {
+            let editor = self.alias_editor.borrow();
+            let Some(editor) = editor.as_ref() else {
+                return;
+            };
+            if confirm_release && editor.release.is_empty() {
+                return;
+            }
+            Manage::SetAliases {
+                id: editor.id.clone(),
+                text: app.get_alias_text().to_string(),
+                release: if confirm_release {
+                    editor.release.clone()
+                } else {
+                    vec![]
+                },
+            }
+        };
+        if request_management(&app, &self.runtime.borrow(), request) {
+            app.set_alias_busy(true);
+        } else {
+            app.set_alias_notice("其他操作正在进行，请稍后重试。".into());
+        }
+    }
+
+    fn aliases_saved(self: &Rc<Self>, app: &AppWindow, result: velo_slint::core::Result<String>) {
+        app.set_management_busy(false);
+        app.set_alias_busy(false);
+        match result {
+            Ok(message) => {
+                self.render_with_selection(true, true);
+                self.close_alias_editor(app);
+                app.set_selection_notice(message.into());
+            }
+            Err(error) => {
+                use std::error::Error as _;
+                let reason = error.source();
+                let message = match reason
+                    .and_then(|reason| reason.downcast_ref::<AliasSaveError>())
+                {
+                    Some(AliasSaveError::RefreshFailed) => {
+                        self.close_alias_editor(app);
+                        app.set_selection_notice("别名已保存，列表刷新失败。请稍后重试。".into());
+                        return;
+                    }
+                    Some(AliasSaveError::Stale(bindings)) => {
+                        if let Some(editor) = self.alias_editor.borrow_mut().as_mut() {
+                            editor.release.clone_from(bindings);
+                        }
+                        app.set_alias_needs_release(true);
+                        let aliases = bindings
+                            .iter()
+                            .map(|binding| binding.alias.as_str())
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        format!("「{aliases}」仍绑定到当前找不到的项目。")
+                    }
+                    Some(reason) => reason.to_string(),
+                    None => reason
+                        .and_then(|reason| reason.downcast_ref::<AliasError>())
+                        .map_or_else(
+                            || "别名未保存，请检查数据目录权限后重试。".into(),
+                            ToString::to_string,
+                        ),
+                };
+                app.set_alias_notice(message.into());
+            }
         }
     }
 
@@ -1360,7 +2215,11 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        if !app.get_presented() || app.get_native_dialog_active() || app.get_management_busy() {
+        if self.picking.borrow().is_some()
+            || !app.get_presented()
+            || app.get_native_dialog_active()
+            || app.get_management_busy()
+        {
             return;
         }
         let runtime = self.runtime.borrow();
@@ -1406,6 +2265,7 @@ impl Controller {
         let mut requested = Vec::new();
         let mut protected = BTreeSet::new();
         let scale = app.window().scale_factor();
+        let allow_icon_load = self.picking.borrow().is_none();
         for (group, model) in [
             app.get_pinned_items(),
             app.get_frequent_items(),
@@ -1442,7 +2302,9 @@ impl Controller {
                             if let Some(image) = self.images.borrow_mut().get(target.key()) {
                                 return Some(image);
                             }
-                            if first {
+                            // Browsing a draft may reuse loaded icons. Skip cache
+                            // misses here because the loader persists extracted icons.
+                            if first && allow_icon_load {
                                 requested.push(target);
                             }
                             None
@@ -1522,50 +2384,61 @@ fn refresh_home(
 }
 
 fn launcher_model(items: &[Arc<AppItem>]) -> ModelRc<LauncherItem> {
+    launcher_model_with(items, |_, _| {})
+}
+
+fn launcher_model_with(
+    items: &[Arc<AppItem>],
+    decorate: impl Fn(&AppItem, &mut LauncherItem),
+) -> ModelRc<LauncherItem> {
     Rc::new(VecModel::from(
         items
             .iter()
-            .map(|item| LauncherItem {
-                id: item.id.as_str().into(),
-                name: item.name.as_str().into(),
-                subtitle: if item.is_launch_group() {
-                    item.description.as_str()
-                } else {
-                    item.path.as_str()
-                }
-                .into(),
-                fallback: item
-                    .name
-                    .chars()
-                    .next()
-                    .unwrap_or('?')
-                    .to_uppercase()
-                    .to_string()
-                    .into(),
-                pinned: item.pinned,
-                system: item.source == "System",
-                icon_key: if item.is_folder() {
-                    "folder"
-                } else if item.is_launch_group() {
-                    "apps"
-                } else if item.source == "System" {
-                    match item.id.as_str() {
-                        "system:empty-recycle-bin" => "delete",
-                        "system:shutdown" => "power",
-                        "system:restart" => "refresh",
-                        "system:lock" => "lock",
-                        "system:calculator" => "calculator",
-                        "system:explorer" => "folder",
-                        "system:terminal" => "terminal",
-                        "system:devices" | "system:taskmanager" => "monitor",
-                        "system:apps" => "apps",
-                        _ => "settings",
+            .map(|item| {
+                let mut row = LauncherItem {
+                    id: item.id.as_str().into(),
+                    name: item.name.as_str().into(),
+                    subtitle: if item.is_launch_group() {
+                        item.description.as_str()
+                    } else {
+                        item.path.as_str()
                     }
-                } else {
-                    ""
-                }
-                .into(),
-                ..LauncherItem::default()
+                    .into(),
+                    fallback: item
+                        .name
+                        .chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_uppercase()
+                        .to_string()
+                        .into(),
+                    pinned: item.pinned,
+                    system: item.source == "System",
+                    icon_key: if item.is_folder() {
+                        "folder"
+                    } else if item.is_launch_group() {
+                        "apps"
+                    } else if item.source == "System" {
+                        match item.id.as_str() {
+                            "system:empty-recycle-bin" => "delete",
+                            "system:shutdown" => "power",
+                            "system:restart" => "refresh",
+                            "system:lock" => "lock",
+                            "system:calculator" => "calculator",
+                            "system:explorer" => "folder",
+                            "system:terminal" => "terminal",
+                            "system:devices" | "system:taskmanager" => "monitor",
+                            "system:apps" => "apps",
+                            _ => "settings",
+                        }
+                    } else {
+                        ""
+                    }
+                    .into(),
+                    ..LauncherItem::default()
+                };
+                decorate(item, &mut row);
+                row
             })
             .collect::<Vec<_>>(),
     ))
@@ -1604,4 +2477,29 @@ pub(crate) fn owner(app: &AppWindow) -> Option<isize> {
             _ => None,
         })
         .flatten()
+}
+
+fn switch_notice(result: LaunchOutcome) -> Option<&'static str> {
+    match result {
+        LaunchOutcome::Failed(error) => Some(error.message()),
+        LaunchOutcome::NeedsChoice(reason) => Some(match reason {
+            Outcome::Absent => "应用已退出",
+            Outcome::Multiple => "有多个窗口，请手动选择",
+            Outcome::RunningWithoutWindow => "应用正在运行，没有可切回的窗口",
+            Outcome::Unknown => "无法确认应用的运行状态，请手动选择",
+            Outcome::Changed | Outcome::Unsupported => "应用或快捷方式已变化，请刷新后重试",
+            Outcome::Denied => "Windows 拒绝切回，请手动切换窗口",
+            Outcome::TimedOut => "切回超时，请检查应用窗口",
+            Outcome::Cancelled | Outcome::Switched => return None,
+        }),
+        _ => None,
+    }
+}
+
+fn group_foreground(app: &AppWindow) -> bool {
+    app.get_presented()
+        && owner(app).is_some_and(|hwnd| {
+            let window = NativeWindow::new(hwnd);
+            window.visible() && window.active()
+        })
 }

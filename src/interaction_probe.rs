@@ -7,9 +7,10 @@ use std::task::Poll;
 use std::time::Duration;
 
 use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use slint::{ComponentHandle, LogicalPosition, Model, VecModel};
 
-use crate::{AppWindow, confirmations};
+use crate::{AppWindow, LauncherItem, confirmations, ui::NumberShortcuts};
 
 fn press(app: &AppWindow, text: impl Into<slint::SharedString>) {
     let text = text.into();
@@ -46,7 +47,10 @@ pub(crate) fn click(app: &AppWindow, x: f32, y: f32) {
     }
 }
 
-pub async fn run(app: &AppWindow, confirmations: &confirmations::Controller) -> Result<(), String> {
+pub async fn run(
+    app: &AppWindow,
+    confirmations: &Rc<confirmations::Controller>,
+) -> Result<(), String> {
     app.set_reduce_motion(true);
     app.invoke_clear_input();
     check(app.get_input_has_focus(), "initial_component_focus")?;
@@ -218,8 +222,199 @@ pub async fn run(app: &AppWindow, confirmations: &confirmations::Controller) -> 
         "unicode_query_normalization",
     )?;
     check_confirmation(app, confirmations)?;
+    check_number_shortcuts(app, confirmations)?;
     app.invoke_clear_input();
     check_pinned_drag(app).await?;
+    Ok(())
+}
+
+fn check_number_shortcuts(
+    app: &AppWindow,
+    confirmations: &Rc<confirmations::Controller>,
+) -> Result<(), String> {
+    let state = NumberShortcuts::default();
+    let was_focused = app.get_native_focused();
+    app.set_native_focused(true);
+    app.invoke_clear_input();
+    press(app, "code");
+    let rows: Vec<_> = (1..=20)
+        .map(|number| LauncherItem {
+            id: format!("number-{number}").into(),
+            name: format!("Number {number}").into(),
+            system: number == 2,
+            ..Default::default()
+        })
+        .collect();
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let invoked = chosen.clone();
+    let confirmations = confirmations.clone();
+    app.on_item_chosen(move |id| {
+        if id == "number-2" {
+            confirmations.show(
+                confirmations::question("执行系统操作？", "", "执行", "open"),
+                false,
+                |_| {},
+            );
+        }
+        invoked.borrow_mut().push(id);
+    });
+    let arm = || {
+        state.modifiers(app, ModifiersState::empty());
+        state.modifiers(app, ModifiersState::CONTROL);
+    };
+    let number = |key, repeat| state.press(app, PhysicalKey::Code(key), repeat);
+
+    for grid in [false, true] {
+        app.set_grid_results(grid);
+        for count in [1, 8, 9, 20] {
+            app.set_result_items(Rc::new(VecModel::from(rows[..count].to_vec())).into());
+            app.set_selected_id("".into());
+            chosen.borrow_mut().clear();
+            arm();
+            check(
+                app.get_ctrl_numbers_visible()
+                    && !number(KeyCode::Numpad1, false)
+                    && !number(KeyCode::Digit0, false)
+                    && !number(KeyCode::Digit1, true)
+                    && app.get_selected_id().is_empty()
+                    && (count >= 9 || !number(KeyCode::Digit9, false)),
+                "ctrl_numbers_ignore_numpad_zero_repeat_and_out_of_range",
+            )?;
+            let (key, target) = if count < 9 {
+                (KeyCode::Digit1, "number-1")
+            } else {
+                (KeyCode::Digit9, "number-9")
+            };
+            check(
+                number(key, false)
+                    && app.get_selected_id() == target
+                    && !app.get_ctrl_numbers_visible()
+                    && !number(KeyCode::Digit1, false)
+                    && chosen.borrow().as_slice() == [target],
+                "ctrl_numbers_dispatch_once_in_list_and_grid",
+            )?;
+        }
+    }
+
+    chosen.borrow_mut().clear();
+    arm();
+    let mut reordered = rows.clone();
+    reordered.swap(0, 1);
+    app.set_result_items(Rc::new(VecModel::from(reordered)).into());
+    state.revalidate(app);
+    check(
+        !app.get_ctrl_numbers_visible() && !number(KeyCode::Digit1, false),
+        "ctrl_numbers_invalidate_when_results_reorder",
+    )?;
+    state.modifiers(app, ModifiersState::CONTROL);
+    check(
+        !app.get_ctrl_numbers_visible() && chosen.borrow().is_empty(),
+        "ctrl_numbers_require_release_after_stale_snapshot",
+    )?;
+    app.set_result_items(Rc::new(VecModel::from(rows)).into());
+    arm();
+    let original_query = app.get_input_text();
+    app.set_input_text("changed fixture query".into());
+    state.revalidate(app);
+    check(
+        !app.get_ctrl_numbers_visible() && !number(KeyCode::Digit1, false),
+        "ctrl_numbers_invalidate_when_query_changes",
+    )?;
+    app.set_input_text(original_query);
+    arm();
+    app.set_grid_results(false);
+    state.revalidate(app);
+    check(
+        !app.get_ctrl_numbers_visible() && !number(KeyCode::Digit1, false),
+        "ctrl_numbers_invalidate_on_layout_switch",
+    )?;
+
+    for (set_blocked, value, label) in [
+        (
+            AppWindow::set_native_composing as fn(&AppWindow, bool),
+            true,
+            "ctrl_numbers_block_ime",
+        ),
+        (
+            AppWindow::set_picking_members,
+            true,
+            "ctrl_numbers_block_picking",
+        ),
+        (
+            AppWindow::set_file_mode,
+            true,
+            "ctrl_numbers_block_file_mode",
+        ),
+        (
+            AppWindow::set_presented,
+            false,
+            "ctrl_numbers_block_hidden_window",
+        ),
+        (
+            AppWindow::set_workspace_recording,
+            true,
+            "ctrl_numbers_block_workspace_recording",
+        ),
+        (
+            AppWindow::set_native_dialog_active,
+            true,
+            "ctrl_numbers_block_native_dialog",
+        ),
+    ] {
+        arm();
+        check(
+            app.get_ctrl_numbers_visible(),
+            "ctrl_numbers_armed_before_block",
+        )?;
+        set_blocked(app, value);
+        state.revalidate(app);
+        check(
+            !app.get_ctrl_numbers_visible() && !number(KeyCode::Digit1, false),
+            label,
+        )?;
+        set_blocked(app, !value);
+    }
+    arm();
+    app.set_native_focused(false);
+    state.invalidate(app);
+    check(
+        !app.get_ctrl_numbers_visible() && !number(KeyCode::Digit1, false),
+        "ctrl_numbers_clear_on_focus_loss",
+    )?;
+    app.set_native_focused(true);
+    arm();
+    check(
+        [
+            KeyCode::KeyA,
+            KeyCode::KeyC,
+            KeyCode::KeyV,
+            KeyCode::KeyX,
+            KeyCode::KeyZ,
+            KeyCode::KeyY,
+        ]
+        .into_iter()
+        .all(|key| !number(key, false)),
+        "ctrl_numbers_ignore_text_editing_keys",
+    )?;
+    check(
+        number(KeyCode::Digit2, false)
+            && app.get_selected_id() == "number-2"
+            && chosen.borrow().is_empty()
+            && !app.get_confirmation_open(),
+        "ctrl_numbers_only_select_system_entry",
+    )?;
+    state.modifiers(app, ModifiersState::empty());
+    press(app, Key::Return);
+    check(
+        chosen.borrow().as_slice() == ["number-2"] && app.get_confirmation_open(),
+        "ctrl_numbers_system_entry_uses_normal_enter_confirmation",
+    )?;
+    press(app, Key::Escape);
+    check(
+        !app.get_confirmation_open() && app.get_input_has_focus(),
+        "ctrl_numbers_system_confirmation_restores_search",
+    )?;
+    app.set_native_focused(was_focused);
     Ok(())
 }
 

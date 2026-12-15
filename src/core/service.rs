@@ -20,6 +20,8 @@ use super::indexer::{self, Generation, Ticket};
 use super::launch::Action;
 use super::launch_groups::{self, Collection, DraftTicket, Group};
 use super::model::AppItem;
+use super::normalize::normalize;
+use super::search_aliases::SearchAliases;
 use super::storage;
 use super::system_tools::{Prompt as SystemPrompt, needs_confirmation};
 use super::workspace::{
@@ -32,6 +34,7 @@ use crate::platform::windows::{
     group_launch, hotkey, http, icons as native_icons,
     instance::Identity,
     launch, preferences, shell, system_tools, updater,
+    window_switch::{self, Outcome, SwitchTicket},
     workspace::Foreground,
     workspace_actions,
 };
@@ -84,6 +87,10 @@ pub enum Event {
         ticket: DraftTicket,
         result: Result<String>,
     },
+    GroupSaved {
+        request_id: u64,
+        result: Result<GroupSave>,
+    },
     GroupRun(Box<Report>),
     Snapshot(Arc<Snapshot>),
     Status {
@@ -96,12 +103,14 @@ pub enum Event {
     },
     SystemPrompt(SystemPrompt),
     GroupElevationPrompt {
+        run_id: u64,
         name: String,
         members: Vec<String>,
     },
     Launched {
         id: String,
-        result: std::result::Result<(), launch::Failure>,
+        intent: LaunchIntent,
+        result: LaunchOutcome,
         history_saved: bool,
     },
     Managed {
@@ -152,24 +161,76 @@ pub enum InstallProgress {
     Download(update::DownloadProgress),
     PreparingInstaller,
 }
+
+#[derive(Debug)]
+pub enum GroupSave {
+    // Each successful replacement owns a new collection, even for an edit
+    // whose contents happen to be identical to the previous snapshot.
+    Published(Arc<Collection>),
+    RefreshFailed,
+}
+
 pub enum Manage {
-    SaveGroup(Group),
     DeleteGroup(String),
-    Save(Config),
+    Save(Box<Config>),
     SaveWorkspace(Box<WorkspaceConfig>),
     Pin(String, bool),
-    MovePin { id: String, target: String },
+    MovePin {
+        id: String,
+        target: String,
+    },
     DismissFrequent(String),
     SetFolderPinned(PathBuf, bool),
+    SetAliases {
+        id: String,
+        text: String,
+        release: Vec<StaleAlias>,
+    },
     Import(Vec<PathBuf>),
     Delete(String),
     Backup,
     OpenBackups(isize),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaleAlias {
+    pub alias: String,
+    pub id: String,
+}
+
+#[derive(Debug)]
+pub enum AliasSaveError {
+    TargetMissing,
+    GroupsUnavailable,
+    Occupied { alias: String, name: String },
+    Stale(Vec<StaleAlias>),
+    RefreshFailed,
+}
+
+impl std::fmt::Display for AliasSaveError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TargetMissing => formatter.write_str("项目已失效，请重新选择应用。"),
+            Self::GroupsUnavailable => formatter
+                .write_str("启动组合无法读取。可以清空已有别名，请先恢复组合文件再添加别名。"),
+            Self::Occupied { alias, name } => {
+                write!(formatter, "「{alias}」已用于「{name}」，请换一个别名。")
+            }
+            Self::Stale(_) => formatter.write_str("这些别名仍绑定到当前找不到的项目。"),
+            Self::RefreshFailed => formatter.write_str("别名已保存，列表刷新失败。请稍后重试。"),
+        }
+    }
+}
+
+impl std::error::Error for AliasSaveError {}
 enum Work {
     TelemetryPreview,
     MenuAvailability(u64, Arc<AppItem>),
     GroupDetection(DraftTicket, PathBuf),
+    SaveGroup {
+        request_id: u64,
+        group: Group,
+    },
     Group {
         id: String,
         only: Vec<String>,
@@ -362,7 +423,70 @@ impl Shared {
     }
 }
 
+pub enum LaunchIntent {
+    LaunchNormally,
+    PreferExisting(Arc<SwitchTicket>),
+    ActivateOnly {
+        ticket: Arc<SwitchTicket>,
+        run_id: u64,
+        group_id: String,
+    },
+}
+
+impl LaunchIntent {
+    pub fn ticket(&self) -> Option<&Arc<SwitchTicket>> {
+        match self {
+            Self::LaunchNormally => None,
+            Self::PreferExisting(ticket) | Self::ActivateOnly { ticket, .. } => Some(ticket),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchOutcome {
+    Submitted,
+    Switched,
+    NeedsChoice(Outcome),
+    Cancelled,
+    Failed(launch::Failure),
+}
+
+impl LaunchOutcome {
+    pub fn succeeded(self) -> bool {
+        matches!(self, Self::Switched | Self::Submitted)
+    }
+}
+
+impl Snapshot {
+    pub fn switch_member(&self, group_id: &str, app_id: &str) -> Option<&launch_groups::Member> {
+        let group = self
+            .groups
+            .groups
+            .iter()
+            .find(|g| self.groups_available && g.id == group_id)?;
+        let member = group.members.iter().find(|m| m.app_id == app_id)?;
+        window_switch::supported(self.catalog.item(app_id)?, Some(member)).then_some(member)
+    }
+}
+
+// Only the serial action worker owns this bounded list. An old result row
+// cannot authorize a new target, even if a shortcut keeps its application ID.
+struct ReportTargets {
+    run_id: u64,
+    group_id: String,
+    items: Vec<Arc<AppItem>>,
+}
+
+impl ReportTargets {
+    fn accepts(&self, run_id: u64, group_id: &str, ticket: &SwitchTicket) -> bool {
+        self.run_id == run_id
+            && self.group_id == group_id
+            && self.items.iter().any(|item| ticket.matches(item))
+    }
+}
+
 struct LaunchRequest {
+    intent: LaunchIntent,
     id: String,
     query: String,
     action: Action,
@@ -503,6 +627,7 @@ impl Runtime {
             std::thread::Builder::new()
                 .name("velo-shell-actions".into())
                 .spawn(move || {
+                    let mut last_report = None;
                     while let Ok(request) = launches.recv() {
                         if action_state.stopping.load(Ordering::Acquire) {
                             break;
@@ -544,6 +669,10 @@ impl Runtime {
                                 })();
                                 action_state.event(Event::GroupDetection { ticket, result });
                             }
+                            Work::SaveGroup { request_id, group } => {
+                                let result = save_group(&action_state, group);
+                                action_state.event(Event::GroupSaved { request_id, result });
+                            }
                             Work::Group {
                                 id,
                                 only,
@@ -551,12 +680,19 @@ impl Runtime {
                                 owner,
                                 run_id,
                             } => {
-                                run_group(&action_state, &id, &only, force, owner, run_id);
+                                last_report =
+                                    run_group(&action_state, &id, &only, force, owner, run_id);
                             }
                             Work::Launch(request, interactive) => {
-                                let result = run_action(&action_state, &request, interactive);
+                                let result = run_action(
+                                    &action_state,
+                                    &request,
+                                    interactive,
+                                    last_report.as_ref(),
+                                );
                                 action_state.event(Event::Launched {
                                     id: request.id,
+                                    intent: request.intent,
                                     result: result.0,
                                     history_saved: result.1,
                                 });
@@ -596,7 +732,6 @@ impl Runtime {
                             }
                             Work::Manage(request) => {
                                 let kind = match request {
-                                    Manage::SaveGroup(_) => "group_save",
                                     Manage::DeleteGroup(_) => "group_delete",
                                     Manage::Save(_) => "settings",
                                     Manage::SaveWorkspace(_) => "workspace",
@@ -607,6 +742,7 @@ impl Runtime {
                                     }
                                     Manage::Pin(..) | Manage::SetFolderPinned(..) => "pin",
                                     Manage::MovePin { .. } => "reorder_pin",
+                                    Manage::SetAliases { .. } => "search_aliases",
                                     Manage::DismissFrequent(_) => "dismiss_frequent",
                                     Manage::Backup => "backup",
                                     Manage::OpenBackups(_) => "open_backups",
@@ -750,6 +886,7 @@ impl Runtime {
                 Event::Launched { .. }
                     | Event::Managed { .. }
                     | Event::GroupDetection { .. }
+                    | Event::GroupSaved { .. }
                     | Event::FileOpened { .. }
                     | Event::FileUtility { .. }
                     | Event::WorkspaceFinished { .. }
@@ -760,7 +897,14 @@ impl Runtime {
         drained
     }
     pub fn launch(&self, id: String, query: String, action: Action, owner: isize) -> bool {
-        self.queue_launch(id, query, action, owner, false)
+        self.queue_launch(
+            id,
+            query,
+            action,
+            owner,
+            false,
+            LaunchIntent::LaunchNormally,
+        )
     }
     pub fn launch_interactive(
         &self,
@@ -768,8 +912,9 @@ impl Runtime {
         query: String,
         action: Action,
         owner: isize,
+        intent: LaunchIntent,
     ) -> bool {
-        self.queue_launch(id, query, action, owner, true)
+        self.queue_launch(id, query, action, owner, true, intent)
     }
     fn queue_launch(
         &self,
@@ -778,9 +923,11 @@ impl Runtime {
         action: Action,
         owner: isize,
         interactive: bool,
+        intent: LaunchIntent,
     ) -> bool {
         self.group_work(Work::Launch(
             LaunchRequest {
+                intent,
                 id,
                 query,
                 action,
@@ -802,6 +949,9 @@ impl Runtime {
             || self.action_busy.swap(true, Ordering::AcqRel)
         {
             return false;
+        }
+        if matches!(work, Work::Group { .. }) {
+            self.shared.group_cancelled.store(false, Ordering::Release);
         }
         if self
             .actions
@@ -905,11 +1055,7 @@ impl Runtime {
         only: Vec<String>,
         force: Option<String>,
         owner: isize,
-    ) -> bool {
-        if self.action_busy.load(Ordering::Acquire) {
-            return false;
-        }
-        self.shared.group_cancelled.store(false, Ordering::Release);
+    ) -> Option<u64> {
         let run_id = self.shared.group_run_id.fetch_add(1, Ordering::Relaxed) + 1;
         self.group_work(Work::Group {
             id,
@@ -918,6 +1064,7 @@ impl Runtime {
             owner,
             run_id,
         })
+        .then_some(run_id)
     }
     pub fn cancel_group(&self) {
         self.shared.group_cancelled.store(true, Ordering::Release);
@@ -930,22 +1077,12 @@ impl Runtime {
             .is_some_and(|snapshot| snapshot.library.has_pin(id) || snapshot.groups.is_pinned(id))
     }
 
+    pub fn save_group(&self, request_id: u64, group: Group) -> bool {
+        self.group_work(Work::SaveGroup { request_id, group })
+    }
+
     pub fn manage(&self, request: Manage) -> bool {
-        if self.shared.stopping.load(Ordering::Acquire)
-            || self.update_busy.load(Ordering::Acquire)
-            || self.action_busy.swap(true, Ordering::AcqRel)
-        {
-            return false;
-        }
-        if self
-            .actions
-            .as_ref()
-            .is_some_and(|sender| sender.try_send(Work::Manage(request)).is_ok())
-        {
-            return true;
-        }
-        self.action_busy.store(false, Ordering::Release);
-        false
+        self.group_work(Work::Manage(request))
     }
     pub fn telemetry_isolated(&self) -> bool {
         telemetry::isolated(&self.shared.directory, self.shared.identity())
@@ -1064,6 +1201,181 @@ impl Drop for HotkeyReservation<'_> {
     }
 }
 
+fn save_group(shared: &Shared, group: Group) -> Result<GroupSave> {
+    save_group_with_publish(shared, group, |cache| shared.publish(cache))
+}
+
+fn save_group_with_publish(
+    shared: &Shared,
+    group: Group,
+    publish: impl Fn(Arc<IndexCache>) -> Result<()>,
+) -> Result<GroupSave> {
+    let _commit = shared
+        .commit
+        .lock()
+        .map_err(|_| DataError::new("commit launch group", "poisoned lock"))?;
+    let snapshot = shared
+        .snapshot()?
+        .ok_or_else(|| DataError::new("save launch group", "not initialized"))?;
+    let groups = shared
+        .groups
+        .get()
+        .ok_or_else(|| DataError::new("save launch group", "groups unavailable"))?;
+    let library = shared
+        .store
+        .get()
+        .ok_or_else(|| DataError::new("save launch group", "not initialized"))?
+        .library
+        .snapshot()?;
+    let committed = groups.update(|current| {
+        let previous = current
+            .groups
+            .iter()
+            .find(|existing| existing.id == group.id);
+        if let Ok(aliases) = SearchAliases::read(&library) {
+            let existing = previous
+                .map(group_terms)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            for term in group_terms(&group).filter(|term| !existing.contains(term)) {
+                if let Some(id) = manual_alias_owners(&aliases, &term).next() {
+                    let name = snapshot
+                        .catalog
+                        .item(id)
+                        .map_or("当前找不到的应用", |item| &item.name);
+                    return Err(DataError::new(
+                        "validate launch group against search aliases",
+                        AliasSaveError::Occupied {
+                            alias: term.clone(),
+                            name: name.into(),
+                        },
+                    ));
+                }
+            }
+        }
+        if group.members.iter().any(|member| {
+            !previous.is_some_and(|existing| {
+                existing
+                    .members
+                    .iter()
+                    .any(|old| old.app_id == member.app_id)
+            }) && snapshot.catalog.group_candidate(&member.app_id).is_none()
+        }) {
+            return Err(DataError::new(
+                "validate launch group member",
+                "new member no longer available",
+            ));
+        }
+        current.with_group(group)
+    })?;
+    match publish(snapshot.cache.clone()) {
+        Ok(()) => return Ok(GroupSave::Published(committed)),
+        Err(error) => eprintln!(
+            "event=group_save_publish_failed operation={}",
+            error.operation
+        ),
+    }
+
+    // A replacement already reached disk. Check it and try to refresh the list
+    // without writing again or granting this request permission to launch.
+    let on_disk = storage::read::<Collection>(&shared.directory.join("launch-groups.json"));
+    if on_disk.is_ok_and(|value| value == *committed)
+        && let Err(error) = publish(snapshot.cache.clone())
+    {
+        eprintln!(
+            "event=group_save_refresh_failed operation={}",
+            error.operation
+        );
+    }
+    Ok(GroupSave::RefreshFailed)
+}
+
+fn group_terms(group: &Group) -> impl Iterator<Item = String> {
+    std::iter::once(&group.name)
+        .chain(&group.aliases)
+        .map(|term| normalize(term))
+}
+
+fn manual_alias_owners<'a>(
+    aliases: &'a SearchAliases,
+    normalized: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    aliases.by_id.iter().filter_map(move |(id, names)| {
+        names
+            .iter()
+            .any(|name| normalize(name) == normalized)
+            .then_some(id.as_str())
+    })
+}
+
+fn set_search_aliases(
+    library: &ApplicationLibrary,
+    snapshot: &Snapshot,
+    id: &str,
+    names: Vec<String>,
+    release: &[StaleAlias],
+) -> Result<ApplicationLibrary> {
+    let error = |reason| DataError::new("set search aliases", reason);
+    if !snapshot.catalog.alias_eligible(id) {
+        return Err(error(AliasSaveError::TargetMissing));
+    }
+    let mut aliases = SearchAliases::read(library)
+        .map_err(|reason| DataError::new("read search aliases", reason))?;
+    let previous = aliases.by_id.get(id);
+    let mut stale = Vec::new();
+    for name in &names {
+        let term = normalize(name);
+        if previous.is_some_and(|previous| previous.iter().any(|alias| normalize(alias) == term)) {
+            continue;
+        }
+        if !snapshot.groups_available {
+            return Err(error(AliasSaveError::GroupsUnavailable));
+        }
+        if let Some(owner) = snapshot.catalog.reserved_alias_owner(&term) {
+            return Err(error(AliasSaveError::Occupied {
+                alias: name.clone(),
+                name: owner.into(),
+            }));
+        }
+        for other in manual_alias_owners(&aliases, &term).filter(|other| *other != id) {
+            if let Some(item) = snapshot
+                .catalog
+                .item(other)
+                .filter(|_| snapshot.catalog.alias_eligible(other))
+            {
+                return Err(error(AliasSaveError::Occupied {
+                    alias: name.clone(),
+                    name: item.name.clone(),
+                }));
+            }
+            stale.push(StaleAlias {
+                alias: term.clone(),
+                id: other.into(),
+            });
+        }
+    }
+    if stale.iter().any(|binding| !release.contains(binding)) {
+        return Err(error(AliasSaveError::Stale(stale)));
+    }
+    for binding in stale {
+        if let Some(names) = aliases.by_id.get_mut(&binding.id) {
+            names.retain(|name| normalize(name) != binding.alias);
+            if names.is_empty() {
+                aliases.by_id.remove(&binding.id);
+            }
+        }
+    }
+    if names.is_empty() {
+        aliases.by_id.remove(id);
+    } else {
+        aliases.by_id.insert(id.to_owned(), names);
+    }
+    let mut next = library.clone();
+    aliases.write(&mut next)?;
+    Ok(next)
+}
+
 fn manage(shared: &Shared, request: Manage) -> Result<String> {
     let _commit = shared
         .commit
@@ -1077,14 +1389,6 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
         .snapshot()?
         .ok_or_else(|| DataError::new("commit application change", "not initialized"))?;
     let message = match request {
-        Manage::SaveGroup(group) => {
-            shared
-                .groups
-                .get()
-                .ok_or_else(|| DataError::new("save launch group", "groups unavailable"))?
-                .update(|current| current.with_group(group))?;
-            "启动组合已保存".into()
-        }
         Manage::DeleteGroup(id) => {
             shared
                 .groups
@@ -1127,7 +1431,7 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 } else {
                     config.unknown.remove(WORKSPACE_KEY);
                 }
-                Ok(config)
+                Ok(*config)
             }) {
                 if let Some(startup) = &mut startup {
                     startup.rollback()?;
@@ -1232,6 +1536,21 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 "已取消固定文件夹"
             }
             .into()
+        }
+        Manage::SetAliases { id, text, release } => {
+            let names = SearchAliases::parse(&text)
+                .map_err(|error| DataError::new("validate search aliases", error))?;
+            store
+                .library
+                .update(|library| set_search_aliases(library, &snapshot, &id, names, &release))?;
+            shared.publish(snapshot.cache.clone()).map_err(|error| {
+                eprintln!(
+                    "event=alias_save_publish_failed operation={}",
+                    error.operation
+                );
+                DataError::new("publish search aliases", AliasSaveError::RefreshFailed)
+            })?;
+            return Ok("搜索别名已保存".into());
         }
         Manage::Import(paths) => {
             let apartment = shell::Apartment::new()?;
@@ -1648,7 +1967,8 @@ fn run_group(
     force: Option<String>,
     owner: isize,
     run_id: u64,
-) {
+) -> Option<ReportTargets> {
+    let whole_group = only.is_empty() && force.is_none();
     let snapshot = shared.snapshot().ok().flatten();
     let group = snapshot
         .as_ref()
@@ -1662,8 +1982,9 @@ fn run_group(
             entries: Vec::new(),
             done: true,
             history_saved: true,
+            whole_group,
         })));
-        return;
+        return None;
     };
     if !only.is_empty() {
         group.members.retain(|member| only.contains(&member.app_id));
@@ -1681,7 +2002,6 @@ fn run_group(
             })
         })
         .collect();
-    let full_run = only.is_empty() && force.is_none();
     let mut report = group_launch::run(
         group_launch::Request {
             group,
@@ -1689,6 +2009,7 @@ fn run_group(
             run_id,
             owner,
             force,
+            whole_group,
         },
         &shared.pending_groups,
         &shared.stopping,
@@ -1697,6 +2018,7 @@ fn run_group(
         |name, members| {
             shared
                 .confirm_launch(Event::GroupElevationPrompt {
+                    run_id,
                     name: name.into(),
                     members,
                 })
@@ -1704,7 +2026,7 @@ fn run_group(
         },
     );
     let history_saved = {
-        let mut ids = report.history_ids(full_run).peekable();
+        let mut ids = report.history_ids().peekable();
         ids.peek().is_none()
             || (|| -> Result<()> {
                 let _commit = shared
@@ -1726,14 +2048,29 @@ fn run_group(
             .is_ok()
     };
     report.history_saved = history_saved;
+    let targets = snapshot.map(|snapshot| ReportTargets {
+        run_id,
+        group_id: id.into(),
+        items: report
+            .entries
+            .iter()
+            .filter(|entry| report.done && entry.state == super::group_run::State::AlreadyRunning)
+            .filter_map(|entry| {
+                snapshot.switch_member(id, &entry.app_id)?;
+                snapshot.catalog.item(&entry.app_id).cloned()
+            })
+            .collect(),
+    });
     shared.event(Event::GroupRun(Box::new(report)));
+    targets
 }
 
 fn run_action(
     shared: &Shared,
     request: &LaunchRequest,
     interactive: bool,
-) -> (std::result::Result<(), launch::Failure>, bool) {
+    last_report: Option<&ReportTargets>,
+) -> (LaunchOutcome, bool) {
     let result = (|| {
         let snapshot = shared
             .snapshot()
@@ -1745,14 +2082,90 @@ fn run_action(
             .item(&request.id)
             .ok_or(launch::Failure::Unavailable)?;
         let apartment = shell::Apartment::new().map_err(|_| launch::Failure::Shell)?;
-        if interactive && request.action == Action::Launch && needs_confirmation(item) {
-            return system_tools::action(request.owner, item, |prompt| {
-                shared.confirm_system_action(prompt)
-            });
+        let mut member = None;
+        if let Some(ticket) = request.intent.ticket() {
+            if !interactive || request.action != Action::Launch || !ticket.matches(item) {
+                return Ok(LaunchOutcome::NeedsChoice(Outcome::Changed));
+            }
+            match &request.intent {
+                LaunchIntent::ActivateOnly {
+                    run_id, group_id, ..
+                } => {
+                    if !last_report.is_some_and(|report| report.accepts(*run_id, group_id, ticket))
+                    {
+                        return Ok(LaunchOutcome::Cancelled);
+                    }
+                    member = Some(
+                        snapshot
+                            .switch_member(group_id, &request.id)
+                            .ok_or(launch::Failure::Unavailable)?,
+                    );
+                }
+                LaunchIntent::PreferExisting(_) if !snapshot.config.prefer_existing_window => {
+                    return Ok(LaunchOutcome::Cancelled);
+                }
+                _ => {}
+            }
         }
-        launch::execute(&apartment, request.owner, item, request.action)
-    })();
+        Ok(dispatch_launch(
+            &request.intent,
+            |ticket| {
+                window_switch::switch(
+                    &apartment,
+                    request.owner,
+                    item,
+                    member,
+                    ticket,
+                    &shared.stopping,
+                )
+                .outcome
+            },
+            || {
+                if shared.stopping.load(Ordering::Acquire)
+                    || request
+                        .intent
+                        .ticket()
+                        .is_some_and(|ticket| !ticket.can_submit(request.owner))
+                {
+                    return Err(launch::Failure::Cancelled);
+                }
+                if interactive && request.action == Action::Launch && needs_confirmation(item) {
+                    return system_tools::action(request.owner, item, |prompt| {
+                        shared.confirm_system_action(prompt)
+                    });
+                }
+                launch::execute(&apartment, request.owner, item, request.action)
+            },
+        ))
+    })()
+    .unwrap_or_else(LaunchOutcome::Failed);
     finish_action(shared, request, result)
+}
+
+fn dispatch_launch(
+    intent: &LaunchIntent,
+    probe: impl FnOnce(&SwitchTicket) -> Outcome,
+    submit: impl FnOnce() -> std::result::Result<(), launch::Failure>,
+) -> LaunchOutcome {
+    if let Some(ticket) = intent.ticket() {
+        if ticket.cancelled() {
+            return LaunchOutcome::Cancelled;
+        }
+        let outcome = probe(ticket);
+        if ticket.cancelled() || outcome == Outcome::Cancelled {
+            return LaunchOutcome::Cancelled;
+        }
+        match outcome {
+            Outcome::Switched => return LaunchOutcome::Switched,
+            Outcome::Absent if matches!(intent, LaunchIntent::PreferExisting(_)) => {}
+            other => return LaunchOutcome::NeedsChoice(other),
+        }
+    }
+    match submit() {
+        Ok(()) => LaunchOutcome::Submitted,
+        Err(launch::Failure::Cancelled) => LaunchOutcome::Cancelled,
+        Err(error) => LaunchOutcome::Failed(error),
+    }
 }
 
 fn run_workspace(
@@ -1782,9 +2195,12 @@ fn run_workspace(
 fn finish_action(
     shared: &Shared,
     request: &LaunchRequest,
-    result: std::result::Result<(), launch::Failure>,
-) -> (std::result::Result<(), launch::Failure>, bool) {
-    if result.is_err() || request.action == Action::OpenDirectory {
+    result: LaunchOutcome,
+) -> (LaunchOutcome, bool) {
+    if !result.succeeded()
+        || request.action == Action::OpenDirectory
+        || matches!(request.intent, LaunchIntent::ActivateOnly { .. })
+    {
         return (result, true);
     }
     let saved = (|| -> Result<()> {
@@ -1906,6 +2322,175 @@ mod tests {
         }
     }
 
+    fn group_app(id: &str) -> AppItem {
+        AppItem {
+            id: id.into(),
+            name: id.into(),
+            path: format!(r"C:\synthetic\{id}.exe"),
+            source: "Desktop".into(),
+            ..AppItem::default()
+        }
+    }
+
+    #[test]
+    fn search_aliases_commit_by_id_and_reject_group_conflicts_in_both_directions() {
+        let directory = tempfile::tempdir().unwrap();
+        let shared = shared(directory.path());
+        initialize(&shared).unwrap();
+        let applications = [group_app("first"), group_app("second")];
+        let members = applications
+            .iter()
+            .map(|app| launch_groups::Member::from_app(app).unwrap())
+            .collect();
+        let initial_cache = Arc::new(IndexCache {
+            version: 1,
+            apps: Some(applications.into()),
+            ..IndexCache::default()
+        });
+        shared.publish(initial_cache.clone()).unwrap();
+        let group = Group {
+            id: "group:test-alias".into(),
+            name: "团队".into(),
+            aliases: vec!["team".into()],
+            members,
+            ..Group::default()
+        };
+        save_group(&shared, group.clone()).unwrap();
+        let set = |id: &str, text: &str, release: Vec<StaleAlias>| {
+            manage(
+                &shared,
+                Manage::SetAliases {
+                    id: id.into(),
+                    text: text.into(),
+                    release,
+                },
+            )
+        };
+        for occupied in ["团队", "TEAM", "second", "first"] {
+            assert!(set("first", occupied, vec![]).is_err(), "{occupied}");
+        }
+        set("first", "DY", vec![]).unwrap();
+        assert!(set("second", "dy", vec![]).is_err());
+        for conflicting in [
+            Group {
+                name: "dy".into(),
+                ..group.clone()
+            },
+            Group {
+                aliases: vec!["DY".into()],
+                ..group
+            },
+        ] {
+            assert_eq!(
+                save_group(&shared, conflicting).unwrap_err().operation,
+                "validate launch group against search aliases"
+            );
+        }
+        let before = shared.snapshot().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&before.cache, &initial_cache));
+        assert!(before.history.scores("dy", now()).unwrap().is_empty());
+        let path = directory.path().join("application-library.json");
+        let bytes = fs::read(&path).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert!(set("first", "updated", vec![]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(Arc::ptr_eq(&shared.snapshot().unwrap().unwrap(), &before));
+        drop(lock);
+        shared.publish(Arc::new(cache("second"))).unwrap();
+        let error = set("second", "dy", vec![]).unwrap_err();
+        let Some(AliasSaveError::Stale(release)) = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<AliasSaveError>())
+        else {
+            panic!("expected explicit stale binding confirmation");
+        };
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        set("second", "dy", release.clone()).unwrap();
+        let committed = SearchAliases::read(&storage::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            committed.by_id,
+            [("second".into(), vec!["dy".into()])].into()
+        );
+        set("second", "", vec![]).unwrap();
+        assert!(
+            SearchAliases::read(&storage::read(&path).unwrap())
+                .unwrap()
+                .by_id
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn group_save_distinguishes_rejected_write_from_refresh_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let shared = shared(directory.path());
+        initialize(&shared).unwrap();
+        let applications = [group_app("first"), group_app("second")];
+        let members = applications
+            .iter()
+            .map(|app| launch_groups::Member::from_app(app).unwrap())
+            .collect();
+        shared
+            .publish(Arc::new(IndexCache {
+                version: 1,
+                apps: Some(applications.into()),
+                ..IndexCache::default()
+            }))
+            .unwrap();
+        let mut group = Group {
+            id: "group:synthetic".into(),
+            name: "组合".into(),
+            members,
+            ..Group::default()
+        };
+        let GroupSave::Published(first) = save_group(&shared, group.clone()).unwrap() else {
+            panic!("initial group snapshot should publish");
+        };
+        let GroupSave::Published(second) = save_group(&shared, group.clone()).unwrap() else {
+            panic!("unchanged group snapshot should publish again");
+        };
+        assert_eq!(first, second);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(
+            &shared.snapshot().unwrap().unwrap().groups,
+            &second
+        ));
+
+        let path = directory.path().join("launch-groups.json");
+        let before = fs::read(&path).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        group.name = "重命名组合".into();
+        assert!(save_group(&shared, group.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_ne!(shared.snapshot().unwrap().unwrap().groups.groups[0], group);
+        drop(lock);
+
+        let attempts = std::cell::Cell::new(0);
+        let result = save_group_with_publish(&shared, group.clone(), |cache| {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 {
+                Err(DataError::new("publish catalog", "synthetic failure"))
+            } else {
+                shared.publish(cache)
+            }
+        })
+        .unwrap();
+        assert!(matches!(result, GroupSave::RefreshFailed));
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(
+            storage::read::<Collection>(&path).unwrap().groups,
+            [group.clone()]
+        );
+        assert_eq!(shared.snapshot().unwrap().unwrap().groups.groups, [group]);
+    }
+
     #[test]
     fn telemetry_preview_uses_only_saved_switches_and_keeps_state_out_of_backups() {
         let root = tempfile::tempdir().unwrap();
@@ -2001,7 +2586,7 @@ mod tests {
             ],
             ..Group::default()
         };
-        manage(&shared, Manage::SaveGroup(group.clone())).unwrap();
+        save_group(&shared, group.clone()).unwrap();
         let snapshot = shared.snapshot().unwrap().unwrap();
         let results = snapshot
             .catalog
@@ -2026,7 +2611,16 @@ mod tests {
             .unwrap();
         shared.publish(cache).unwrap();
         for run_id in 1..=2 {
-            run_group(&shared, &group.id, &[], None, 0, run_id);
+            let targets = run_group(&shared, &group.id, &[], None, 0, run_id).unwrap();
+            let ticket = SwitchTicket::new(Arc::new(running.clone()));
+            assert!(targets.accepts(run_id, &group.id, &ticket));
+            assert!(!targets.accepts(run_id - 1, &group.id, &ticket));
+            assert!(!targets.accepts(run_id, "group:other", &ticket));
+            assert!(!targets.accepts(
+                run_id,
+                &group.id,
+                &SwitchTicket::new(Arc::new(missing.clone()))
+            ));
             let events = shared.events.lock().unwrap();
             let report = events
                 .1
@@ -2074,7 +2668,7 @@ mod tests {
             name: "周末游戏".into(),
             ..group
         };
-        manage(&shared, Manage::SaveGroup(renamed.clone())).unwrap();
+        save_group(&shared, renamed.clone()).unwrap();
         let restarted = self::shared(directory.path());
         initialize(&restarted).unwrap();
         let snapshot = restarted.snapshot().unwrap().unwrap();
@@ -2123,7 +2717,7 @@ mod tests {
     fn mixed_home_pin_order_survives_restart_and_a_failed_save() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("application-library.json");
-        let app = cache("application").apps.unwrap().remove(0);
+        let app = group_app("application");
         storage::write(
             &path,
             &ApplicationLibrary::empty().with_new_pin(&app).unwrap(),
@@ -2131,6 +2725,13 @@ mod tests {
         .unwrap();
         let runtime = shared(directory.path());
         initialize(&runtime).unwrap();
+        runtime
+            .publish(Arc::new(IndexCache {
+                version: 1,
+                apps: Some(vec![group_app("another")]),
+                ..IndexCache::default()
+            }))
+            .unwrap();
         let group = Group {
             id: "group:synthetic".into(),
             name: "组合".into(),
@@ -2144,7 +2745,7 @@ mod tests {
             ..Group::default()
         };
         let group_id = group.id.clone();
-        manage(&runtime, Manage::SaveGroup(group)).unwrap();
+        save_group(&runtime, group).unwrap();
         manage(&runtime, Manage::Pin(group_id.clone(), true)).unwrap();
         let pin_ids = |runtime: &Shared| {
             let snapshot = runtime.snapshot().unwrap().unwrap();
@@ -2329,11 +2930,121 @@ mod tests {
     }
 
     #[test]
+    fn switch_dispatch_only_submits_for_normal_or_reconfirmed_absence() {
+        let ticket = SwitchTicket::new(Arc::new(AppItem::default()));
+        let prefer = LaunchIntent::PreferExisting(ticket.clone());
+        let manual = LaunchIntent::ActivateOnly {
+            ticket: ticket.clone(),
+            run_id: 1,
+            group_id: "group:test".into(),
+        };
+        let calls = std::cell::Cell::new(0);
+        let submit = || {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        assert_eq!(
+            dispatch_launch(
+                &LaunchIntent::LaunchNormally,
+                |_| panic!("normal launch probed windows"),
+                submit
+            ),
+            LaunchOutcome::Submitted
+        );
+        assert_eq!(
+            dispatch_launch(&prefer, |_| Outcome::Absent, submit),
+            LaunchOutcome::Submitted
+        );
+        assert_eq!(
+            dispatch_launch(&manual, |_| Outcome::Absent, submit),
+            LaunchOutcome::NeedsChoice(Outcome::Absent)
+        );
+        for intent in [&manual, &prefer] {
+            for failed in [
+                Outcome::Unknown,
+                Outcome::Changed,
+                Outcome::Multiple,
+                Outcome::Denied,
+                Outcome::TimedOut,
+                Outcome::RunningWithoutWindow,
+                Outcome::Unsupported,
+            ] {
+                assert_eq!(
+                    dispatch_launch(intent, |_| failed, submit),
+                    LaunchOutcome::NeedsChoice(failed)
+                );
+            }
+            assert_eq!(
+                dispatch_launch(intent, |_| Outcome::Switched, submit),
+                LaunchOutcome::Switched
+            );
+            assert_eq!(
+                dispatch_launch(intent, |_| Outcome::Cancelled, submit),
+                LaunchOutcome::Cancelled
+            );
+        }
+        assert_eq!(
+            dispatch_launch(
+                &prefer,
+                |ticket| {
+                    ticket.cancel();
+                    Outcome::Absent
+                },
+                submit
+            ),
+            LaunchOutcome::Cancelled
+        );
+        assert_eq!(
+            dispatch_launch(&prefer, |_| panic!("cancelled ticket reused"), submit),
+            LaunchOutcome::Cancelled
+        );
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn switch_history_learns_once_only_for_ordinary_success() {
+        let directory = tempfile::tempdir().unwrap();
+        let shared = shared(directory.path());
+        initialize(&shared).unwrap();
+        let ticket = SwitchTicket::new(Arc::new(AppItem::default()));
+        let mut request = LaunchRequest {
+            id: "app".into(),
+            query: "query".into(),
+            owner: 0,
+            action: Action::Launch,
+            intent: LaunchIntent::PreferExisting(ticket.clone()),
+        };
+        let store = &shared.store.get().unwrap().history;
+        for outcome in [
+            LaunchOutcome::Cancelled,
+            LaunchOutcome::NeedsChoice(Outcome::Multiple),
+            LaunchOutcome::Failed(launch::Failure::Shell),
+        ] {
+            finish_action(&shared, &request, outcome);
+        }
+        assert!(store.snapshot().unwrap().0.is_empty());
+        assert_eq!(
+            finish_action(&shared, &request, LaunchOutcome::Switched),
+            (LaunchOutcome::Switched, true)
+        );
+        let history = store.snapshot().unwrap();
+        assert_eq!(history.0["app"].launch_count, 1);
+        request.intent = LaunchIntent::ActivateOnly {
+            ticket,
+            run_id: 1,
+            group_id: "group:test".into(),
+        };
+        finish_action(&shared, &request, LaunchOutcome::Switched);
+        assert!(Arc::ptr_eq(&history, &store.snapshot().unwrap()));
+    }
+
+    #[test]
     fn failed_or_cancelled_shell_actions_do_not_learn_and_history_write_failure_is_explicit() {
         let directory = tempfile::tempdir().unwrap();
         let shared = shared(directory.path());
         initialize(&shared).unwrap();
         let request = LaunchRequest {
+            intent: LaunchIntent::LaunchNormally,
             id: "app".into(),
             query: "  学习 QUERY ".into(),
             action: Action::Launch,
@@ -2346,8 +3057,8 @@ mod tests {
             launch::Failure::Shell,
         ] {
             assert_eq!(
-                finish_action(&shared, &request, Err(failure)).0,
-                Err(failure)
+                finish_action(&shared, &request, LaunchOutcome::Failed(failure)).0,
+                LaunchOutcome::Failed(failure)
             );
             assert!(
                 shared
@@ -2361,7 +3072,10 @@ mod tests {
                     .is_empty()
             );
         }
-        assert_eq!(finish_action(&shared, &request, Ok(())), (Ok(()), true));
+        assert_eq!(
+            finish_action(&shared, &request, LaunchOutcome::Submitted),
+            (LaunchOutcome::Submitted, true)
+        );
         let history = shared.store.get().unwrap().history.snapshot().unwrap();
         assert_eq!(history.0["app"].launch_count, 1);
         assert_eq!(
@@ -2373,7 +3087,10 @@ mod tests {
             .share_mode(FILE_SHARE_READ)
             .open(directory.path().join("history.json"))
             .unwrap();
-        assert_eq!(finish_action(&shared, &request, Ok(())), (Ok(()), false));
+        assert_eq!(
+            finish_action(&shared, &request, LaunchOutcome::Submitted),
+            (LaunchOutcome::Submitted, false)
+        );
         assert!(Arc::ptr_eq(
             &history,
             &shared.store.get().unwrap().history.snapshot().unwrap()
@@ -2418,7 +3135,7 @@ mod tests {
         let bytes = fs::read(directory.path().join("config.json")).unwrap();
         let mut config = previous.config.as_ref().clone();
         config.hotkey = occupied.to_string();
-        assert!(manage(&shared, Manage::Save(config)).is_err());
+        assert!(manage(&shared, Manage::Save(Box::new(config))).is_err());
         assert!(other.bind(old).is_err());
         // An already-enabled old config still needs validation. Failure must
         // release the proposed hotkey and leave the last commit untouched.
@@ -2432,7 +3149,7 @@ mod tests {
             .command = "x".repeat(261);
         let mut invalid = previous.config.as_ref().clone();
         invalid.hotkey = new.to_string();
-        let error = manage(&shared, Manage::Save(invalid)).unwrap_err();
+        let error = manage(&shared, Manage::Save(Box::new(invalid))).unwrap_err();
         assert_eq!(error.operation, "validate login startup command");
         assert_eq!(
             fs::read(directory.path().join("config.json")).unwrap(),
@@ -2452,7 +3169,7 @@ mod tests {
         config.hotkey = new.to_string();
         config.launch_at_startup = true;
         config.everything.enabled = true;
-        assert!(manage(&shared, Manage::Save(config.clone())).is_err());
+        assert!(manage(&shared, Manage::Save(Box::new(config.clone()))).is_err());
         assert!(other.bind(old).is_err());
         other.bind(new).unwrap();
         other.bind(occupied).unwrap();
@@ -2481,7 +3198,7 @@ mod tests {
         drop(lock);
         assert!(previous_settings_scan.current());
         config.launch_at_startup = false;
-        manage(&shared, Manage::Save(config.clone())).unwrap();
+        manage(&shared, Manage::Save(Box::new(config.clone()))).unwrap();
         assert!(
             commit_index(
                 &shared,
@@ -2509,7 +3226,7 @@ mod tests {
             ..Default::default()
         };
         manage(&shared, Manage::SaveWorkspace(Box::new(workspace.clone()))).unwrap();
-        manage(&shared, Manage::Save(stale_launcher_draft)).unwrap();
+        manage(&shared, Manage::Save(Box::new(stale_launcher_draft))).unwrap();
         let loaded = DataStore::open(directory.path())
             .unwrap()
             .config
@@ -2852,14 +3569,15 @@ mod tests {
         fs::remove_dir(&folder).unwrap();
         fs::write(&folder, b"regular file at the former folder path").unwrap();
         let request = LaunchRequest {
+            intent: LaunchIntent::LaunchNormally,
             id: folder_id.clone(),
             query: name.into(),
             action: Action::Launch,
             owner: 0,
         };
         assert_eq!(
-            run_action(&restarted, &request, false),
-            (Err(launch::Failure::MissingTarget), true)
+            run_action(&restarted, &request, false, None),
+            (LaunchOutcome::Failed(launch::Failure::MissingTarget), true)
         );
         manage(&restarted, Manage::Pin(folder_id.clone(), false)).unwrap();
         let snapshot = restarted.snapshot().unwrap().unwrap();
@@ -2947,14 +3665,15 @@ mod tests {
             }
             fs::remove_file(path).unwrap();
             let request = LaunchRequest {
+                intent: LaunchIntent::LaunchNormally,
                 id: id.clone(),
                 query: name.into(),
                 action: Action::Launch,
                 owner: 0,
             };
             assert_eq!(
-                run_action(&shared, &request, false),
-                (Err(launch::Failure::MissingTarget), true)
+                run_action(&shared, &request, false, None),
+                (LaunchOutcome::Failed(launch::Failure::MissingTarget), true)
             );
             let before = shared.snapshot().unwrap().unwrap();
             assert!(before.library.has_custom_app(&id));

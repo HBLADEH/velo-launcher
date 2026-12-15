@@ -9,7 +9,7 @@ use velo_slint::core::{
     group_run::{Report, State},
     launch_groups::{Group, Member},
     library,
-    service::{Event, Manage, Runtime},
+    service::{Event, GroupSave, Runtime},
     storage,
 };
 use velo_slint::platform::windows::{processes, shell};
@@ -30,9 +30,9 @@ fn wait<T>(
     Err("native group operation timed out".into())
 }
 
-fn completion(runtime: &Runtime) -> Result<Report, Box<dyn std::error::Error>> {
+fn completion(runtime: &Runtime, run_id: u64) -> Result<Report, Box<dyn std::error::Error>> {
     wait(runtime, |event| match event {
-        Event::GroupRun(report) if report.done => Some(*report),
+        Event::GroupRun(report) if report.done && report.run_id == run_id => Some(*report),
         _ => None,
     })
 }
@@ -41,14 +41,37 @@ fn marker(path: &Path) -> usize {
     std::fs::read_to_string(path.with_extension("started")).map_or(0, |text| text.lines().count())
 }
 
-fn save(runtime: &Runtime, group: &Group) -> Result<(), Box<dyn std::error::Error>> {
-    assert!(runtime.manage(Manage::SaveGroup(group.clone())));
-    wait(runtime, |event| match event {
-        Event::Managed {
-            kind: "group_save",
-            result,
-        } => Some(result),
-        _ => None,
+fn save(
+    runtime: &Runtime,
+    request_id: u64,
+    group: &Group,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert!(runtime.save_group(request_id, group.clone()));
+    let mut published = None;
+    let mut committed = None;
+    wait(runtime, |event| {
+        match event {
+            Event::Snapshot(snapshot) if snapshot.groups.groups.contains(group) => {
+                published = Some(snapshot.groups.clone());
+            }
+            Event::GroupSaved {
+                request_id: completed,
+                result,
+            } if completed == request_id => match result {
+                Ok(GroupSave::Published(groups)) => committed = Some(groups),
+                Ok(GroupSave::RefreshFailed) => {
+                    return Some(Err(
+                        "group write succeeded but refreshing the catalog failed".into(),
+                    ));
+                }
+                Err(error) => return Some(Err(error.into())),
+            },
+            _ => {}
+        }
+        let published = published.as_ref()?;
+        let committed = committed.as_ref()?;
+        std::sync::Arc::ptr_eq(published, committed)
+            .then_some(Ok::<(), Box<dyn std::error::Error>>(()))
     })??;
     Ok(())
 }
@@ -71,6 +94,26 @@ fn wait_for_helpers_to_exit(
         std::thread::sleep(Duration::from_millis(15));
     }
     Err("private helpers did not launch and exit before the deadline".into())
+}
+
+fn wait_for_running_helpers(
+    paths: &[PathBuf; 2],
+    launches: [usize; 2],
+    deadline: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    while Instant::now() < deadline {
+        if paths.each_ref().map(|path| marker(path)) == launches {
+            let snapshot = processes::Snapshot::capture()?;
+            if paths
+                .iter()
+                .all(|path| snapshot.presence(path) == processes::Presence::Running)
+            {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    Err("private helpers did not show the expected running processes".into())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -147,13 +190,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Event::Snapshot(snapshot) => Some(snapshot),
         _ => None,
     })?;
-    save(&runtime, &group)?;
-    assert!(runtime.launch_group(group.id.clone(), Vec::new(), None, 0));
+    save(&runtime, 1, &group)?;
+    let first = runtime
+        .launch_group(group.id.clone(), Vec::new(), None, 0)
+        .unwrap();
     assert!(
-        !runtime.launch_group(group.id.clone(), Vec::new(), None, 0),
+        runtime
+            .launch_group(group.id.clone(), Vec::new(), None, 0)
+            .is_none(),
         "a repeated trigger must not queue another batch"
     );
-    let first = completion(&runtime)?;
+    let first = completion(&runtime, first)?;
     assert_eq!(
         first
             .entries
@@ -167,24 +214,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let history_path = data.join("history.json");
     let after_first = storage::read::<velo_slint::core::data::History>(&history_path)?;
     assert_eq!(after_first.0[&group.id].launch_count, 1);
-    assert!(runtime.launch_group(group.id.clone(), Vec::new(), None, 0));
-    let second = completion(&runtime)?;
+    let second = runtime
+        .launch_group(group.id.clone(), Vec::new(), None, 0)
+        .unwrap();
+    let second = completion(&runtime, second)?;
     assert!(
         second
             .entries
             .iter()
             .all(|entry| matches!(entry.state, State::AlreadyRunning | State::Pending))
     );
-    assert!(runtime.launch_group(
-        group.id.clone(),
-        vec![group.members[1].app_id.clone()],
-        None,
-        0,
-    ));
-    assert_eq!(
-        completion(&runtime)?.entries[0].state,
-        State::AlreadyRunning
-    );
+    let retry = runtime
+        .launch_group(
+            group.id.clone(),
+            vec![group.members[1].app_id.clone()],
+            None,
+            0,
+        )
+        .unwrap();
+    let retry = completion(&runtime, retry)?;
+    assert_eq!(retry.entries[0].state, State::AlreadyRunning);
+    assert!(!retry.all_already_running());
     let deadline = Instant::now() + Duration::from_secs(10);
     while paths.iter().any(|path| marker(path) == 0) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
@@ -210,37 +260,72 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     voice.wait()?;
     wait_for_helpers_to_exit(&paths, 1, Instant::now() + Duration::from_secs(15))?;
 
-    save(&runtime, &relaunch_group)?;
+    save(&runtime, 2, &relaunch_group)?;
     let started = Instant::now();
-    assert!(runtime.launch_group(relaunch_group.id.clone(), Vec::new(), None, 0));
+    let start_group = || {
+        runtime
+            .launch_group(relaunch_group.id.clone(), Vec::new(), None, 0)
+            .unwrap()
+    };
     assert!(
-        completion(&runtime)?
+        completion(&runtime, start_group())?
             .entries
             .iter()
             .all(|entry| entry.state == State::Submitted)
     );
-    // Release after Shell returns and confirm exit without another runtime check.
+    wait_for_running_helpers(&relaunch_paths, [1, 1], started + Duration::from_secs(10))?;
+    let release_second = relaunch_paths[1].with_extension("release");
+    std::fs::write(&release_second, b"")?;
+    wait_for_helpers_to_exit(&relaunch_paths[1..], 1, started + Duration::from_secs(10))?;
+    std::fs::remove_file(&release_second)?;
+
+    let relaunched = completion(&runtime, start_group())?;
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(relaunched.history_saved);
+    assert_eq!(relaunched.entries[0].state, State::AlreadyRunning);
+    assert_eq!(relaunched.entries[1].state, State::Submitted);
+    wait_for_running_helpers(&relaunch_paths, [1, 2], started + Duration::from_secs(10))?;
+
+    let all_running = completion(&runtime, start_group())?;
+    assert!(all_running.history_saved);
+    assert!(all_running.all_already_running());
+    assert!(!all_running.has_submissions());
     for path in &relaunch_paths {
         std::fs::write(path.with_extension("release"), b"")?;
     }
-    wait_for_helpers_to_exit(&relaunch_paths, 1, started + Duration::from_secs(15))?;
-    assert!(runtime.launch_group(relaunch_group.id.clone(), Vec::new(), None, 0));
-    let relaunched = completion(&runtime)?;
-    assert!(started.elapsed() < Duration::from_secs(15));
-    assert!(relaunched.history_saved);
-    assert!(
-        relaunched
-            .entries
-            .iter()
-            .all(|entry| entry.state == State::Submitted)
-    );
-    wait_for_helpers_to_exit(&relaunch_paths, 2, Instant::now() + Duration::from_secs(15))?;
-    assert_eq!(relaunch_paths.each_ref().map(|path| marker(path)), [2, 2]);
+    wait_for_helpers_to_exit(&relaunch_paths, 1, Instant::now() + Duration::from_secs(15))?;
+    assert_eq!(relaunch_paths.each_ref().map(|path| marker(path)), [1, 2]);
     let history = storage::read::<velo_slint::core::data::History>(&history_path)?;
-    assert_eq!(history.0[&relaunch_group.id].launch_count, 2);
-    for member in &relaunch_group.members {
-        assert_eq!(history.0[&member.app_id].launch_count, 2);
-    }
+    assert_eq!(history.0[&relaunch_group.id].launch_count, 3);
+    assert_eq!(history.0[&relaunch_group.members[0].app_id].launch_count, 1);
+    assert_eq!(history.0[&relaunch_group.members[1].app_id].launch_count, 2);
+
+    // A missing application must fail after its successful sibling is sent.
+    let [game_path, voice_path] = &relaunch_paths;
+    let offline = voice_path.with_extension("offline");
+    std::fs::rename(voice_path, &offline)?;
+    let failed = completion(&runtime, start_group())?;
+    std::fs::rename(&offline, voice_path)?;
+    assert_eq!(failed.entries[0].state, State::Submitted);
+    assert_eq!(failed.entries[1].state, State::Failed);
+    assert!(!failed.all_already_running());
+    let retry_ids = failed.retry_ids();
+    assert_eq!(retry_ids, [relaunch_group.members[1].app_id.clone()]);
+    let retried = runtime
+        .launch_group(relaunch_group.id.clone(), retry_ids, None, 0)
+        .ok_or("native retry was rejected")?;
+    let retried = completion(&runtime, retried)?;
+    assert_eq!(retried.entries.len(), 1);
+    assert_eq!(retried.entries[0].state, State::Submitted);
+    assert!(!retried.all_already_running());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    wait_for_helpers_to_exit(std::slice::from_ref(game_path), 2, deadline)?;
+    wait_for_helpers_to_exit(std::slice::from_ref(voice_path), 3, deadline)?;
+    assert_eq!(relaunch_paths.each_ref().map(|path| marker(path)), [2, 3]);
+    let history = storage::read::<velo_slint::core::data::History>(&history_path)?;
+    assert_eq!(history.0[&relaunch_group.id].launch_count, 4);
+    assert_eq!(history.0[&relaunch_group.members[0].app_id].launch_count, 2);
+    assert_eq!(history.0[&relaunch_group.members[1].app_id].launch_count, 3);
     runtime.stop();
     let evidence = serde_json::json!({
         "synthetic": true,
@@ -252,7 +337,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "group_history_count": 2,
         "member_retry_counted_as_group": false,
         "query_learning_empty": true,
-        "closed_member_relaunch": [2, 2],
+        "two_member_submissions_by_run": [2, 1, 0],
+        "two_member_marker_counts": [1, 2],
+        "two_member_group_history_count": 3,
+        "two_member_last_all_running": true,
+        "partial_failure_submissions": 1,
+        "targeted_retry_submissions": 1,
+        "after_retry_marker_counts": [2, 3],
+        "after_retry_group_history_count": 4,
         "helpers_exited": true
     });
     std::fs::write(
@@ -260,7 +352,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_vec_pretty(&evidence)?,
     )?;
     println!(
-        "event=launch_group_native passed=true synthetic=true submitted=2 skipped=1 duplicate_dispatch=0 closed_member_relaunch=2 helpers_exited=true"
+        "event=launch_group_native passed=true synthetic=true submitted=2 skipped=1 duplicate_dispatch=0 two_member_submissions=2,1,0 partial_failure_submissions=1 targeted_retry_submissions=1 helpers_exited=true"
     );
     Ok(())
 }

@@ -56,13 +56,14 @@ pub struct Report {
     pub entries: Vec<Entry>,
     pub done: bool,
     pub history_saved: bool,
+    pub whole_group: bool,
 }
 
 impl Report {
-    pub(super) fn history_ids(&self, full_run: bool) -> impl Iterator<Item = &str> {
+    pub(super) fn history_ids(&self) -> impl Iterator<Item = &str> {
         // Count the group once when a member starts or is already running.
         // A retry or a duplicate request still pending doesn't count again.
-        let group = full_run
+        let group = self.whole_group
             && self
                 .entries
                 .iter()
@@ -86,6 +87,16 @@ impl Report {
         self.entries
             .iter()
             .any(|entry| entry.state == State::Submitted)
+    }
+
+    pub fn all_already_running(&self) -> bool {
+        self.whole_group
+            && self.done
+            && !self.entries.is_empty()
+            && self
+                .entries
+                .iter()
+                .all(|entry| entry.state == State::AlreadyRunning)
     }
 
     pub fn summary(&self) -> String {
@@ -138,10 +149,44 @@ mod tests {
                 .collect(),
             done: true,
             history_saved: true,
+            whole_group: true,
         };
         assert!(!report.has_submissions());
 
         report.entries[1].state = State::Submitted;
         assert!(report.has_submissions());
+    }
+
+    #[test]
+    fn all_running_requires_a_nonempty_completed_whole_group() {
+        let mut report = Report {
+            run_id: 1,
+            group_id: "group:synthetic".into(),
+            name: "Synthetic group".into(),
+            entries: Vec::new(),
+            done: true,
+            history_saved: true,
+            whole_group: true,
+        };
+        assert!(!report.all_already_running());
+        for state in [
+            State::Failed,
+            State::Cancelled,
+            State::Pending,
+            State::AlreadyRunning,
+        ] {
+            report.entries = vec![Entry {
+                app_id: "first".into(),
+                name: "First".into(),
+                state,
+                message: "",
+            }];
+            assert_eq!(report.all_already_running(), state == State::AlreadyRunning);
+        }
+        report.done = false;
+        assert!(!report.all_already_running());
+        report.done = true;
+        report.whole_group = false;
+        assert!(!report.all_already_running());
     }
 }

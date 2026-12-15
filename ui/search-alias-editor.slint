@@ -1,0 +1,125 @@
+import { ActionButton, ContentScroll, Theme } from "components.slint";
+import { SettingField } from "settings-controls.slint";
+
+export component SearchAliasEditor inherits FocusScope {
+    in property <bool> open;
+    in property <bool> layout-ready: true;
+    in property <bool> composing;
+    in property <bool> busy;
+    in property <bool> read-only;
+    in property <bool> needs-release;
+    in property <string> application-name;
+    in property <string> notice;
+    in-out property <string> text;
+    out property <bool> has-preedit: root.open && field.has-preedit;
+    out property <length> minimum-window-height: panel.height + 24px;
+    callback save();
+    callback cancel();
+    callback release();
+    callback edited(string);
+
+    enabled: root.open;
+    visible: root.open;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    accessible-role: groupbox;
+    accessible-label: "设置搜索别名";
+    accessible-description: root.application-name;
+    private property <bool> can-submit: root.open && root.layout-ready && !root.busy && !root.read-only
+        && !root.composing && !root.has-preedit;
+
+    public function focus-editor() {
+        if root.read-only { cancel-button.focus(); }
+        else { field.focus(); }
+    }
+
+    capture-key-pressed(event) => {
+        if root.composing || root.has-preedit { return reject; }
+        if event.text == Key.Escape {
+            if !event.repeat && !root.busy { root.cancel(); }
+            return accept;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            if root.busy { return accept; }
+            if root.read-only { cancel-button.focus(); }
+            else if event.text == Key.Backtab {
+                if cancel-button.has-keyboard-focus { field.focus(); }
+                else if save-button.has-keyboard-focus { cancel-button.focus(); }
+                else { save-button.focus(); }
+            } else {
+                if cancel-button.has-keyboard-focus { save-button.focus(); }
+                else if save-button.has-keyboard-focus { field.focus(); }
+                else { cancel-button.focus(); }
+            }
+            return accept;
+        }
+        if event.repeat && (event.text == Key.Return || event.text == " ") { return accept; }
+        return reject;
+    }
+
+    Rectangle { width: parent.width; height: parent.height; background: Theme.dialog-scrim; }
+    TouchArea {
+        width: parent.width; height: parent.height;
+        enabled: root.open;
+        scroll-event(event) => { return accept; }
+    }
+
+    panel := Rectangle {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        width: min(440px, max(0px, parent.width - 24px));
+        height: 226px;
+        opacity: root.layout-ready ? 1 : 0;
+        border-radius: 14px; border-width: 1px; border-color: Theme.border; background: Theme.surface;
+        drop-shadow-color: Theme.shadow; drop-shadow-blur: 20px; drop-shadow-offset-y: 8px;
+        Text {
+            x: 20px; y: 15px; width: parent.width - 40px; height: 25px;
+            text: "设置搜索别名"; font-size: 18px; font-weight: 700; color: Theme.fg;
+        }
+        Text {
+            x: 20px; y: 45px; width: parent.width - 40px; height: 20px;
+            text: root.application-name; font-size: 14px; color: Theme.fg; overflow: elide;
+        }
+        Text {
+            x: 20px; y: 70px; width: parent.width - 40px; height: 18px;
+            text: "用逗号分隔，例如 dy，短视频"; font-size: 12px; color: Theme.muted;
+            overflow: elide;
+        }
+        field := SettingField {
+            x: 20px; y: 92px; width: parent.width - 40px;
+            text <=> root.text; label: "搜索别名"; placeholder: "留空可清除别名";
+            enabled: root.open; read-only: root.busy || root.read-only;
+            accepted => {
+                if root.can-submit && !root.needs-release { root.save(); }
+            }
+            edited(value) => { root.edited(value); }
+        }
+        notice := ContentScroll {
+            x: 20px; y: 136px; width: parent.width - 40px; height: 37px;
+            enabled: root.open; content-height: notice-text.preferred-height;
+            changed content-height => { self.content-y = 0px; }
+            notice-text := Text {
+                x: 0px; y: 0px; width: notice.width - 12px; height: self.preferred-height;
+                text: root.busy ? "正在保存…" : root.notice;
+                color: Theme.muted.mix(Theme.fg, 0.5); font-size: 12px; wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            x: parent.width - self.width - 20px; y: 180px;
+            width: self.preferred-width; height: 32px; spacing: 8px;
+            cancel-button := ActionButton {
+                width: 76px; height: 32px; text-size: 13px; focus-ring: true;
+                text: root.read-only ? "关闭" : "取消"; enabled: root.open && !root.busy;
+                activated => { if !root.composing && !root.has-preedit { root.cancel(); } }
+            }
+            save-button := ActionButton {
+                visible: !root.read-only; width: root.read-only ? 0px : root.needs-release ? 146px : 76px;
+                height: 32px; text-size: 13px; focus-ring: true; primary: true; enabled: root.can-submit;
+                text: root.needs-release ? "解除原绑定并使用" : "保存";
+                activated => {
+                    if root.needs-release { root.release(); }
+                    else { root.save(); }
+                }
+            }
+        }
+    }
+}

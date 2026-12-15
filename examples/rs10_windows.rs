@@ -31,10 +31,12 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Result {
     let args: Vec<_> = std::env::args().collect();
-    if args.get(1).is_some_and(|arg| arg == "--prepare-ui") {
-        return prepare_ui(Path::new(
-            args.get(2).ok_or("missing UI fixture directory")?,
-        ));
+    if let Some(mode @ ("--prepare-ui" | "--prepare-business-ui")) = args.get(1).map(String::as_str)
+    {
+        return prepare_ui(
+            Path::new(args.get(2).ok_or("missing UI fixture directory")?),
+            mode == "--prepare-business-ui",
+        );
     }
     let output = PathBuf::from(args.get(1).ok_or("usage: rs10_windows <new report path>")?);
     if output.exists() {
@@ -211,8 +213,8 @@ fn main() -> Result {
             event,
             Event::Launched {
                 id,
-                result: Ok(()),
-                history_saved: true
+                result: velo_slint::core::service::LaunchOutcome::Submitted,
+                history_saved: true, ..
             } if id == &app_id
         )
     })?;
@@ -254,7 +256,7 @@ fn main() -> Result {
     assert!(runtime.launch(raw_id.clone(), "failed".into(), Action::Launch, 0));
     await_event(
         &runtime,
-        |event| matches!(event, Event::Launched { id, result: Err(Failure::MissingTarget), .. } if id == &raw_id),
+        |event| matches!(event, Event::Launched { id, result: velo_slint::core::service::LaunchOutcome::Failed(Failure::MissingTarget), .. } if id == &raw_id),
     )?;
     let history_after: History = storage::read(&identity.data_dir.join("history.json"))?;
     assert_eq!(history_after, history);
@@ -303,26 +305,43 @@ fn shortcut_file(
     Ok(())
 }
 
-fn prepare_ui(directory: &Path) -> Result {
+fn prepare_ui(directory: &Path, groups: bool) -> Result {
     fs::create_dir(directory)?;
     let apps = directory.join("apps");
     let data = directory.join("data");
     fs::create_dir(&apps)?;
     fs::create_dir(&data)?;
-    let executable = apps.join("RS10 Helper.exe");
-    fs::copy(capture_helper()?, &executable)?;
-    let apartment = shell::Apartment::new()?;
-    let arguments = format!(
-        "--capture \"{}\" --profile UI",
-        directory.join("capture.json").display()
-    );
-    shortcut_file(
-        &apartment,
-        &apps.join("RS10 启动验证.lnk"),
-        &executable,
-        &arguments,
-        directory,
-    )?;
+    if groups {
+        let current = std::env::current_exe()?;
+        let helper = current.with_file_name("launch_groups_helper.exe");
+        for name in ["RS10 启动验证", "RS10 组合乙"] {
+            let executable = apps.join(format!("{name}.exe"));
+            fs::copy(&helper, &executable)?;
+            fs::write(executable.with_extension("wait-for-release"), b"")?;
+        }
+    } else {
+        let executable = apps.join("RS10 Helper.exe");
+        fs::copy(capture_helper()?, &executable)?;
+        let apartment = shell::Apartment::new()?;
+        let arguments = format!(
+            "--capture \"{}\" --profile UI",
+            directory.join("capture.json").display()
+        );
+        shortcut_file(
+            &apartment,
+            &apps.join("RS10 启动验证.lnk"),
+            &executable,
+            &arguments,
+            directory,
+        )?;
+        shortcut_file(
+            &apartment,
+            &apps.join("RS10 组合乙.lnk"),
+            &executable,
+            &arguments.replace("--profile UI", "--profile UI-B"),
+            directory,
+        )?;
+    }
     storage::write(
         &data.join("config.json"),
         &Config {

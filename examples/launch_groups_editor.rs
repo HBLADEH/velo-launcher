@@ -7,7 +7,7 @@ use std::sync::{Arc, mpsc::sync_channel};
 use std::time::Duration;
 
 use image::ImageEncoder;
-use slint::{ComponentHandle, Model};
+use slint::{ComponentHandle, Model, VecModel};
 use velo_slint::core::{
     catalog::Catalog,
     config::Config,
@@ -72,10 +72,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let commands = Rc::new(RefCell::new(Vec::new()));
     let capture = commands.clone();
     let confirmations = confirmations::Controller::connect(&app);
-    let editor = group_editor::Controller::connect(&app, confirmations, move |command| {
-        capture.borrow_mut().push(command);
-        false
-    });
+    let editor = group_editor::Controller::connect(
+        &app,
+        confirmations,
+        AppWindow::get_presented,
+        move |command| {
+            capture.borrow_mut().push(command);
+            false
+        },
+    );
     let applications: Vec<_> = ["游戏软件", "语音软件", "加速器软件"]
         .into_iter()
         .enumerate()
@@ -94,6 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let existing = Group {
         id: "group:synthetic".into(),
         name: "日常工作".into(),
+        aliases: vec!["开黑".into()],
         members: applications[..2]
             .iter()
             .map(Member::from_app)
@@ -123,7 +129,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
     app.invoke_show_groups(true);
     app.invoke_group_new();
-    app.set_group_name("开黑".into());
     let (sender, receiver) = sync_channel::<(String, u32, u32, Vec<u8>)>(2);
     let writer = std::thread::spawn(move || -> std::io::Result<()> {
         for (name, width, height, bytes) in receiver {
@@ -134,6 +139,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     });
     let stage = Rc::new(Cell::new(0));
+    let tile_clicks = Rc::new(Cell::new(0));
+    let clicks = tile_clicks.clone();
+    app.on_item_chosen(move |_| clicks.set(clicks.get() + 1));
     let step = stage.clone();
     let weak = app.as_weak();
     let timer = slint::Timer::default();
@@ -145,8 +153,58 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(app) = weak.upgrade() else {
                 return;
             };
+            use slint::platform::{PointerEventButton, WindowEvent};
+            let click = |x, y| {
+                let position = slint::LogicalPosition::new(x, y);
+                app.window().dispatch_event(WindowEvent::PointerPressed {
+                    position,
+                    button: PointerEventButton::Left,
+                });
+                app.window().dispatch_event(WindowEvent::PointerReleased {
+                    position,
+                    button: PointerEventButton::Left,
+                });
+            };
+            let capture = |name: &str| {
+                let pixels = app.window().take_snapshot().expect("component screenshot");
+                // Let the bounded PNG writer catch up between consecutive probe frames.
+                sender
+                    .send((
+                        name.into(),
+                        pixels.width(),
+                        pixels.height(),
+                        pixels.as_bytes().to_vec(),
+                    ))
+                    .expect("bounded screenshot writer");
+            };
+            let half_width = app.get_viewport_width() / 2.0;
+            let source_y = |row: usize| 274.0 + row as f32 * 44.0;
             match step.get() {
                 0 => {
+                    assert!(app.get_group_name().is_empty() && app.get_group_aliases().is_empty());
+                    assert_eq!(app.get_group_members().row_count(), 0);
+                    assert_eq!(app.get_group_sources().row_count(), 3);
+                    capture("light-empty.png");
+                    click(half_width - 34.0, source_y(0));
+                    assert_eq!(app.get_group_members().row_count(), 1);
+                }
+                1 => {
+                    capture("light-one-member.png");
+                    app.set_group_name("手动名称".into());
+                    app.set_group_aliases("联机，好友".into());
+                    app.invoke_group_remove(app.get_group_members().row_data(0).unwrap().id);
+                    assert_eq!(app.get_group_members().row_count(), 0);
+                    assert!(app.get_group_notice().is_empty());
+                    app.set_group_filter("没有匹配项".into());
+                }
+                2 => {
+                    assert_eq!(app.get_group_sources().row_count(), 0);
+                    assert_eq!(app.get_group_members().row_count(), 0);
+                    assert!(step_commands.borrow().is_empty());
+                    capture("light-empty-no-match.png");
+                    app.set_group_filter("".into());
+                }
+                3 => {
                     let sources = app.get_group_sources();
                     for (index, pixels) in icon_pixels.iter().enumerate() {
                         let mut row = sources.row_data(index).unwrap();
@@ -160,13 +218,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         sources.set_row_data(index, row);
                         assert!(app.invoke_icon_visible(5, index as i32));
                     }
-                    app.invoke_group_add(app.get_group_sources().row_data(0).unwrap().id.clone());
-                    app.invoke_group_add(app.get_group_sources().row_data(0).unwrap().id);
+                    let first_id = sources.row_data(0).unwrap().id;
+                    app.invoke_group_add(first_id.clone());
+                    app.invoke_group_add(first_id);
                     assert_eq!(app.get_group_members().row_count(), 1);
-                    use slint::platform::{PointerEventButton, WindowEvent};
-                    let half_width = app.get_viewport_width() / 2.0;
-                    let start = slint::LogicalPosition::new(60.0, 316.0);
-                    let end = slint::LogicalPosition::new(half_width + 24.0, 316.0);
+                    click(app.get_viewport_width() - 192.0, 583.0);
+                    click(app.get_viewport_width() - 78.0, 583.0);
+                    assert!(app.get_group_notice().contains("已经在组合中"));
+                    assert!(step_commands.borrow().is_empty());
+                    let start = slint::LogicalPosition::new(60.0, source_y(1));
+                    let end = slint::LogicalPosition::new(half_width + 24.0, source_y(1));
                     app.window().dispatch_event(WindowEvent::PointerPressed {
                         position: start,
                         button: PointerEventButton::Left,
@@ -182,18 +243,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         2,
                         "dragging a source row into members must add exactly one item"
                     );
-                    let click = |x, y| {
-                        let position = slint::LogicalPosition::new(x, y);
-                        app.window().dispatch_event(WindowEvent::PointerPressed {
-                            position,
-                            button: PointerEventButton::Left,
-                        });
-                        app.window().dispatch_event(WindowEvent::PointerReleased {
-                            position,
-                            button: PointerEventButton::Left,
-                        });
-                    };
-                    click(half_width - 34.0, 361.0);
+                    click(half_width - 34.0, source_y(2));
                     assert_eq!(
                         app.get_group_members().row_count(),
                         3,
@@ -204,35 +254,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert!(first.admin_supported && !first.launch_as_admin);
                     click(half_width + 178.0, 309.0);
                     assert!(members.row_data(0).unwrap().launch_as_admin);
+                    assert_eq!(app.get_group_name(), "手动名称");
+                    assert_eq!(app.get_group_aliases(), "联机，好友");
+                    // A manually entered name must still respect existing aliases.
+                    app.set_group_name("开黑".into());
+                    app.invoke_group_save();
+                    assert!(app.get_group_notice().contains("重复"));
+                    assert!(step_commands.borrow().is_empty());
+                    app.set_group_name("手动名称".into());
                     app.invoke_group_save();
                     let commands = step_commands.borrow();
-                    let Some(group_editor::Command::Save(group)) = commands.last() else {
+                    let Some(group_editor::Command::Save(request_id, group)) = commands.last()
+                    else {
                         panic!("save must submit the drag draft");
                     };
-                    assert_eq!(group.name, "开黑");
+                    assert_ne!(*request_id, 0);
+                    assert_eq!(group.name, "手动名称");
+                    assert_eq!(group.aliases, ["联机", "好友"]);
                     assert_eq!(group.members.len(), 3);
                     assert!(group.members[0].launch_as_admin);
                     assert!(!group.members[1].launch_as_admin);
+                    // This synthetic submitter rejected the save synchronously.
+                    editor.saved(
+                        *request_id,
+                        Ok(velo_slint::core::service::GroupSave::RefreshFailed),
+                    );
                     app.set_group_notice("已从应用库添加三个应用 · 相同应用只保留一份".into());
                 }
-                1 | 3 => {
-                    let pixels = app.window().take_snapshot().expect("component screenshot");
-                    sender
-                        .try_send((
-                            format!(
-                                "{}-editor.png",
-                                if step.get() == 1 { "light" } else { "dark" }
-                            ),
-                            pixels.width(),
-                            pixels.height(),
-                            pixels.as_bytes().to_vec(),
-                        ))
-                        .expect("bounded screenshot writer");
-                }
-                2 => {
-                    app.set_dark_theme(true);
-                }
-                4 => {
+                4 => capture("light-editor.png"),
+                5 => app.set_dark_theme(true),
+                6 => capture("dark-editor.png"),
+                7 => {
                     app.invoke_group_close();
                     assert!(app.get_confirmation_open());
                     app.invoke_confirmation_answered(false);
@@ -240,7 +292,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.invoke_group_close();
                     app.invoke_confirmation_answered(true);
                     assert_eq!(app.get_group_mode(), 0);
-                    editor.managed("group_delete", false);
+                    app.invoke_group_edit("group:synthetic".into());
+                    assert_eq!(app.get_group_name(), "日常工作");
+                    assert_eq!(app.get_group_aliases(), "开黑");
+                    assert_eq!(app.get_group_members().row_count(), 2);
+                    app.invoke_group_close();
+                    assert_eq!(app.get_group_mode(), 0);
+                    editor.deleted(false);
                     editor.detection_ready(
                         velo_slint::core::launch_groups::Draft::default().ticket(),
                         Ok(r"C:\SyntheticApps\app0.exe".into()),
@@ -249,6 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         run_id: 1,
                         group_id: "group:synthetic".into(),
                         name: "开黑".into(),
+                        whole_group: true,
                         done: true,
                         history_saved: true,
                         entries: applications
@@ -269,48 +328,108 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.set_group_mode(2);
                     app.set_group_notice("合成结果示例，未启动任何应用".into());
                 }
-                5 => {
-                    let pixels = app.window().take_snapshot().expect("result screenshot");
-                    sender
-                        .try_send((
-                            "dark-results.png".into(),
-                            pixels.width(),
-                            pixels.height(),
-                            pixels.as_bytes().to_vec(),
-                        ))
-                        .expect("bounded screenshot writer");
+                8 => {
+                    capture("dark-results.png");
+                    let results = app.get_group_results();
+                    assert!(results.row_data(0).unwrap().switch_run.is_empty());
+                    let row = results.row_data(1).unwrap();
+                    assert_eq!(row.switch_run, "1");
+                    let count = step_commands.borrow().len();
+                    app.invoke_group_activate("0".into(), row.switch_group.clone(), row.id.clone());
+                    app.invoke_group_activate(
+                        row.switch_run.clone(),
+                        "group:other".into(),
+                        row.id.clone(),
+                    );
+                    app.invoke_group_activate(
+                        row.switch_run.clone(),
+                        row.switch_group.clone(),
+                        results.row_data(0).unwrap().id,
+                    );
+                    assert_eq!(step_commands.borrow().len(), count);
+                    app.invoke_group_activate(row.switch_run, row.switch_group, row.id);
+                    assert_eq!(step_commands.borrow().len(), count + 1);
+                    assert_eq!(
+                        app.get_group_results().row_data(1).unwrap().status,
+                        row.status
+                    );
                 }
-                6 => app.set_group_mode(0),
-                7 => {
-                    use slint::platform::{PointerEventButton, WindowEvent};
-                    let position =
-                        slint::LogicalPosition::new(app.get_viewport_width() - 176.0, 195.0);
-                    for event in [
-                        WindowEvent::PointerPressed {
-                            position,
-                            button: PointerEventButton::Left,
-                        },
-                        WindowEvent::PointerReleased {
-                            position,
-                            button: PointerEventButton::Left,
-                        },
-                    ] {
-                        app.window().dispatch_event(event);
-                    }
+                9 => app.set_group_mode(0),
+                10 => {
+                    click(app.get_viewport_width() - 176.0, 195.0);
                     assert!(app.get_group_items().row_data(0).unwrap().pinned);
                     assert_eq!(app.get_group_mode(), 0);
-                    let pixels = app
-                        .window()
-                        .take_snapshot()
-                        .expect("pinned group screenshot");
-                    sender
-                        .try_send((
-                            "dark-pinned.png".into(),
-                            pixels.width(),
-                            pixels.height(),
-                            pixels.as_bytes().to_vec(),
+                    capture("dark-pinned.png");
+                }
+                11 => {
+                    let previous_presentation = editor.presentation();
+                    editor.interaction_left();
+                    assert_ne!(editor.presentation(), previous_presentation);
+                    app.invoke_show_groups(false);
+                    let first = &applications[0].id;
+                    let second = &applications[1].id;
+                    assert!(editor.can_begin_from_result(first).is_ok());
+                    editor.begin_from_result(first).unwrap();
+                    assert!(editor.edit_current_draft().is_err());
+                    editor.toggle_picked(second).unwrap();
+                    editor.edit_current_draft().unwrap();
+                    assert!(app.get_group_can_return_to_picking());
+                    assert!(app.get_group_name().is_empty() && app.get_group_aliases().is_empty());
+                    let members = app.get_group_members().iter().collect::<Vec<_>>();
+                    assert_eq!(members.len(), 2);
+                    app.set_group_name("剪辑工作台".into());
+                    app.set_group_aliases("后期".into());
+                    editor.return_to_picking().unwrap();
+                    editor.edit_current_draft().unwrap();
+                    assert!(app.get_group_can_return_to_picking());
+                    assert_eq!(app.get_group_name(), "剪辑工作台");
+                    assert_eq!(app.get_group_aliases(), "后期");
+                    assert_eq!(app.get_group_members().iter().collect::<Vec<_>>(), members);
+                    editor.return_to_picking().unwrap();
+                    editor.request_discard_picking(|| {});
+                    assert!(app.get_confirmation_open());
+                    app.invoke_confirmation_answered(true);
+                    assert!(editor.with_members(|members| members.is_empty()));
+                }
+                12 => {
+                    // Put home tiles directly behind the gaps above the
+                    // editor's filter and beside the save controls.
+                    let columns = app.get_grid_columns();
+                    app.set_pinned_items(
+                        Rc::new(VecModel::from(
+                            (0..=columns * 3)
+                                .map(|index| LauncherItem {
+                                    id: format!("synthetic-tile-{index}").into(),
+                                    name: "Synthetic home tile".into(),
+                                    ..LauncherItem::default()
+                                })
+                                .collect::<Vec<_>>(),
                         ))
-                        .expect("bounded screenshot writer");
+                        .into(),
+                    );
+                    app.set_is_home(true);
+                    app.invoke_show_groups(true);
+                    app.invoke_group_new();
+                    assert!(app.get_groups_open() && app.get_group_mode() == 1);
+                }
+                13 | 14 => {
+                    let top = app.invoke_menu_item_bounds(0, 0);
+                    let bottom = app.invoke_menu_item_bounds(0, app.get_grid_columns() * 3);
+                    click(top.x + 12.0, top.y + 12.0);
+                    click(bottom.x + 12.0, bottom.y + bottom.height - 8.0);
+                    if step.get() == 13 {
+                        capture("dark-empty.png");
+                        assert_eq!(tile_clicks.get(), 0, "editor gaps must block home tiles");
+                        app.invoke_group_close();
+                        app.invoke_group_close();
+                        assert!(!app.get_groups_open());
+                    } else {
+                        assert_eq!(
+                            tile_clicks.get(),
+                            2,
+                            "both underlying tiles must be clickable once the panel closes"
+                        );
+                    }
                 }
                 _ => {
                     let _ = slint::quit_event_loop();
@@ -325,14 +444,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(timer);
     app.hide()?;
     writer.join().map_err(|_| "screenshot writer panicked")??;
-    if stage.get() != 9 {
+    if stage.get() != 16 {
         return Err("editor check did not finish".into());
     }
     // Reference other command payloads so this shared adapter example also
     // type-checks every callback when clippy checks all targets.
     for command in commands.borrow().iter() {
         match command {
-            group_editor::Command::Save(group) => {
+            group_editor::Command::Save(_, group) => {
                 assert!(!group.id.is_empty());
             }
             group_editor::Command::Delete(id) => {
@@ -344,11 +463,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             group_editor::Command::Run { id, only, force } => {
                 let _ = (id, only, force);
             }
+            group_editor::Command::Activate {
+                run_id,
+                group_id,
+                item,
+            } => {
+                assert_eq!(*run_id, 1);
+                assert_eq!(group_id, "group:synthetic");
+                assert_eq!(item.name, "语音软件");
+            }
             group_editor::Command::Cancel => {}
+            group_editor::Command::FinishResultDraft => {
+                return Err("list editor dispatched a result-draft completion".into());
+            }
+            group_editor::Command::ReturnFromReport => {}
         }
     }
     println!(
-        "event=launch_group_editor_check passed=true renderer={renderer} synthetic=true captures=4"
+        "event=launch_group_editor_check passed=true renderer={renderer} synthetic=true empty_guide=true captures=8"
     );
     Ok(())
 }

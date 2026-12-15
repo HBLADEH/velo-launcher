@@ -97,6 +97,9 @@ export component SettingField inherits FocusScope {
     in property <bool> multiline: false;
     in property <bool> numeric: false;
     in property <bool> read-only: false;
+    out property <bool> has-preedit: edit.preedit-text != "";
+    callback accepted();
+    callback edited(string);
     height: 37px;
     Rectangle {
         width: parent.width; height: parent.height; border-radius: 8px;
@@ -115,6 +118,8 @@ export component SettingField inherits FocusScope {
                 font-size: 13px; color: Theme.fg; read-only: root.read-only; enabled: root.enabled;
                 selection-background-color: Theme.selected; selection-foreground-color: Theme.fg;
                 accessible-label: root.label;
+                accepted => { root.accepted(); }
+                edited => { root.edited(self.text); }
                 cursor-position-changed(point) => { scroll.ensure-visible(point.y, 18px); }
             }
         }

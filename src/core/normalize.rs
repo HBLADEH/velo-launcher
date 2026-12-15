@@ -36,6 +36,9 @@ pub fn lower(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_lowercase();
     }
+    if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+        return c;
+    }
     entry(LOWER, c)
         .and_then(|at| char::from_u32(number(LOWER, at + 4)))
         .unwrap_or(c)
@@ -62,10 +65,13 @@ pub(crate) fn word(c: char) -> bool {
     in_ranges(WORD, c)
 }
 pub(crate) fn han(c: char) -> bool {
-    in_ranges(HAN, c)
+    ('\u{4e00}'..='\u{9fff}').contains(&c) || (!c.is_ascii() && in_ranges(HAN, c))
 }
 
 pub(crate) fn pronunciation(c: char) -> Option<&'static str> {
+    if c.is_ascii() {
+        return None;
+    }
     let at = entry(PINYIN, c)?;
     let tail = &SYLLABLES[number(PINYIN, at + 4) as usize..];
     let end = tail.iter().position(|b| *b == 0)?;
@@ -73,8 +79,31 @@ pub(crate) fn pronunciation(c: char) -> Option<&'static str> {
 }
 
 pub fn normalize(text: &str) -> String {
-    text.split_whitespace()
-        .map(|word| word.chars().map(lower).collect::<String>())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut result = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        result.extend(word.chars().map(lower));
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_paths_agree_with_the_frozen_tables() {
+        for c in ('\0'..='\u{7f}').chain('\u{4e00}'..='\u{9fff}') {
+            assert_eq!(han(c), in_ranges(HAN, c));
+            let mapped = entry(LOWER, c)
+                .map(|at| number(LOWER, at + 4))
+                .unwrap_or(c as u32);
+            assert_eq!(lower(c) as u32, mapped);
+            if c.is_ascii() {
+                assert!(entry(PINYIN, c).is_none());
+            }
+        }
+    }
 }

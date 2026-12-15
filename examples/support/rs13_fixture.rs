@@ -82,6 +82,8 @@ fn items(range: std::ops::Range<usize>) -> ModelRc<LauncherItem> {
             fallback: name.chars().next().unwrap_or('?').to_string().into(),
             system: index >= 6,
             pinned: index < 2,
+            checked: false,
+            unavailable: false,
             icon: slint::Image::default(),
         })
         .collect::<Vec<_>>(),
@@ -260,6 +262,7 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
         startup: false,
         keep_open_on_blur: false,
         show_on_cursor_monitor: false,
+        prefer_existing_window: false,
         space: true,
         maximum: "8".into(),
         fullscreen: false,

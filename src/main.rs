@@ -312,26 +312,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         ui::connect(&app, diagnostics, fixture, measurement.clone());
         None
     } else {
-        let options = lifecycle
-            .as_ref()
-            .and_then(|controller| controller.hotkey_client())
-            .map(|hotkey| {
-                let startup = (!identity.is_portable())
-                    .then(|| platform::windows::preferences::Startup::for_instance(&identity))
-                    .transpose()?;
-                Ok::<_, velo_slint::core::DataError>(velo_slint::core::service::Options {
-                    hotkey,
-                    startup,
-                    identity: identity.clone(),
-                })
-            })
-            .transpose()?;
         Some(business::Controller::connect(
             &app,
             confirmations.clone(),
-            &identity.data_dir,
+            &identity,
             diagnostics,
-            options,
+            lifecycle
+                .clone()
+                .ok_or("business requires the launcher lifecycle")?,
             hotkey_override,
             measurement.clone(),
         )?)
@@ -374,6 +362,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let weak_app = app.as_weak();
     let mut composition = input::Composition::default();
     let mut modifiers = ModifiersState::empty();
+    let number_shortcuts = ui::NumberShortcuts::connect(&app);
     let event_measurement = measurement.clone();
     let event_lifecycle = lifecycle.clone();
     let event_imports = imports.clone();
@@ -419,7 +408,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 event_probe.borrow_mut().redraw_events += 1;
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if event.state.is_pressed() => {
                 measurement::event(&event_measurement, "native_key_down", "");
                 if let Some(app) = weak_app.upgrade()
                     && let Some(workspace) =
@@ -441,16 +434,31 @@ fn main() -> Result<(), Box<dyn Error>> {
                 {
                     return EventResult::PreventDefault;
                 }
+                // Slint's text is identical for top-row and NumLock digits.
+                if modifiers == ModifiersState::CONTROL
+                    && !is_synthetic
+                    && let Some(app) = weak_app.upgrade()
+                    && number_shortcuts.press(&app, event.physical_key, event.repeat)
+                {
+                    return EventResult::PreventDefault;
+                }
             }
             WindowEvent::ModifiersChanged(state) => {
                 modifiers = state.state();
                 if let Some(controller) = &event_lifecycle {
                     controller.modifiers(modifiers);
                 }
+                if let Some(app) = weak_app.upgrade() {
+                    number_shortcuts.modifiers(&app, modifiers);
+                }
             }
             WindowEvent::HoveredFile(_) => {
                 if let Some(app) = weak_app.upgrade() {
-                    app.set_drop_hovering(app.get_presented() && !app.get_native_dialog_active());
+                    app.set_drop_hovering(
+                        app.get_presented()
+                            && !app.get_native_dialog_active()
+                            && !app.get_alias_open(),
+                    );
                 }
             }
             WindowEvent::HoveredFileCancelled => {
@@ -474,6 +482,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     &format!("focused={focused}"),
                 );
                 if let Some(app) = weak_app.upgrade() {
+                    if !focused {
+                        number_shortcuts.invalidate(&app);
+                    }
                     if !focused
                         && app.get_workspace_recording()
                         && let Some(workspace) =
@@ -482,6 +493,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                         workspace.stop_action_recording(&app);
                     }
                     app.set_native_focused(*focused);
+                    if !focused && event_lifecycle.is_some() {
+                        app.invoke_group_focus_lost();
+                    }
                     if let Some(controller) = &event_lifecycle {
                         controller.focused(*focused);
                     } else if *focused {
@@ -505,6 +519,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             WindowEvent::Ime(event) => {
                 let active = composition.update(event);
                 if let Some(app) = weak_app.upgrade() {
+                    if active {
+                        number_shortcuts.invalidate(&app);
+                    }
                     app.set_native_composing(active);
                 }
                 // Keep user text and file paths out of diagnostics.
@@ -653,6 +670,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .then(|| everything_probe::Controller::start(&app, &identity.data_dir));
     slint::run_event_loop_until_quit()?;
     drop(workspace);
+    app.invoke_ctrl_numbers_invalidated();
     app.set_presented(false);
     app.hide()?;
     if let Some(controller) = &business {

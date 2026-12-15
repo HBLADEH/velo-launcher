@@ -17,6 +17,7 @@ pub mod system_tools;
 pub mod tray_overflow;
 pub mod updater;
 pub mod window;
+pub mod window_switch;
 pub mod workspace;
 pub mod workspace_actions;
 pub mod workspace_input;

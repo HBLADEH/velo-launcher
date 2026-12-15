@@ -18,6 +18,17 @@ use crate::{AppWindow, ContextMenuEntry, ContextMenuWindow, business};
 #[cfg(test)]
 mod tests;
 
+pub(crate) mod application_action {
+    pub const OPEN: i32 = 1;
+    pub const OPEN_DIRECTORY: i32 = 2;
+    pub const RUN_AS_ADMIN: i32 = 3;
+    pub const TOGGLE_PIN: i32 = 4;
+    pub const DISMISS_FREQUENT: i32 = 5;
+    pub const BUILD_GROUP: i32 = 6;
+    pub const EDIT_ALIAS: i32 = 7;
+    pub const LAUNCH_ORIGINAL: i32 = 8;
+}
+
 thread_local! {
     static CURRENT: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
     static CREATING: Cell<bool> = const { Cell::new(false) };
@@ -190,17 +201,37 @@ pub fn active_ticket() -> Option<u64> {
     CURRENT.with_borrow(|current| current.as_ref().map(|session| session.ticket))
 }
 
-pub fn update_actions(ticket: u64, entries: [(i32, bool); 2]) {
+pub(crate) fn choose_in_business_probe(action: i32) -> bool {
+    let session = CURRENT.with_borrow(Clone::clone);
+    let Some(session) = session else {
+        return false;
+    };
+    if !session
+        .view
+        .get_entries()
+        .iter()
+        .any(|entry| entry.action == action && entry.enabled)
+    {
+        return false;
+    }
+    session.view.invoke_chosen(action);
+    true
+}
+
+pub fn update_application_capabilities(ticket: u64, directory: bool, admin: bool) {
     let session = CURRENT.with_borrow(Clone::clone);
     let Some(session) = session.filter(|session| session.ticket == ticket) else {
         return;
     };
     let model = session.view.get_entries();
     for (index, mut entry) in model.iter().enumerate() {
-        if let Some((_, enabled)) = entries.iter().find(|(action, _)| *action == entry.action)
-            && entry.enabled != *enabled
-        {
-            entry.enabled = *enabled;
+        let enabled = match entry.action {
+            application_action::OPEN_DIRECTORY => directory,
+            application_action::RUN_AS_ADMIN => admin,
+            _ => continue,
+        };
+        if entry.enabled != enabled {
+            entry.enabled = enabled;
             model.set_row_data(index, entry);
         }
     }

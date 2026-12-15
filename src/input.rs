@@ -2,8 +2,24 @@
 
 use slint::platform::Key;
 use slint::winit_030::winit::event::Ime;
+use slint::winit_030::winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::navigation::Direction;
+
+pub fn choice_number(key: PhysicalKey) -> Option<usize> {
+    Some(match key {
+        PhysicalKey::Code(KeyCode::Digit1) => 1,
+        PhysicalKey::Code(KeyCode::Digit2) => 2,
+        PhysicalKey::Code(KeyCode::Digit3) => 3,
+        PhysicalKey::Code(KeyCode::Digit4) => 4,
+        PhysicalKey::Code(KeyCode::Digit5) => 5,
+        PhysicalKey::Code(KeyCode::Digit6) => 6,
+        PhysicalKey::Code(KeyCode::Digit7) => 7,
+        PhysicalKey::Code(KeyCode::Digit8) => 8,
+        PhysicalKey::Code(KeyCode::Digit9) => 9,
+        _ => return None,
+    })
+}
 
 #[derive(Default)]
 pub struct Composition {
@@ -36,6 +52,8 @@ pub enum Command {
     ApplicationMenu,
     CloseAppearance,
     CloseImport,
+    PickingEscape,
+    PickingNext,
     ClearQuery,
     Hide,
     Consume,
@@ -52,6 +70,7 @@ pub struct Context {
     pub space_launch: bool,
     pub everything_enabled: bool,
     pub file_mode: bool,
+    pub picking_members: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,14 +106,22 @@ pub fn command_with_modifiers(
         return None;
     }
     let key = |key: Key| text.chars().eq(std::iter::once(char::from(key)));
+    let picking = context.picking_members && !context.appearance_open && !context.import_open;
+    if picking && !modifiers.shift && modifiers.control && key(Key::Return) {
+        return Some(if repeat {
+            Command::Consume
+        } else {
+            Command::PickingNext
+        });
+    }
     if modifiers.shift
         && !modifiers.control
         && key(Key::F10)
-        && context.input_focused
+        && (context.input_focused || picking)
         && !context.appearance_open
         && !context.import_open
     {
-        return Some(if repeat {
+        return Some(if repeat || picking {
             Command::Consume
         } else if context.file_mode {
             Command::FileMenu
@@ -110,6 +137,12 @@ pub fn command_with_modifiers(
             Command::CloseAppearance
         } else if context.import_open {
             Command::CloseImport
+        } else if picking {
+            if repeat {
+                Command::Consume
+            } else {
+                Command::PickingEscape
+            }
         } else if !context.query_empty {
             Command::ClearQuery
         } else if context.file_mode {
@@ -122,7 +155,7 @@ pub fn command_with_modifiers(
         return None;
     }
     if key(Key::Tab) {
-        return context.everything_enabled.then_some(if repeat {
+        return (context.everything_enabled && !picking).then_some(if repeat {
             Command::Consume
         } else {
             Command::SwitchFileMode
@@ -142,7 +175,9 @@ pub fn command_with_modifiers(
         } else {
             Command::OpenFile(modifiers.control)
         }
-    } else if key(Key::Return) || (text == " " && context.space_launch && !context.file_mode) {
+    } else if key(Key::Return)
+        || (text == " " && context.space_launch && !context.file_mode && !picking)
+    {
         if repeat {
             Command::Consume
         } else {
@@ -175,6 +210,7 @@ mod tests {
             space_launch: false,
             everything_enabled: false,
             file_mode: false,
+            picking_members: false,
         }
     }
 
@@ -438,6 +474,60 @@ mod tests {
                     ..context
                 }
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn picking_owns_escape_and_next_without_intercepting_text_or_ime() {
+        let picking = Context {
+            picking_members: true,
+            everything_enabled: true,
+            space_launch: true,
+            ..context()
+        };
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        for (key, repeat, expected) in [
+            (Key::Return, false, Command::Choose),
+            (Key::Return, true, Command::Consume),
+            (Key::Escape, false, Command::PickingEscape),
+            (Key::Escape, true, Command::Consume),
+            (Key::DownArrow, false, Command::Navigate(Direction::Down)),
+        ] {
+            assert_eq!(
+                command(&char::from(key).to_string(), false, repeat, &picking),
+                Some(expected)
+            );
+        }
+        assert_eq!(command(&key(Key::Tab), false, false, &picking), None);
+        assert_eq!(command(" ", false, false, &picking), None);
+        assert_eq!(command_with_modifiers("a", ctrl, false, &picking), None);
+        assert_eq!(
+            command_with_modifiers(&key(Key::F10), shift, false, &picking),
+            Some(Command::Consume)
+        );
+        assert_eq!(
+            command_with_modifiers(&key(Key::Return), ctrl, false, &picking),
+            Some(Command::PickingNext)
+        );
+        assert_eq!(
+            command_with_modifiers(&key(Key::Return), ctrl, true, &picking),
+            Some(Command::Consume)
+        );
+        let composing = Context {
+            composing: true,
+            ..picking
+        };
+        assert_eq!(command(&key(Key::Escape), false, false, &composing), None);
+        assert_eq!(
+            command_with_modifiers(&key(Key::Return), ctrl, false, &composing),
             None
         );
     }

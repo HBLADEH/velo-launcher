@@ -187,7 +187,7 @@ impl Controller {
         if !app.get_presented() || app.get_native_dialog_active() {
             return;
         }
-        if app.get_groups_open() {
+        if app.get_groups_open() || app.get_alias_open() {
             app.set_drop_hovering(false);
             return;
         }

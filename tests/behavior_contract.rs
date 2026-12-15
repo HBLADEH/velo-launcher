@@ -134,9 +134,11 @@ fn go_normalization_and_ranked_search_outputs_match() {
     for case in fixture.normalizations {
         assert_eq!(normalize(&case.input), case.expected, "{}", case.name);
     }
+    let mut query_count = 0;
     for case in fixture.searches {
         let index = Index::new(case.apps.into_iter().map(Arc::new));
         for query in case.queries {
+            query_count += 1;
             let actual = index.query(
                 &query.query,
                 usize::try_from(query.limit).unwrap_or(0),
@@ -151,6 +153,52 @@ fn go_normalization_and_ranked_search_outputs_match() {
             );
         }
     }
+    assert_eq!(query_count, 152);
+}
+
+#[test]
+fn application_index_preserves_old_results_except_two_chongqing_queries() {
+    let mut expected_differences = [false, true].map(Some);
+    let mut query_count = 0;
+    for case in fixture().searches {
+        let apps: Vec<_> = case.apps.into_iter().map(Arc::new).collect();
+        let index = Index::for_applications(apps.iter().cloned(), &BTreeMap::new());
+        for query in case.queries {
+            query_count += 1;
+            let actual = index.query(
+                &query.query,
+                usize::try_from(query.limit).unwrap_or(0),
+                query.fuzzy,
+                &query.weights.unwrap_or_default(),
+                query.weight,
+            );
+            let label = format!("{} {:?} fuzzy={}", case.name, query.query, query.fuzzy);
+            if (case.name.as_str(), query.query.as_str())
+                == ("pinyin-alias-and-profiles", "chongqing")
+            {
+                let fuzzy = &mut expected_differences[usize::from(query.fuzzy)];
+                assert_eq!(
+                    fuzzy.take(),
+                    Some(query.fuzzy),
+                    "{label}: duplicate difference"
+                );
+                assert!(query.expected.is_empty(), "{label}: old result");
+                let item = apps.iter().find(|item| item.id == "poly").unwrap();
+                results(
+                    &actual,
+                    &[ExpectedResult {
+                        item: item.as_ref().clone(),
+                        score: 800.0,
+                    }],
+                    &label,
+                );
+            } else {
+                results(&actual, &query.expected, &label);
+            }
+        }
+    }
+    assert_eq!(query_count, 152);
+    assert_eq!(expected_differences, [None, None]);
 }
 
 #[test]

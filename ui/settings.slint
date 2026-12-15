@@ -6,7 +6,7 @@ import { WorkspaceEditorState, WorkspaceSettings } from "workspace-settings.slin
 export { LicenseEntry } from "settings-controls.slint";
 
 export struct SettingsDraft {
-    startup: bool, keep-open-on-blur: bool, show-on-cursor-monitor: bool, space: bool, maximum: string,
+    startup: bool, keep-open-on-blur: bool, show-on-cursor-monitor: bool, space: bool, prefer-existing-window: bool, maximum: string,
     fullscreen: bool, everything: bool, everything-executable: string,
     theme: int, layout: int, fuzzy: bool, weight: string,
     show-pinned-projects: bool, show-frequent-projects: bool, show-system-shortcuts: bool,
@@ -239,6 +239,7 @@ export component SettingsPanel inherits FocusScope {
             {name: "cancel", x: (actions.x + cancel.x) / 1px, y: (actions.y + cancel.y) / 1px, width: cancel.width / 1px, height: cancel.height / 1px},
             {name: "save", x: (actions.x + save.x) / 1px, y: (actions.y + save.y) / 1px, width: save.width / 1px, height: save.height / 1px},
             {name: "show-on-cursor-monitor", x: (cursor-monitor-switch.absolute-position.x - root.absolute-position.x) / 1px, y: (cursor-monitor-switch.absolute-position.y - root.absolute-position.y) / 1px, width: cursor-monitor-switch.width / 1px, height: cursor-monitor-switch.height / 1px},
+            {name: "prefer-existing-window", x: (existing-window-switch.absolute-position.x - root.absolute-position.x) / 1px, y: (existing-window-switch.absolute-position.y - root.absolute-position.y) / 1px, width: existing-window-switch.width / 1px, height: existing-window-switch.height / 1px},
             {name: "telemetry", x: (telemetry-switch.absolute-position.x - root.absolute-position.x) / 1px, y: (telemetry-switch.absolute-position.y - root.absolute-position.y) / 1px, width: telemetry-switch.width / 1px, height: telemetry-switch.height / 1px},
             {name: "telemetry-preview", x: (preview-button.absolute-position.x - root.absolute-position.x) / 1px, y: (preview-button.absolute-position.y - root.absolute-position.y) / 1px, width: preview-button.width / 1px, height: preview-button.height / 1px},
             {name: "maximum", x: (body.x + general.x + 1px + maximum-row.control-x) / 1px, y: (body.y + body.content-y + general.y + general-group.y + maximum-row.y + maximum-row.control-y) / 1px, width: maximum.width / 1px, height: maximum.height / 1px},
@@ -358,6 +359,12 @@ export component SettingsPanel inherits FocusScope {
                         title: "在鼠标所在屏幕呼出";
                         detail: "关闭时，再次呼出会使用上次的窗口位置。";
                         cursor-monitor-switch := SettingSwitch { label: "在鼠标所在屏幕呼出"; checked <=> root.draft.show-on-cursor-monitor; enabled: root.enabled; }
+                    }
+                    Divider {}
+                    SettingRow {
+                        title: "优先切回已打开的应用";
+                        detail: "仅在能确定唯一窗口时切回，可右键按原方式启动。";
+                        existing-window-switch := SettingSwitch { label: "优先切回已打开的应用"; checked <=> root.draft.prefer-existing-window; enabled: root.enabled; }
                     }
                     Divider {}
                     SettingRow {

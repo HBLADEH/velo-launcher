@@ -76,6 +76,8 @@ try {
             New-Item -ItemType Directory -Path $nativeDirectory -Force | Out-Null
             & cargo build --locked --no-default-features --features $feature --example rs11_update_capture
             if ($LASTEXITCODE -ne 0) { throw "RS-11 update capture helper build failed: $name" }
+            & cargo build --locked --no-default-features --features $feature --example launch_groups_helper
+            if ($LASTEXITCODE -ne 0) { throw "Launch-group helper build failed: $name" }
             & cargo run --locked --no-default-features --features $feature --example rs10_windows -- (Join-Path $nativeDirectory 'native.json')
             if ($LASTEXITCODE -ne 0) { throw "RS-10 native Windows verification failed: $name" }
             & cargo run --locked --no-default-features --features $feature --example rs11_windows -- `
@@ -174,7 +176,7 @@ try {
                 throw "Input component smoke test failed: $name (exit $($inputProcess.ExitCode))"
             }
             if ($SkipChecks) {
-                foreach ($example in 'rs11_update_capture','rs10_windows') {
+                foreach ($example in 'rs11_update_capture','rs10_windows','launch_groups_helper') {
                     & cargo build --locked --no-default-features --features $feature --example $example
                     if ($LASTEXITCODE -ne 0) { throw "Business UI fixture helper build failed: $name/$example" }
                 }
