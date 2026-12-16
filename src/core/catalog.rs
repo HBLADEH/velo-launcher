@@ -37,16 +37,15 @@ impl Catalog {
     /// Build on a bounded background worker before publishing the snapshot.
     /// Input must already have the scanner's deduplication/filtering applied.
     pub fn new(visible: &[AppItem], library: &ApplicationLibrary, tools: &[AppItem]) -> Self {
-        Self::with_groups(visible, library, tools, &Collection::default())
+        Self::with_groups(visible.to_vec(), library, tools, &Collection::default())
     }
 
     pub(super) fn with_groups(
-        visible: &[AppItem],
+        mut visible: Vec<AppItem>,
         library: &ApplicationLibrary,
         tools: &[AppItem],
         groups: &Collection,
     ) -> Self {
-        let mut visible = visible.to_vec();
         for item in library.applications.iter().flatten() {
             visible.retain(|current| current.id != item.id);
             let mut item = item.clone();
@@ -292,29 +291,28 @@ impl Catalog {
         let ids: BTreeSet<_> = pinned.iter().map(|item| item.id.as_str()).collect();
         let weights = history.scores("", now)?;
         let weight = |id: &str| weights.get(id).copied().unwrap_or(0.0);
-        let mut frequent = self
-            .index
-            .query("", self.index.len(), false, &BTreeMap::new(), 0.0)
-            .into_iter()
-            .map(|result| result.item)
-            .collect::<Vec<_>>();
-        frequent.extend(
-            self.group_index
-                .items()
-                .filter(|item| history.launch_count(&item.id) > 0)
-                .cloned(),
-        );
-        // Personal history precedes cold-start priority, independently of the
-        // search history setting; stable ties retain the search baseline order.
-        frequent.retain(|item| {
+        let eligible = |item: &AppItem| {
             !ids.contains(item.id.as_str())
                 && !self
                     .frequent_dismissals
                     .get(&item.id)
                     .is_some_and(|&count| count == history.launch_count(&item.id))
-        });
-        frequent.sort_by(|a, b| weight(&b.id).total_cmp(&weight(&a.id)));
-        frequent.truncate(frequent_limit);
+        };
+        let mut frequent = self.index.frequent(frequent_limit, eligible, weight);
+        // Groups follow applications on equal history scores, in library order.
+        for group in self.group_index.items() {
+            if history.launch_count(&group.id) > 0 && eligible(group) {
+                let score = weight(&group.id);
+                let at =
+                    frequent.partition_point(|item| weight(&item.id).total_cmp(&score).is_ge());
+                if at < frequent_limit {
+                    if frequent.len() == frequent_limit {
+                        frequent.pop();
+                    }
+                    frequent.insert(at, group.clone());
+                }
+            }
+        }
         let mut tools: Vec<_> = self
             .tools
             .iter()
@@ -461,6 +459,63 @@ mod tests {
     use crate::core::launch_groups::Group;
 
     #[test]
+    fn limited_home_preserves_history_ties_and_filters_before_ranking() {
+        let apps = [
+            ("pinned", "Pinned", "Manual"),
+            ("dismissed", "Dismissed", "Desktop"),
+            ("recent", "Tool", "Start Menu"),
+            ("other", "Z", "Manual"),
+            ("tie-b", "alpha", "Desktop"),
+            ("tie-a", "Alpha", "Desktop"),
+            ("last", "Beta", "Desktop"),
+        ]
+        .map(|(id, name, source)| AppItem {
+            id: id.into(),
+            name: name.into(),
+            source: source.into(),
+            ..AppItem::default()
+        });
+        let mut library = ApplicationLibrary::empty().with_new_pin(&apps[0]).unwrap();
+        library.frequent_dismissals.insert("dismissed".into(), 2);
+        let mut groups = Collection::default();
+        for id in ["group:z", "group:a", "group:unused"] {
+            groups.groups.push(Group {
+                id: id.into(),
+                name: id.into(),
+                ..Group::default()
+            });
+        }
+        let catalog = Catalog::with_groups(apps.into(), &library, &[], &groups);
+        let now = DateTime::UNIX_EPOCH;
+        let mut history = History::default();
+        for id in [
+            "dismissed",
+            "pinned",
+            "recent",
+            "group:z",
+            "group:a",
+            "dismissed",
+        ] {
+            history = history.record(id, "", now.fixed_offset()).unwrap();
+        }
+        let expected = [
+            "recent", "group:z", "group:a", "other", "tie-a", "tie-b", "last",
+        ];
+        for limit in 0..=expected.len() + 1 {
+            let home = catalog
+                .home_with_frequent_limit(&history, now, limit)
+                .unwrap();
+            assert_eq!(
+                home.frequent
+                    .iter()
+                    .map(|i| i.id.as_str())
+                    .collect::<Vec<_>>(),
+                &expected[..limit.min(expected.len())]
+            );
+        }
+    }
+
+    #[test]
     fn repeated_or_missing_owners_suspend_only_the_conflicting_keys() {
         let apps = ["one", "two", "three"].map(|id| AppItem {
             id: id.into(),
@@ -558,7 +613,7 @@ mod tests {
             keywords: Some(vec!["fixture-tool".into()]),
             ..app("system:fixture", "Fixture menu")
         };
-        let catalog = Catalog::with_groups(&apps, &library, &[tool], &groups);
+        let catalog = Catalog::with_groups(apps.to_vec(), &library, &[tool], &groups);
         let config = Config::default();
         let history = History::default();
         let now = DateTime::UNIX_EPOCH;
@@ -628,7 +683,7 @@ mod tests {
         });
         let library = ApplicationLibrary::empty().with_new_pin(&pinned).unwrap();
         let apps = [used, pinned, exact, plain];
-        let catalog = Catalog::with_groups(&apps, &library, &[tool], &groups);
+        let catalog = Catalog::with_groups(apps.to_vec(), &library, &[tool], &groups);
         let now = DateTime::UNIX_EPOCH;
         let history = History::default()
             .record("used", "chongqing", now.fixed_offset())
@@ -679,7 +734,7 @@ mod tests {
                 ..Group::default()
             });
         }
-        let catalog = Catalog::with_groups(&[music], &ApplicationLibrary::empty(), &[], &groups);
+        let catalog = Catalog::with_groups(vec![music], &ApplicationLibrary::empty(), &[], &groups);
         let history = History::default();
         let mut config = Config::default();
         for fuzzy in [false, true] {

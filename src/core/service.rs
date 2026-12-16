@@ -399,7 +399,7 @@ impl Shared {
             groups_available: self.groups.get().is_some(),
             enabled_workspace: WorkspaceConfig::read_enabled(&config).map(Arc::new),
             catalog: Arc::new(Catalog::with_groups(
-                &items,
+                items,
                 &library,
                 &self
                     .tools
@@ -1829,7 +1829,7 @@ fn initialize(shared: &Shared) -> Result<()> {
     {
         super::migration::preserve(&shared.directory, id)?;
     }
-    let store = Arc::new(DataStore::open(&shared.directory)?);
+    let mut store = DataStore::open(&shared.directory)?;
     match launch_groups::open(&shared.directory) {
         Ok(groups) => {
             let _ = shared.groups.set(groups);
@@ -1839,32 +1839,33 @@ fn initialize(shared: &Shared) -> Result<()> {
             error.operation
         ),
     }
-    if matches!(store.index, IndexLoad::RebuildRequired(_)) {
+    let notice = if matches!(store.index, IndexLoad::RebuildRequired(_)) {
         let original = std::fs::read(shared.directory.join("index.json"))
             .map_err(|e| DataError::new("preserve unusable index", e))?;
         storage::preserve_bytes(&shared.directory, "index.json.unusable", &original)?;
-    }
-    let cache = Arc::new(match &store.index {
-        IndexLoad::Ready(cache) => cache.clone(),
+        "索引缓存无效，正在后台重建；原文件已保留"
+    } else {
+        ""
+    };
+    // The snapshot owns the index. Keeping a second copy in the long-lived
+    // store would retain the startup file and app tables across every refresh.
+    let cache = match std::mem::replace(&mut store.index, IndexLoad::Missing) {
+        IndexLoad::Ready(cache) => cache,
         _ => IndexCache {
             version: 1,
             ..IndexCache::default()
         },
-    });
-    let notice = match &store.index {
-        IndexLoad::RebuildRequired(_) => "索引缓存无效，正在后台重建；原文件已保留",
-        _ => "",
     };
     shared
         .store
-        .set(store)
+        .set(Arc::new(store))
         .map_err(|_| DataError::new("initialize catalog", "already initialized"))?;
     *shared
         .tools
         .write()
         .map_err(|_| DataError::new("publish system tools", "poisoned lock"))? =
         system_tools::discover()?;
-    shared.publish(cache)?;
+    shared.publish(Arc::new(cache))?;
     shared.status(true, notice);
     Ok(())
 }
@@ -2872,6 +2873,32 @@ mod tests {
     }
 
     #[test]
+    fn startup_keeps_unusable_index_bytes_and_requests_a_rebuild() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("index.json");
+        let original = br#"{"version":999,"future":"keep me"}"#;
+        fs::write(&path, original).unwrap();
+        let shared = shared(directory.path());
+        initialize(&shared).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let backup = fs::read_dir(directory.path())
+            .unwrap()
+            .flatten()
+            .find(|file| {
+                file.file_name()
+                    .to_string_lossy()
+                    .starts_with("index.json.unusable-")
+            })
+            .unwrap();
+        assert_eq!(fs::read(backup.path()).unwrap(), original);
+        assert!(shared.snapshot().unwrap().unwrap().cache.apps.is_none());
+        assert!(shared.events.lock().unwrap().1.iter().any(|event| {
+            matches!(event, Event::Status { scanning: true, notice } if !notice.is_empty())
+        }));
+    }
+
+    #[test]
     fn stale_cancelled_or_failed_commits_keep_the_published_index_and_do_not_prune() {
         let directory = tempfile::tempdir().unwrap();
         let index_path = directory.path().join("index.json");
@@ -2879,6 +2906,12 @@ mod tests {
         let shared = shared(directory.path());
         initialize(&shared).unwrap();
         let old = shared.snapshot().unwrap().unwrap();
+        assert!(old.catalog.item("old").is_some());
+        assert!(!matches!(
+            shared.store.get().unwrap().index,
+            IndexLoad::Ready(_)
+        ));
+        let startup_cache = Arc::downgrade(&old.cache);
         let disk = fs::read(&index_path).unwrap();
         let icon_dir = directory.path().join("cache/icons");
         fs::create_dir_all(&icon_dir).unwrap();
@@ -2898,6 +2931,8 @@ mod tests {
         assert!(unreferenced.exists());
         drop(lock);
         assert!(commit_index(&shared, cache("new"), &old.cache, &shared.refresh.ticket()).unwrap());
+        drop(old);
+        assert!(startup_cache.upgrade().is_none());
         assert!(
             shared
                 .snapshot()

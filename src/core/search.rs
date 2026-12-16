@@ -13,8 +13,8 @@ const MAX_ADDED_PINYIN_CHARACTERS: usize = 64;
 struct Entry {
     item: Arc<AppItem>,
     name: String,
-    terms: Vec<String>,
-    aliases: Vec<String>,
+    terms: Box<[String]>,
+    aliases: Box<[String]>,
     priority: f64,
 }
 
@@ -131,8 +131,8 @@ impl Index {
                     Entry {
                         item,
                         name,
-                        terms,
-                        aliases,
+                        terms: terms.into_boxed_slice(),
+                        aliases: aliases.into_boxed_slice(),
                         priority,
                     }
                 })
@@ -149,6 +149,42 @@ impl Index {
 
     pub(super) fn items(&self) -> impl Iterator<Item = &Arc<AppItem>> {
         self.entries.iter().map(|entry| &entry.item)
+    }
+
+    /// Home sorts by history first, then the empty-query search order.
+    /// Keep only the displayed prefix, even for a catalogue of thousands.
+    pub(super) fn frequent(
+        &self,
+        limit: usize,
+        include: impl Fn(&AppItem) -> bool,
+        weight: impl Fn(&str) -> f64,
+    ) -> Vec<Arc<AppItem>> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut top: Vec<(&Entry, f64)> = Vec::with_capacity(limit.min(self.len()));
+        for entry in self.entries.iter().filter(|entry| include(&entry.item)) {
+            let score = weight(&entry.item.id);
+            let ahead = |&(other, other_score): &(&Entry, f64)| {
+                other_score
+                    .total_cmp(&score)
+                    .then_with(|| other.priority.total_cmp(&entry.priority))
+                    .then_with(|| entry.name.cmp(&other.name))
+                    .then_with(|| entry.item.id.cmp(&other.item.id))
+                    .is_ge()
+            };
+            if top.len() == limit {
+                if top.last().is_some_and(ahead) {
+                    continue;
+                }
+                top.pop();
+            }
+            let at = top.partition_point(ahead);
+            top.insert(at, (entry, score));
+        }
+        top.into_iter()
+            .map(|(entry, _)| entry.item.clone())
+            .collect()
     }
 
     pub fn query(
@@ -229,10 +265,10 @@ impl Index {
                         && (&other.name, &other.item.id) <= (&entry.name, &entry.item.id))
             });
             if position < limit {
-                top.insert(position, (entry, score));
-                if top.len() > limit {
+                if top.len() == limit {
                     top.pop();
                 }
+                top.insert(position, (entry, score));
             }
         }
         top.into_iter()
