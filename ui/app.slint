@@ -275,6 +275,7 @@ export component AppWindow inherits Window {
     callback launch-started(bool);
     callback launch-finished(bool);
     callback settings-requested();
+    callback layout-preview-changed();
     callback settings-save();
     callback copy-text(string) -> bool;
     callback hotkey-committed(string);
@@ -540,7 +541,10 @@ export component AppWindow inherits Window {
     changed file-active => { root.file-presentation-changed(root.file-active); }
     changed search-only-home => { root.layout-changed(); }
     changed home-height => { if root.is-home && !root.appearance-open { root.layout-changed(); } }
-    changed layout-editing => { root.layout-changed(); }
+    changed layout-editing => {
+        root.layout-preview-changed();
+        root.layout-changed();
+    }
     changed show-pinned-projects => { root.icon-viewport-changed(); }
     changed show-frequent-projects => { root.icon-viewport-changed(); }
     changed show-system-shortcuts => { root.icon-viewport-changed(); }

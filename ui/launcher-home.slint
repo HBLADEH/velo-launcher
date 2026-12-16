@@ -1,6 +1,5 @@
-import { ActionButton, ContentScroll, Glyph, HomeSection, LauncherItem, SurfaceBackground, Theme } from "components.slint";
-
-export struct VisibleIconRange { first: int, end: int }
+import { ActionButton, ContentScroll, Glyph, HomeSection, LauncherItem, SurfaceBackground, Theme, VisibleIconRange } from "components.slint";
+export { VisibleIconRange } from "components.slint";
 
 export global LauncherMetrics {
     out property <length> header-height: 79px;
@@ -411,6 +410,7 @@ export component LauncherHome inherits ContentScroll {
             columns: root.columns;
             visible: self.items.length > 0;
             interactive: !root.preview;
+            visible-range: root.icon-range(0);
             selected-id: root.selected-id; entered: root.entered;
             reorder-enabled: root.reorder-enabled;
             viewport-top: root.absolute-position.y;
@@ -428,6 +428,7 @@ export component LauncherHome inherits ContentScroll {
             columns: root.columns;
             visible: root.show-frequent-projects;
             interactive: !root.preview;
+            visible-range: root.icon-range(1);
             items: self.visible ? root.frequent-items : [];
             selected-id: root.selected-id; entered: root.entered;
             hovered(id) => { root.hovered(id); }
@@ -442,6 +443,7 @@ export component LauncherHome inherits ContentScroll {
             title: "系统快捷"; columns: root.columns;
             visible: root.show-system-shortcuts;
             interactive: !root.preview;
+            visible-range: root.icon-range(2);
             expandable: root.business-enabled && root.system-total-count > 12;
             expanded: root.all-system-tools;
             total-count: root.business-enabled ? root.system-total-count : root.system-items.length;
@@ -515,7 +517,7 @@ export component LauncherPreview inherits Rectangle {
     }
     home := LauncherHome {
         x: 0px; y: header.height; width: parent.width; height: max(0px, parent.height - self.y - LauncherMetrics.footer-height);
-        enabled: root.enabled; visible: !root.search-only;
+        enabled: root.enabled; visible: root.visible && !root.search-only;
         columns: LauncherMetrics.columns(root.width); entered: true; preview: true; business-enabled: true;
         scanning: root.scanning; all-system-tools: root.all-system-tools;
         show-pinned-projects: root.show-pinned-projects;

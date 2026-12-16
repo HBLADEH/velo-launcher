@@ -549,6 +549,7 @@ export component SettingsPanel inherits FocusScope {
 
                     layout-preview := LauncherPreview {
                         x: 1px; y: 1px; width: max(1px, parent.width - 2px); height: max(1px, parent.height - 2px);
+                        visible: root.layout-editing && Theme.presented;
                         enabled: layout-editor.editing-enabled;
                         show-pinned-projects: root.draft.show-pinned-projects;
                         show-frequent-projects: root.draft.show-frequent-projects;

@@ -444,7 +444,7 @@ async fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
     let hold_wait = Duration::from_millis(550);
     let pinned = app.get_pinned_items();
     let columns = app.get_grid_columns();
-    let entries = (0..=columns).map(|index| crate::LauncherItem {
+    let entries = (0..200).map(|index| crate::LauncherItem {
         id: format!("pin-{index}").into(),
         name: format!("Pin {index}").into(),
         pinned: true,
@@ -545,6 +545,35 @@ async fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
     app.invoke_finish_pin_reorder();
     click(app, source.x, source.y);
     check(chosen.get() == 1, "pinned_tile_still_opens_on_click")?;
+
+    // Keep the pointer captured even when scrolling moves the source well
+    // outside the visible rows. Drop and click must use the original model IDs.
+    moved.replace(None);
+    press_source();
+    wait(hold_wait).await;
+    app.set_home_scroll_y(-12.0 * 96.0);
+    wait(Duration::from_millis(50)).await;
+    move_pointer(app, destination.x, destination.y);
+    release(destination);
+    check(
+        !app.invoke_icon_visible(0, 0)
+            && app.invoke_icon_visible(0, 13 * columns)
+            && moved.borrow().as_ref().is_some_and(|(from, to)| {
+                from == "pin-0" && to == &format!("pin-{}", 13 * columns)
+            })
+            && chosen.get() == 1,
+        "pin_drag_retains_offscreen_source_across_scroll",
+    )?;
+    app.invoke_finish_pin_reorder();
+    let last_click = Rc::new(RefCell::new(slint::SharedString::default()));
+    let clicked = last_click.clone();
+    app.on_item_chosen(move |id| *clicked.borrow_mut() = id);
+    click(app, destination.x, destination.y);
+    check(
+        last_click.borrow().as_str() == format!("pin-{}", 13 * columns),
+        "pin_scroll_click_uses_visible_id",
+    )?;
+    app.set_home_scroll_y(0.0);
     app.set_business_enabled(false);
     app.set_pinned_items(pinned);
     app.invoke_clear_input();

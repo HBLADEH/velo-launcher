@@ -539,8 +539,11 @@ export component AppTile inherits Rectangle {
     accessible-value: root.selected ? "selected" : "";
 }
 
+export struct VisibleIconRange { first: int, end: int }
+
 export component HomeSection inherits Rectangle {
     in property <bool> interactive: true;
+    in property <VisibleIconRange> visible-range;
     in property <int> columns;
     in property <string> title;
     in property <string> hint;
@@ -641,55 +644,65 @@ export component HomeSection inherits Rectangle {
         border-radius: 12px; border-width: 1px; border-color: Theme.accent-line;
         background: Theme.hover;
     }
-    for item[index] in root.items: AppTile {
+    for item[index] in root.items: Rectangle {
         private property <int> slot: root.preview-slot(index);
         width: root.tile-width;
         x: root.tile-left(self.slot); y: root.tile-top(self.slot);
         animate x, y { duration: Theme.reduce-motion || !root.reorder-enabled ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         height: root.tile-height;
-        item: item;
-        interactive: root.interactive;
-        selected: root.selected-id == item.id;
-        entered: root.entered;
-        order: Math.mod(index, root.columns);
-        reorderable: root.reorder-enabled && root.items.length > 1;
-        reorder-generation: root.reorder-generation;
-        // The captured tile keeps its original hit area while a copy follows the pointer.
-        drag-source: index == root.drag-source;
-        drag-started(x, y) => {
-            root.grab-x = x;
-            root.grab-y = y;
-            root.pointer-x = self.absolute-position.x + x;
-            root.pointer-y = self.absolute-position.y + y;
-            root.drag-pointer-moved = false;
-            root.drag-source = index;
-            root.hovered(item.id);
-        }
-        drag-moved(x, y) => {
-            if index == root.drag-source && root.dragging {
-                root.drag-pointer-moved = root.drag-pointer-moved || root.pointer-x != x || root.pointer-y != y;
+        // Keep stable slots for drag capture, even when the source scrolls away.
+        // Mount a row of extra tiles on either side for movement during reorder.
+        private property <bool> in-range: root.visible-range.end > root.visible-range.first
+            && self.slot >= root.visible-range.first - root.columns
+            && self.slot < root.visible-range.end + root.columns;
+        if self.in-range || index == root.drag-source: AppTile {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            item: item;
+            interactive: root.interactive;
+            selected: root.interactive && root.selected-id == item.id;
+            pinnable: root.interactive || item.pinned;
+            animate-entry: root.interactive;
+            entered: root.entered;
+            order: Math.mod(index, root.columns);
+            reorderable: root.reorder-enabled && root.items.length > 1;
+            reorder-generation: root.reorder-generation;
+            // The captured tile keeps its original hit area while a copy follows the pointer.
+            drag-source: index == root.drag-source;
+            drag-started(x, y) => {
+                root.grab-x = x;
+                root.grab-y = y;
+                root.pointer-x = self.absolute-position.x + x;
+                root.pointer-y = self.absolute-position.y + y;
+                root.drag-pointer-moved = false;
+                root.drag-source = index;
+                root.hovered(item.id);
+            }
+            drag-moved(x, y) => {
+                if index == root.drag-source && root.dragging {
+                    root.drag-pointer-moved = root.drag-pointer-moved || root.pointer-x != x || root.pointer-y != y;
+                    root.pointer-x = x;
+                    root.pointer-y = y;
+                }
+            }
+            drag-released(x, y) => {
+                if index != root.drag-source || !root.dragging { return; }
+                // Picking up a card without moving it must not scroll or change its order.
+                let moved = root.drag-pointer-moved || root.pointer-x != x || root.pointer-y != y;
                 root.pointer-x = x;
                 root.pointer-y = y;
+                let target = root.drop-target;
+                if moved && root.reorder-enabled && target >= 0 && target != index {
+                    root.pending-target = target;
+                    if root.reordered(item.id, root.items[target].id) { return; }
+                }
+                root.reset-reorder();
             }
+            drag-cancelled => { if index == root.drag-source { root.cancel-drag(); } }
+            hovered(id) => { root.hovered(id); }
+            chosen(id) => { root.chosen(id); }
+            context-menu(id) => { root.context-menu(id); }
+            pin-toggled(id) => { root.pin-toggled(id); }
         }
-        drag-released(x, y) => {
-            if index != root.drag-source || !root.dragging { return; }
-            // Picking up a card without moving it must not scroll or change its order.
-            let moved = root.drag-pointer-moved || root.pointer-x != x || root.pointer-y != y;
-            root.pointer-x = x;
-            root.pointer-y = y;
-            let target = root.drop-target;
-            if moved && root.reorder-enabled && target >= 0 && target != index {
-                root.pending-target = target;
-                if root.reordered(item.id, root.items[target].id) { return; }
-            }
-            root.reset-reorder();
-        }
-        drag-cancelled => { if index == root.drag-source { root.cancel-drag(); } }
-        hovered(id) => { root.hovered(id); }
-        chosen(id) => { root.chosen(id); }
-        context-menu(id) => { root.context-menu(id); }
-        pin-toggled(id) => { root.pin-toggled(id); }
     }
     if root.drag-source >= 0 && root.drag-source < root.items.length: AppTile {
         x: root.dragging ? root.grid-x - root.grab-x : root.tile-left(root.pending-target);

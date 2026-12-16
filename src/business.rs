@@ -334,6 +334,16 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(&controller);
+        app.on_layout_preview_changed(move || {
+            if let Some(controller) = weak.upgrade()
+                && let Some(app) = controller.app.upgrade()
+                && !app.get_is_home()
+                && let Some(snapshot) = controller.snapshot.borrow().as_ref()
+            {
+                update_preview(&app, snapshot);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
         app.on_telemetry_requested(move || {
             if let Some(controller) = weak.upgrade()
                 && let Some(app) = controller.app.upgrade()
@@ -1275,10 +1285,8 @@ impl Controller {
             return;
         };
         if app.get_file_mode() {
-            if app.get_appearance_open() {
-                if refresh_home(&app, &snapshot).is_err() {
-                    app.set_settings_notice("无法更新启动台预览".into());
-                }
+            if app.get_layout_editing() {
+                update_preview(&app, &snapshot);
                 self.dirty.set(false);
                 self.queue_viewport();
             }
@@ -1343,15 +1351,7 @@ impl Controller {
                 app.set_selection_notice("搜索失败，请刷新后重试".into());
                 return;
             };
-            if app.get_appearance_open() {
-                if refresh_home(&app, &snapshot).is_err() {
-                    app.set_settings_notice("无法更新启动台预览".into());
-                }
-            } else {
-                app.set_pinned_items(ModelRc::default());
-                app.set_frequent_items(ModelRc::default());
-                app.set_system_items(ModelRc::default());
-            }
+            update_preview(&app, &snapshot);
             results.into_iter().map(|result| result.item).collect()
         };
         let selected = app.get_selected_id();
@@ -1700,14 +1700,7 @@ impl Controller {
         } else {
             app.get_hotkey_current()
         });
-        app.set_settings_notice(
-            if !app.get_is_home() && refresh_home(&app, snapshot).is_err() {
-                "无法加载启动台预览"
-            } else {
-                ""
-            }
-            .into(),
-        );
+        app.set_settings_notice("".into());
     }
     fn save(&self) {
         let Some(app) = self.app.upgrade() else {
@@ -2379,6 +2372,20 @@ pub(crate) fn visible_home_models(app: &AppWindow) -> [ModelRc<LauncherItem>; 3]
             ModelRc::default()
         },
     ]
+}
+
+// Results and file mode only need a home model while the preview is open.
+// Leave the active search, selection and navigation lengths untouched.
+fn update_preview(app: &AppWindow, snapshot: &Snapshot) {
+    if app.get_layout_editing() {
+        if refresh_home(app, snapshot).is_ok() {
+            return;
+        }
+        app.set_settings_notice("无法更新启动台预览".into());
+    }
+    app.set_pinned_items(ModelRc::default());
+    app.set_frequent_items(ModelRc::default());
+    app.set_system_items(ModelRc::default());
 }
 
 fn refresh_home(

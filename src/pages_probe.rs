@@ -216,6 +216,11 @@ impl Controller {
         let y = work.y + top.min((work.height - minimum_height).max(0));
         Ok(window.position() == slint::PhysicalPosition::new(x, y))
     }
+    fn home_models_empty(app: &AppWindow) -> bool {
+        app.get_pinned_items().row_count() == 0
+            && app.get_frequent_items().row_count() == 0
+            && app.get_system_items().row_count() == 0
+    }
     fn layout_visibility(app: &AppWindow) -> [bool; 3] {
         [
             app.get_show_pinned_projects(),
@@ -797,6 +802,13 @@ impl Controller {
                 app.invoke_layout_changed();
             }
             60 => {
+                if self.hold_memory_phase("appearance_before_home_layout") {
+                    return Ok(());
+                }
+                self.check(
+                    !app.get_is_home() && Self::home_models_empty(app),
+                    "settings_over_results_defers_home_models",
+                )?;
                 self.check(
                     Self::layout_draft_visibility(app) == [true; 3],
                     "legacy_settings_keep_home_sections_visible",
@@ -808,6 +820,13 @@ impl Controller {
                 app.invoke_layout_changed();
             }
             61 => {
+                if self.hold_memory_phase("home_layout_full") {
+                    return Ok(());
+                }
+                self.check(
+                    app.get_pinned_items().row_count() > 0 && app.invoke_icon_visible(0, 0),
+                    "layout_preview_includes_visible_pinned_row",
+                )?;
                 self.picture(app, "layout-editor-full-light.png".into())?;
                 let (x, y) = Self::setting_center(app, "layout-module-0")?;
                 app.window()
@@ -834,6 +853,10 @@ impl Controller {
                 self.stage.set(62);
             }
             62 => {
+                self.check(
+                    !app.invoke_icon_visible(0, 0) && app.invoke_icon_visible(1, 0),
+                    "layout_preview_tracks_first_row_after_hiding_pins",
+                )?;
                 Self::click_setting(app, "layout-module-1")?;
                 self.check(
                     Self::layout_draft_visibility(app) == [false, false, true],
@@ -865,6 +888,13 @@ impl Controller {
                 self.stage.set(64);
             }
             64 if Self::window_height(app) <= MAX_MINIMAL_EDITOR_HEIGHT => {
+                if self.hold_memory_phase("home_layout_minimal") {
+                    return Ok(());
+                }
+                self.check(
+                    (0..3).all(|group| !app.invoke_icon_visible(group, 0)),
+                    "minimal_layout_has_no_preview_icons",
+                )?;
                 self.minimal_layout_height.set(Self::window_height(app));
                 self.check(
                     self.minimal_layout_height.get() <= self.partial_layout_height.get() + 1.0,
@@ -887,6 +917,10 @@ impl Controller {
                 self.stage.set(76);
             }
             76 if Self::window_height(app) + 1.0 >= self.full_layout_height.get() => {
+                self.check(
+                    app.invoke_icon_visible(0, 0),
+                    "layout_preview_restores_pins_after_minimal",
+                )?;
                 // A short work area can cap multiple layouts at the same native height.
                 self.check(
                     self.full_layout_height.get() <= MAX_MINIMAL_EDITOR_HEIGHT
@@ -902,6 +936,15 @@ impl Controller {
                 self.stage.set(65);
             }
             65 if Self::setting_center(app, "layout-open").is_ok() => {
+                if self.hold_memory_phase("home_layout_exited") {
+                    return Ok(());
+                }
+                self.check(
+                    Self::home_models_empty(app)
+                        && app.get_input_text() == QUERY
+                        && app.get_result_items().row_count() == 1,
+                    "layout_exit_releases_preview_and_keeps_results",
+                )?;
                 self.check(
                     app.get_appearance_open()
                         && !app.get_layout_editing()
@@ -920,6 +963,9 @@ impl Controller {
                 self.stage.set(66);
             }
             66 if !app.get_settings_panel_mounted() => {
+                if self.hold_memory_phase("home_layout_settings_unmounted") {
+                    return Ok(());
+                }
                 app.invoke_show_appearance(true);
                 self.check(
                     Self::layout_draft_visibility(app) == [true; 3],
