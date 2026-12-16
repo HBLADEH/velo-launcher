@@ -82,15 +82,13 @@ See the [screenshot directory](docs/images/README.md) for more captures and prom
 - **Everything file search**: enable and save in Settings / Search, then press `Tab` to switch modes. Supports names, paths, Everything syntax, opening, revealing, copying paths and pagination. Disabled by default; requires an installed and running default Everything instance. See the [guide](docs/user-guide.md#everything-文件搜索).
 - **Launch groups**: choose apps from the library, save, then search for the group to open its members. Apps marked to run as administrator can share a single UAC prompt. Velo skips running apps and shows per-member results for retries. See the [guide](docs/user-guide.md#启动组合).
 
-### Preview on this branch
-
-These features are undergoing integration testing. Check the release notes for the features included in each published download.
+### What's new in v0.14.0
 
 - **Create a group from search results.** Find your screen recorder, choose 「建组合」, then search for your voice app and check it. Select 「下一步」, name the group “Recording” and choose 「仅保存」 (save only) or 「保存并启动」 (save and launch). Run the group again to open missing apps. You can retry failed members individually.
 - **Return to a window.** When every member is already running, the report opens directly. Choose 「切回」 next to an eligible member to switch to its only identifiable window. Automatic switching for individual apps is off by default. If several windows match, you can choose one yourself or use 「按原方式启动」 to launch as usual.
 - **Find and select results.** App and group names recognize common pronunciations of 音乐, 重庆, 银行, 长安 and 长江. Right-click an app to set a search alias. Hold `Ctrl` to see numbers, then use `1` through `9` on the top row. A numbered Windows shortcut is only selected.
 
-See the [search and window controls](docs/user-guide.md#候选项排列与右键菜单), [launch group guide](docs/user-guide.md#启动组合) and [test results](docs/baselines/2026-12-15-v0.14.0/README.md) in Chinese.
+See the [search and window controls](docs/user-guide.md#候选项排列与右键菜单), [launch group guide](docs/user-guide.md#启动组合) and [release checks](docs/baselines/2026-12-16-v0.14.0/README.md) in Chinese.
 
 ## Download and install
 

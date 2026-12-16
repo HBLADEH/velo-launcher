@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.13.11 desktop code passed both renderer checks and license review before the version bump. Isolated update handoffs used simulated installation signals. Unchanged machine installer retains v0.13.10 acceptance scope.",
-  "Evidence": "docs/baselines/2026-12-14-v0.13.11/README.md",
-  "LicenseReview": "docs/baselines/2026-12-14-v0.13.11/README.md",
-  "ReleaseTag": "v0.13.11",
+  "Scope": "Velo 0.14.0 uses the existing G4 machine scope. Both renderers passed desktop verification and license review before the version bump. Installer changes have isolated file and rollback coverage. See evidence for remaining manual checks.",
+  "Evidence": "docs/baselines/2026-12-16-v0.14.0/README.md",
+  "LicenseReview": "docs/baselines/2026-12-16-v0.14.0/README.md",
+  "ReleaseTag": "v0.14.0",
   "G4Passed": true,
   "RedistributionCleared": true,
   "PublicReleaseApproved": true,
-  "Approval": "Repository owner requested publishing Velo v0.13.11 on 2026-12-14 (Asia/Shanghai).",
-  "ReleaseEvidence": "docs/baselines/2026-12-14-v0.13.11/README.md"
+  "Approval": "Repository owner requested committing, pushing and publishing the current main release tag on 2026-12-16 (Asia/Shanghai).",
+  "ReleaseEvidence": "docs/baselines/2026-12-16-v0.14.0/README.md"
 }

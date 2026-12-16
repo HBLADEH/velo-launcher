@@ -85,15 +85,13 @@ Velo 是一款面向 **Windows 10 / 11 x64** 的中文应用启动器，使用 *
 - **Everything 文件搜索**：在设置 → 搜索启用并保存后，按 `Tab` 切换文件模式。支持名称、路径和 Everything 语法，以及打开、定位、复制路径和分页。默认关闭，需自行安装并运行 Everything 默认实例；见[使用说明](docs/user-guide.md#everything-文件搜索)。
 - **启动组合**：从应用库选取成员，保存后搜索组合名称即可批量打开。勾选管理员启动的成员可共用一次 UAC 授权。已运行成员会被跳过，逐项结果可用于重试。见[使用说明](docs/user-guide.md#启动组合)。
 
-### 当前分支预览
-
-以下功能正在集成验收，已发布安装包的功能以对应版本说明为准。
+### v0.14.0 新功能
 
 - **从搜索结果建组合**　搜到录屏软件，点「建组合」，再搜语音软件并勾选。点「下一步」，命名为「录制」，选「仅保存」或「保存并启动」。以后搜「录制」可补开缺少的应用，失败项可单独重试。
 - **找回已有窗口**　整组都在运行时会显示本次报告。点成员旁的「切回」可回到能唯一确认的窗口。单独启动应用时的「优先切回已打开的应用」默认关闭。遇到多个窗口时由你选择，也可以「按原方式启动」。
 - **更快选中结果**　应用和组合名称支持「音乐、重庆、银行、长安、长江」的常用读音。可右键给应用设置搜索别名。按住 `Ctrl` 查看编号，用主键盘上排 `1` 到 `9` 选择，系统快捷只选中。
 
-详见[搜索与窗口操作](docs/user-guide.md#候选项排列与右键菜单)、[启动组合](docs/user-guide.md#启动组合)和[本轮验收记录](docs/baselines/2026-12-15-v0.14.0/README.md)。
+详见[搜索与窗口操作](docs/user-guide.md#候选项排列与右键菜单)、[启动组合](docs/user-guide.md#启动组合)和[发行验证](docs/baselines/2026-12-16-v0.14.0/README.md)。
 
 ## 下载与安装
 
@@ -142,7 +140,7 @@ Velo 是一款面向 **Windows 10 / 11 x64** 的中文应用启动器，使用 *
 
 **默认开启，包括从旧版升级的用户。** 在 **设置 → 常规 → 隐私** 点击「查看上报内容」可预览 JSON。关闭「匿名使用统计」后点击「保存设置」，或在启动前设置 `DO_NOT_TRACK=1`（非空且不为 `0` 均生效）或 `VELO_NO_TELEMETRY=1`。关闭统计不影响 GitHub Releases 更新检查。
 
-正式版启动至少 60 秒后检查一次，按本机日期去重，每天最多向 `https://velo-telemetry.pjboy.org/v1/pulse` 成功发送一次 POST。仅含版本 `v`、系统 `os`（`win10|win11|other`）、渲染器 `renderer`（`software|femtovg|other`）、渠道 `dist`（`installer|portable|scoop|other`）、已启用的 `flags`（`everything`、`groups`、`workbench`）及 `period` 的四个 0/1 标记（`d` 当天、`w` 本 ISO 周、`m` 本月、`n` 首次）。不生成统计 ID，不含搜索词、应用列表或文件路径。[去重与隐私说明](docs/user-guide.md#匿名使用统计) · [下一版发行说明](docs/releases/unreleased.md)
+正式版启动至少 60 秒后检查一次，按本机日期去重，每天最多向 `https://velo-telemetry.pjboy.org/v1/pulse` 成功发送一次 POST。仅含版本 `v`、系统 `os`（`win10|win11|other`）、渲染器 `renderer`（`software|femtovg|other`）、渠道 `dist`（`installer|portable|scoop|other`）、已启用的 `flags`（`everything`、`groups`、`workbench`）及 `period` 的四个 0/1 标记（`d` 当天、`w` 本 ISO 周、`m` 本月、`n` 首次）。不生成统计 ID，不含搜索词、应用列表或文件路径。[去重与隐私说明](docs/user-guide.md#匿名使用统计) · [v0.14.0 发行说明](docs/releases/0.14.0.md)
 
 ## Velo 是怎么实现的？
 
