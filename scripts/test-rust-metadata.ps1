@@ -25,6 +25,9 @@ $manager=[Xml.XmlNamespaceManager]::new($xml.NameTable)
 $manager.AddNamespace('a','urn:schemas-microsoft-com:asm.v1')
 $manager.AddNamespace('t','urn:schemas-microsoft-com:asm.v3')
 $manager.AddNamespace('d','http://schemas.microsoft.com/SMI/2016/WindowsSettings')
+$manager.AddNamespace('h','http://schemas.microsoft.com/SMI/2020/WindowsSettings')
+$heapType=$xml.SelectSingleNode('/a:assembly/t:application/t:windowsSettings/h:heapType',$manager).InnerText
+if($heapType -cne 'SegmentHeap'){throw 'Embedded application manifest must request SegmentHeap.'}
 $level=$xml.SelectSingleNode('//t:requestedExecutionLevel',$manager)
 if($xml.SelectSingleNode('/a:assembly/a:assemblyIdentity',$manager).version -ne "$version.0" -or $xml.SelectSingleNode('/a:assembly/a:description',$manager).InnerText -ne 'Velo' -or $level.level -ne 'asInvoker' -or $level.uiAccess -ne 'false' -or
     $xml.SelectSingleNode('//d:dpiAwareness',$manager).InnerText -ne 'PerMonitorV2' -or $xml.SelectSingleNode('//d:longPathAware',$manager).InnerText -ne 'true'){
@@ -46,7 +49,7 @@ if($process.ExitCode -ne 0 -or $text -notmatch "^velo-slint $([regex]::Escape($v
 $process.Dispose()
 [ordered]@{Passed=$true;Version=$version;Renderer=$Renderer;ExecutableSHA256=(Get-FileHash -LiteralPath $Executable).Hash;
     ProductVersion=$info.ProductVersion;FileVersion=$info.FileVersion;ProductName=$info.ProductName;FileDescription=$info.FileDescription;RendererMetadata=$info.Comments;ManifestSHA256=(Get-FileHash -LiteralPath $manifest).Hash;
-    ManifestAsInvoker=$true;PerMonitorV2=$true;LongPathAware=$true;NoWebViewOrDynamicVCRuntimeImports=$true;
+    ManifestAsInvoker=$true;PerMonitorV2=$true;LongPathAware=$true;HeapType=$heapType;NoWebViewOrDynamicVCRuntimeImports=$true;
     Scope='Actual PE resources, CLI identity and direct import table. Windows 10/other drivers still require execution on those systems.'
 }|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $OutputDirectory 'result.json') -Encoding utf8NoBOM
 'PE version, renderer, DPI/privilege manifest, subsystem and direct imports verified.'
