@@ -250,29 +250,25 @@ fn main() -> Result<(), Box<dyn Error>> {
             let attributes = attributes
                 .with_visible(false)
                 .with_resizable(false)
-                .with_transparent(false);
+                .with_transparent(false)
+                .with_corner_preference(CornerPreference::Round);
             if context_menu::creating_window() {
                 return attributes
                     .with_active(false)
                     .with_class_name("VeloSlintContextMenuWindow")
                     .with_skip_taskbar(true)
-                    .with_decorations(false)
-                    .with_transparent(!cfg!(feature = "renderer-software"))
-                    .with_corner_preference(CornerPreference::DoNotRound);
+                    .with_decorations(false);
             }
             if workspace_preview::creating_window() {
                 return attributes
                     .with_active(false)
                     .with_class_name("VeloSlintWorkspaceWindow")
                     .with_skip_taskbar(true)
-                    .with_decorations(false)
-                    .with_corner_preference(CornerPreference::DoNotRound);
+                    .with_decorations(false);
             }
             attributes
                 .with_class_name("VeloSlintLauncherWindow")
                 .with_skip_taskbar(!isolated)
-                // An opaque surface lets DWM shape the frameless window itself.
-                .with_corner_preference(CornerPreference::Round)
         })
         .select()?;
     let app = AppWindow::new()?;

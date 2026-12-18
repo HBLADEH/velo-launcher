@@ -1,23 +1,18 @@
-//! Native snapshot, placement and hit region for Workspace.
+//! Native snapshot, placement and activation for Workspace.
 
 use std::{io, time::Instant};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
-use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateRoundRectRgn, DeleteObject, HRGN, MONITOR_DEFAULTTONEAREST,
-    MonitorFromPoint, SetWindowRgn,
-};
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect,
-    GetCursorPos, GetDesktopWindow, GetForegroundWindow, GetGUIThreadInfo, GetShellWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTTRANSPARENT, IsWindowVisible,
-    MA_NOACTIVATE, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WINDOWPOS,
-    WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCDESTROY, WM_NCHITTEST, WM_STYLECHANGING,
-    WM_WINDOWPOSCHANGING, WS_CAPTION, WS_EX_NOACTIVATE, WindowFromPoint,
+    GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GetDesktopWindow, GetForegroundWindow, GetGUIThreadInfo, GetShellWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HTTRANSPARENT, IsWindowVisible, MA_NOACTIVATE, STYLESTRUCT,
+    SWP_NOACTIVATE, SetForegroundWindow, SetWindowLongPtrW, WINDOWPOS, WM_MOUSEACTIVATE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE,
+    WindowFromPoint,
 };
 
 use super::geometry::{self, Bounds, Layout};
@@ -228,31 +223,12 @@ pub fn cursor() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&mut cursor) } != 0).then_some((cursor.x, cursor.y))
 }
 
-pub fn prepare_frame(native: NativeWindow) -> io::Result<()> {
+pub fn disable_transitions(native: NativeWindow) {
     let hwnd = native.hwnd();
     let disabled = 1i32;
-    // Winit retains WS_CAPTION to support native window behavior. The
-    // popup gives that space to its contents, including on its first mixed-DPI frame.
-    // SAFETY: the UI thread owns the HWND. DWM copies the BOOL synchronously.
+    // Keep winit's window styles so DWM can composite the frame and shadow.
+    // SAFETY: this thread owns the HWND. DWM copies the BOOL synchronously.
     unsafe {
-        if SetWindowSubclass(hwnd, Some(workspace_frame), 0, 0) == 0 {
-            return Err(io::Error::other("Workspace frame subclass unavailable"));
-        }
-        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        if style & WS_CAPTION as isize != 0
-            && (SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_CAPTION as isize)) == 0
-                || SetWindowPos(
-                    hwnd,
-                    std::ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-                ) == 0)
-        {
-            return Err(io::Error::last_os_error());
-        }
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_TRANSITIONS_FORCEDISABLED as u32,
@@ -260,7 +236,6 @@ pub fn prepare_frame(native: NativeWindow) -> io::Result<()> {
             std::mem::size_of_val(&disabled) as u32,
         )
     };
-    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -302,11 +277,6 @@ unsafe extern "system" fn workspace_frame(
     id: usize,
     data: usize,
 ) -> LRESULT {
-    if message == WM_STYLECHANGING && wparam as i32 == GWL_STYLE && lparam != 0 {
-        // Winit reapplies its style on show and hide. Preserve other style bits.
-        // SAFETY: WM_STYLECHANGING carries a writable STYLESTRUCT for this call.
-        unsafe { (*(lparam as *mut STYLESTRUCT)).styleNew &= !WS_CAPTION };
-    }
     if data != Activation::Normal as usize {
         match message {
             WM_STYLECHANGING if wparam as i32 == GWL_EXSTYLE && lparam != 0 => {
@@ -330,13 +300,6 @@ unsafe extern "system" fn workspace_frame(
         // SAFETY: the subclass is installed on this window and thread until destruction.
         unsafe { RemoveWindowSubclass(hwnd, Some(workspace_frame), id) };
     }
-    let lparam = if message == WM_NCACTIVATE {
-        // Winit still tracks activation. A value of -1 tells DefWindowProc to
-        // skip the classic caption paint, which can bleed into the clipped tiles.
-        -1
-    } else {
-        lparam
-    };
     // SAFETY: DefSubclassProc forwards the current message on this thread.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
@@ -390,92 +353,19 @@ impl Anchor {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Region {
-    client: Bounds,
-    dpi: u32,
-}
-
-impl Region {
-    pub fn read(native: NativeWindow) -> io::Result<Self> {
-        let hwnd = native.hwnd();
-        let mut outer = RECT::default();
-        let mut client = RECT::default();
-        let mut origin = POINT::default();
-        // SAFETY: these synchronous queries use a UI-owned HWND and writable outputs.
-        if unsafe {
-            GetWindowRect(hwnd, &mut outer) == 0
-                || GetClientRect(hwnd, &mut client) == 0
-                || ClientToScreen(hwnd, &mut origin) == 0
-        } {
-            return Err(io::Error::last_os_error());
-        }
-        // Regions are in window coordinates. Rendering is relative to the client area.
-        Ok(Self {
-            client: Bounds {
-                x: origin.x - outer.left,
-                y: origin.y - outer.top,
-                width: client.right,
-                height: client.bottom,
-            },
-            // SAFETY: hwnd belongs to the live Workspace adapter.
-            dpi: unsafe { GetDpiForWindow(hwnd) }.max(96),
-        })
-    }
-
-    pub fn apply(self, native: NativeWindow, center_only: bool) -> io::Result<()> {
-        let Bounds {
-            mut x,
-            mut y,
-            mut width,
-            mut height,
-        } = self.client;
-        let physical = |dip| ((i64::from(dip) * i64::from(self.dpi) + 48) / 96) as i32;
-        if center_only {
-            // Same middle cell as WorkspaceGesturePad, including its two gutters.
-            let cell_width = (width - physical(32)) / 3;
-            let cell_height = (height - physical(32)) / 3;
-            x += (width - cell_width) / 2;
-            y += (height - cell_height) / 2;
-            width = cell_width;
-            height = cell_height;
-        }
-        let diameter = physical(24);
-        // GDI drops the bottom and right edges of a rounded region. Include the
-        // last client pixel on each side so the full Slint outline stays visible.
-        // SAFETY: GDI owns no borrowed storage. OwnedRegion transfers the result to HWND.
-        let region =
-            unsafe { CreateRoundRectRgn(x, y, x + width + 1, y + height + 1, diameter, diameter) };
-        OwnedRegion::new(region)?.attach(native)
-    }
-}
-
-struct OwnedRegion(HRGN);
-
-impl OwnedRegion {
-    fn new(region: HRGN) -> io::Result<Self> {
-        if region.is_null() {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(Self(region))
-        }
-    }
-
-    fn attach(self, native: NativeWindow) -> io::Result<()> {
-        // SAFETY: the system takes ownership on success. Only failure needs DeleteObject.
-        if unsafe { SetWindowRgn(native.hwnd(), self.0, 1) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        std::mem::forget(self);
-        Ok(())
-    }
-}
-
-impl Drop for OwnedRegion {
-    fn drop(&mut self) {
-        // SAFETY: the region is owned until SetWindowRgn accepts it.
-        unsafe { DeleteObject(self.0) };
-    }
+/// Size the HWND to the visible cell. A GDI clip would disable DWM rounding.
+/// Clamp the full pad first so expanding near a screen edge keeps the hub still.
+pub fn center_cell(mut layout: Layout) -> Layout {
+    let gutters = ((32 * layout.dpi + 48) / 96) as i32;
+    let bounds = &mut layout.bounds;
+    let cell = |span| (span - gutters) / 3;
+    let width = cell(bounds.width);
+    let height = cell(bounds.height);
+    bounds.x += (bounds.width - width) / 2;
+    bounds.y += (bounds.height - height) / 2;
+    bounds.width = width;
+    bounds.height = height;
+    layout
 }
 
 #[cfg(test)]
@@ -518,6 +408,17 @@ mod tests {
                 y: 507,
                 width: 348,
                 height: 273
+            }
+        );
+
+        let hub = center_cell(pad);
+        assert_eq!(
+            hub.bounds,
+            Bounds {
+                x: -225,
+                y: 605,
+                width: 102,
+                height: 77
             }
         );
 

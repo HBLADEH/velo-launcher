@@ -117,7 +117,6 @@ export component WorkspacePanel inherits Rectangle {
     private property <int> largest: max(root.global-columns, root.context-columns);
     private property <length> cell-width: (self.width - 24px - 6px * (self.largest - 1)) / self.largest;
     background: Theme.bg;
-    border-radius: 12px; border-width: 1px; border-color: Theme.window-border;
 
     // The close button is painted and receives pointer events above this area.
     TouchArea {
@@ -200,7 +199,7 @@ export component WorkspaceGesturePad inherits Rectangle {
     private property <length> cell-height: (self.height - 32px) / 3;
     if root.expanded: Rectangle {
         width: parent.width; height: parent.height;
-        border-radius: 12px; border-width: 1px; border-color: Theme.window-border; background: Theme.bg;
+        background: Theme.bg;
         for tile[index] in root.tiles: WorkspaceTileFace {
             private property <int> cell: index < 4 ? index : index + 1;
             x: 10px + Math.mod(self.cell, 3) * (root.cell-width + 6px);
@@ -212,8 +211,10 @@ export component WorkspaceGesturePad inherits Rectangle {
     }
     Rectangle {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        width: root.cell-width; height: root.cell-height;
-        border-radius: 12px; border-width: 1px;
+        width: root.expanded ? root.cell-width : parent.width;
+        height: root.expanded ? root.cell-height : parent.height;
+        border-radius: root.expanded ? 12px : 0px;
+        border-width: root.expanded ? 1px : 0px;
         border-color: Theme.window-border;
         background: Theme.field;
         Image {

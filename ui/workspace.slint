@@ -17,6 +17,7 @@ export component WorkspaceWindow inherits Window {
 
     in property <int> board-width: 320;
     in property <int> board-height: 348;
+    in property <bool> draw-border: true;
     in property <bool> pad;
     in property <bool> pad-expanded;
     in property <int> pad-selection: -1;
@@ -45,5 +46,9 @@ export component WorkspaceWindow inherits Window {
         width: parent.width; height: parent.height;
         tiles: root.context-tiles; expanded: root.pad-expanded; selected: root.pad-selection;
         context-title: root.context-title;
+    }
+    if root.draw-border: Rectangle {
+        width: parent.width; height: parent.height;
+        border-width: 1px; border-color: Theme.window-border;
     }
 }

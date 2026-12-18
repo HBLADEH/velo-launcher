@@ -1,7 +1,6 @@
 //! UI-thread controller for the Workspace windows.
 
 use std::cell::{Cell, RefCell};
-use std::io;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,7 +19,7 @@ use velo_slint::platform::windows::{
     geometry::{self, Layout},
     hotkey::Key,
     window::NativeWindow,
-    workspace::{self, Foreground, Invocation, Region},
+    workspace::{self, Foreground, Invocation},
     workspace_actions::Resolver,
     workspace_input::{Button, Event},
 };
@@ -102,7 +101,6 @@ pub struct Controller {
     window: RefCell<Option<WorkspaceWindow>>,
     state: RefCell<State>,
     native: Cell<Option<NativeWindow>>,
-    region: Cell<Option<Region>>,
     resolver: RefCell<Option<Resolver>>,
     preview: bool,
     observer: Option<Observer>,
@@ -128,7 +126,6 @@ impl Controller {
             window: RefCell::new(None),
             state: RefCell::default(),
             native: Cell::new(None),
-            region: Cell::new(None),
             resolver: RefCell::new(None),
             preview: preview.is_some(),
             observer,
@@ -264,7 +261,6 @@ impl Controller {
             self.editor.set_test_target(None);
             self.window.borrow_mut().take();
             self.native.set(None);
-            self.region.set(None);
             self.resolver.borrow_mut().take();
         }
     }
@@ -422,7 +418,6 @@ impl Controller {
         window.set_dark_theme(launcher.get_dark_theme());
         let scene = self.dual.scene.borrow().clone().ok_or("工作台视图不可用")?;
         scene.show(&window);
-        self.region.set(None);
         if !window.window().has_winit_window() {
             let bounds = layout.bounds;
             window
@@ -504,8 +499,7 @@ impl Controller {
             .get()
             .is_some_and(|old| old.hwnd() == native.hwnd())
         {
-            self.region.set(None);
-            workspace::prepare_frame(native)?;
+            workspace::disable_transitions(native);
             self.native.set(Some(native));
         }
         let scene = self.dual.scene.borrow().clone().ok_or("工作台视图不可用")?;
@@ -518,8 +512,13 @@ impl Controller {
                 workspace::Activation::Normal
             },
         )?;
-        geometry::apply_layout(native, layout)?;
-        self.update_region(native)?;
+        let border = view.global::<crate::Theme>().get_window_border();
+        view.set_draw_border(!native.set_border_color([
+            border.red(),
+            border.green(),
+            border.blue(),
+        ]));
+        geometry::apply_layout(native, scene.visible_layout(layout))?;
         if Foreground::current() != trigger.foreground {
             self.hide("foreground_changed", false);
             return Ok(());
@@ -553,17 +552,6 @@ impl Controller {
                 trigger.foreground.is_some()
             ),
         );
-        Ok(())
-    }
-
-    fn update_region(&self, native: NativeWindow) -> io::Result<()> {
-        let region = Region::read(native)?;
-        if self.region.get() != Some(region)
-            && let Some(scene) = self.dual.scene.borrow().as_ref()
-        {
-            region.apply(native, scene.center_only())?;
-            self.region.set(Some(region));
-        }
         Ok(())
     }
 
@@ -614,16 +602,13 @@ impl Controller {
                 WindowEvent::Focused(false)
                     if !matches!(controller.state.borrow().phase, Phase::Pad) =>
                 {
-                    controller.after_window_event(true)
+                    controller.after_blur()
                 }
                 WindowEvent::ScaleFactorChanged { .. }
                     if controller.dual.pending()
                         && controller.state.borrow().visible_generation().is_some() =>
                 {
                     controller.hide("dpi_changed", true);
-                }
-                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                    controller.after_window_event(false);
                 }
                 _ => {}
             }
@@ -648,7 +633,7 @@ impl Controller {
         }
     }
 
-    fn after_window_event(self: &Rc<Self>, blur: bool) {
+    fn after_blur(self: &Rc<Self>) {
         let Some(generation) = self.state.borrow().visible_generation() else {
             return;
         };
@@ -663,16 +648,8 @@ impl Controller {
             let Some(native) = controller.native.get() else {
                 return;
             };
-            if blur {
-                if !native.active() {
-                    controller.hide("blur", false);
-                }
-            } else if let Err(error) = controller.update_region(native) {
-                controller.hide("region_error", false);
-                controller.log(
-                    "workspace_error",
-                    &format!("operation=region error={error}"),
-                );
+            if !native.active() {
+                controller.hide("blur", false);
             }
         });
     }

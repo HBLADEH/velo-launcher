@@ -4,13 +4,13 @@
 use super::*;
 use crate::interaction_probe::wait;
 use slint::platform::{PointerEventButton, WindowEvent};
-use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+use slint::winit_030::winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_HOME, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, MA_NOACTIVATE, PostMessageW, SendMessageW,
-    WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WindowFromPoint,
+    GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, MA_NOACTIVATE, PostMessageW,
+    SendMessageW, WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WindowFromPoint,
 };
 
 fn center(window: NativeWindow) -> POINT {
@@ -65,7 +65,8 @@ fn tray_overflow_menu_preserves_foreground_and_handles_input() {
                     .with_active(false)
                     .with_class_name("VeloSlintContextMenuWindow")
                     .with_decorations(false)
-                    .with_transparent(!cfg!(feature = "renderer-software"))
+                    .with_transparent(false)
+                    .with_corner_preference(CornerPreference::Round)
             } else {
                 attrs.with_class_name("TopLevelWindowForOverflowXamlIsland")
             }
@@ -129,10 +130,21 @@ fn tray_overflow_menu_preserves_foreground_and_handles_input() {
                         SendMessageW(popup.hwnd(), WM_MOUSEACTIVATE, host.hwnd() as usize, 0),
                         MA_NOACTIVATE as isize
                     );
+                    // The compositor shadow must not enlarge the interactive area.
+                    let mut client = RECT::default();
+                    assert_ne!(GetClientRect(popup.hwnd(), &mut client), 0);
+                    let scale = session.view.window().scale_factor();
+                    assert_eq!(
+                        client.right,
+                        (session.view.get_surface_width() * scale).round() as i32
+                    );
+                    assert_eq!(
+                        client.bottom,
+                        (session.view.get_surface_height() * scale).round() as i32
+                    );
                     assert_eq!(WindowFromPoint(center(popup)), popup.hwnd());
                 }
-                let inset = session.view.get_shadow_margin();
-                let position = slint::LogicalPosition::new(inset + 70., inset + 55.);
+                let position = slint::LogicalPosition::new(70., 55.);
                 let window = session.view.window();
                 window.dispatch_event(WindowEvent::PointerMoved { position });
                 wait(Duration::from_millis(100)).await;

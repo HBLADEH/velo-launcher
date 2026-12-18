@@ -10,6 +10,8 @@
 
 窗口外框请在桌面实测。将浅色主窗口移到白色背景前，确认四边均有细描边。切换深色主题、搜索无匹配项、清空后重新呼出，检查描边随主题变化并贴合窗口。Windows 11 应显示系统圆角，Windows 10 应显示细描边。
 
+分别用 Software 和 FemtoVG 打开托盘菜单、应用右键菜单和工作台，在浅色与深色背景上检查四角和四边。Windows 11 开启窗口阴影时，阴影应沿圆角自然过渡，边缘无第二圈描边。Windows 10 使用直角细描边。确认托盘隐藏图标面板保持打开、菜单键盘选择正常，工作台侧键长按后展开和收起时中心位置不跳动。
+
 README 的远端 CI 可以在本地用 `./scripts/test-rust-ci.ps1 -Renderer software` 和 `-Renderer femtovg` 等价检查其命令和测试范围；本机 MSVC 不代表 GitHub 镜像的 MSVC。发布使用完整锁定验证，见[发行准备](rust-slint-release-readiness.md#推送-tag-发版)。项目工具回归使用临时 Git 仓库和模拟 `gh`，不会推 tag 或操作真实 GitHub Releases。
 
 终审修复后的双渲染器验证、Everything 分页专项与候选打包见[复验记录](baselines/2026-11-18-review-followup/README.md)。README 截图仍对应[上一轮工程审视构建](baselines/2026-11-18-project-review/README.md)，不改标为修复后的结果。

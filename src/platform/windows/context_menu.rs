@@ -5,13 +5,11 @@ use super::window::NativeWindow;
 use std::io;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateRoundRectRgn, DeleteObject, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
-    SetWindowRgn,
+    ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_DROPSHADOW, GCL_STYLE, GWLP_HWNDPARENT, GetClassLongPtrW, GetCursorPos, SetClassLongPtrW,
-    SetWindowLongPtrW,
+    GWLP_HWNDPARENT, GetCursorPos, SetWindowLongPtrW,
 };
 
 #[derive(Clone, Copy)]
@@ -122,7 +120,6 @@ pub fn place(
 pub fn prepare(
     popup: NativeWindow,
     owner: Option<NativeWindow>,
-    shape: Option<(Bounds, i32)>,
     keep_foreground: bool,
 ) -> io::Result<()> {
     // SAFETY: both handles, when present, are UI-thread Slint top-level HWNDs.
@@ -133,40 +130,9 @@ pub fn prepare(
             owner.map_or(0, |w| w.hwnd() as isize),
         );
     }
-    super::workspace::prepare_frame(popup)?;
+    super::workspace::disable_transitions(popup);
     if keep_foreground {
         super::workspace::set_activation(popup, super::workspace::Activation::NoActivate)?;
-    }
-    if let Some((bounds, diameter)) = shape {
-        // SAFETY: the HWND is live. SetWindowRgn takes ownership on success.
-        unsafe {
-            // Software uses an opaque blit. Let Windows draw the optional system
-            // shadow for this dedicated popup class rather than blitting alpha.
-            let style = GetClassLongPtrW(popup.hwnd(), GCL_STYLE);
-            if style & CS_DROPSHADOW as usize == 0 {
-                SetClassLongPtrW(
-                    popup.hwnd(),
-                    GCL_STYLE,
-                    (style | CS_DROPSHADOW as usize) as isize,
-                );
-            }
-            let region = CreateRoundRectRgn(
-                0,
-                0,
-                bounds.width + 1,
-                bounds.height + 1,
-                diameter,
-                diameter,
-            );
-            if region.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            if SetWindowRgn(popup.hwnd(), region, 1) == 0 {
-                let error = io::Error::last_os_error();
-                DeleteObject(region);
-                return Err(error);
-            }
-        }
     }
     Ok(())
 }

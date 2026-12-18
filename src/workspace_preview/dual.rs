@@ -13,6 +13,7 @@ use velo_slint::core::workspace::{
     user_actions::UserAction,
 };
 use velo_slint::platform::windows::{
+    geometry::{self, Layout},
     workspace::{self, Foreground, Invocation},
     workspace_actions::Application,
     workspace_input::Sample,
@@ -244,6 +245,19 @@ impl Scene {
         matches!(&self.view, View::Pad(phase) if phase.get() == directions::Phase::Center)
     }
 
+    pub(super) fn visible_layout(&self, full: Layout) -> Layout {
+        if self.center_only() {
+            workspace::center_cell(full)
+        } else {
+            full
+        }
+    }
+
+    fn layout(&self, trigger: Invocation) -> Option<Layout> {
+        let (width, height, center_y) = self.size();
+        trigger.anchor?.layout(width, height, center_y)
+    }
+
     fn size(&self) -> (i32, i32, i32) {
         match self.view {
             View::Panel {
@@ -390,11 +404,7 @@ impl Controller {
             return;
         };
         app.set_workspace_action_ticket(app.get_workspace_action_ticket().wrapping_add(1));
-        let (width, height, center_y) = scene.size();
-        let Some(layout) = trigger
-            .anchor
-            .and_then(|anchor| anchor.layout(width, height, center_y))
-        else {
+        let Some(layout) = scene.layout(trigger) else {
             app.set_workspace_notice("当前显示器工作区放不下工作台".into());
             self.hide("layout", true);
             return;
@@ -510,12 +520,15 @@ impl Controller {
             && self.state.borrow().visible_generation().is_some()
             && let Some(native) = self.native.get()
         {
-            self.region.set(None);
-            if let Err(error) = self.update_region(native) {
-                self.hide("region_error", false);
+            let Some(full) = scene.layout(trigger) else {
+                self.hide("layout", false);
+                return;
+            };
+            if let Err(error) = geometry::apply_layout(native, scene.visible_layout(full)) {
+                self.hide("layout_error", false);
                 self.log(
                     "workspace_error",
-                    &format!("operation=region error={error}"),
+                    &format!("operation=layout error={error}"),
                 );
             }
         }

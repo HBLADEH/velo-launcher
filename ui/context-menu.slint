@@ -43,11 +43,11 @@ component ContextIcon inherits Rectangle {
 export component ContextMenuWindow inherits Window {
     title: "Velo 菜单";
     default-font-family: "Segoe UI";
-    background: root.shadow-margin > 0px ? transparent : Theme.field;
+    background: Theme.field;
     no-frame: true;
     always-on-top: true;
-    preferred-width: root.surface-width + 2 * root.shadow-margin;
-    preferred-height: root.surface-height + 2 * root.shadow-margin;
+    preferred-width: root.surface-width;
+    preferred-height: root.surface-height;
     forward-focus: keyboard;
 
     in property <string> subject-title;
@@ -61,7 +61,7 @@ export component ContextMenuWindow inherits Window {
     in property <bool> presented;
     in property <bool> open-above;
     in property <bool> keyboard-open;
-    in property <length> shadow-margin: 14px;
+    in property <bool> draw-border: true;
     in property <length> surface-max-width: 226px;
     in property <length> surface-max-height: 360px;
     out property <length> surface-width: max(1px, min(root.surface-max-width, root.subject-title != "" ? 226px : 196px));
@@ -143,30 +143,17 @@ export component ContextMenuWindow inherits Window {
             clicked => { root.dismissed(); }
         }
 
-        layer := Rectangle {
-            x: root.shadow-margin;
-            y: root.shadow-margin + (root.shadow-margin > 0px ? (1 - root.progress) * (root.open-above ? 2px : -2px) : 0px);
-            width: root.surface-width;
-            height: root.surface-height;
-            opacity: root.shadow-margin > 0px ? root.progress : 1;
-
-            // The software renderer does not support Slint box shadows.
-            for spread in (root.shadow-margin > 0px ? [9px, 7px, 5px, 4px, 3px, 2px, 1px] : []): Rectangle {
-                x: -spread;
-                y: 3px - spread;
-                width: parent.width + 2 * spread;
-                height: parent.height + 2 * spread;
-                border-radius: 12px + spread;
-                background: root.dark ? #0000000f : #19385c06;
-            }
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-width: root.draw-border ? 1px : 0px;
+            border-color: Theme.window-border;
 
             Rectangle {
                 width: parent.width;
                 height: parent.height;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: Theme.border;
-                background: Theme.field;
+                y: (1 - root.progress) * (root.open-above ? 2px : -2px);
+                opacity: root.progress;
 
                 // Header and separators are inside the menu but never activate a command.
                 TouchArea { enabled: root.presented; }

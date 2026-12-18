@@ -365,10 +365,6 @@ pub fn open(
         view.set_subject_image(image);
         view.set_subject_icon(fallback.into());
     }
-    let opaque = cfg!(feature = "renderer-software");
-    if opaque {
-        view.set_shadow_margin(0.0);
-    }
     let entries = menu
         .entries
         .into_iter()
@@ -393,7 +389,6 @@ pub fn open(
             .find(|&index| rows.row_data(index as usize).is_some_and(|row| row.enabled))
             .unwrap_or(-1)
     });
-    let margin = view.get_shadow_margin();
     let max_surface = |pixels: i32| (pixels.max(1) as f32 / scale - 16.0).max(1.0);
     view.set_surface_max_width(max_surface(work.width));
     view.set_surface_max_height(max_surface(work.height));
@@ -404,12 +399,8 @@ pub fn open(
         px(8.0),
         px(5.0),
     );
-    let margin = px(margin);
-    let position = PhysicalPosition::new(bounds.x - margin, bounds.y - margin);
-    let size = PhysicalSize::new(
-        (bounds.width + margin * 2) as u32,
-        (bounds.height + margin * 2) as u32,
-    );
+    let position = PhysicalPosition::new(bounds.x, bounds.y);
+    let size = PhysicalSize::new(bounds.width as u32, bounds.height as u32);
     view.set_open_above(above);
     view.window().set_position(position);
     view.window().set_size(size);
@@ -469,10 +460,7 @@ pub fn open(
         app.invoke_suspend_input();
     }
     CURRENT.with_borrow_mut(|current| *current = Some(session.clone()));
-    // An overflow menu must acquire its non-activating style before first show.
-    if overflow.is_none() && !session.show() {
-        return true;
-    }
+    // Configure the frame and activation policy before the first visible paint.
     let weak = Rc::downgrade(&session);
     let started = slint::spawn_local(async move {
         let Some(session) = weak.upgrade() else {
@@ -508,18 +496,23 @@ pub fn open(
             if let Err(error) = native::prepare(
                 hwnd,
                 session.launcher.filter(|_| attached),
-                opaque.then_some((bounds, px(24.0))),
                 overflow.is_some(),
             ) {
                 eprintln!("event=context_menu_error operation=prepare error={error}");
                 session.finish(-1, true);
                 return;
             }
+            let border = session.view.global::<crate::Theme>().get_window_border();
+            session.view.set_draw_border(!hwnd.set_border_color([
+                border.red(),
+                border.green(),
+                border.blue(),
+            ]));
             session.native.set(Some(hwnd));
+            if !session.show() {
+                return;
+            }
             if let Some(panel) = overflow {
-                if !session.show() {
-                    return;
-                }
                 session.watch_overflow(panel, hwnd);
             }
             session.view.set_presented(true);
