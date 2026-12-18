@@ -6,7 +6,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
@@ -225,6 +225,10 @@ pub fn schedule_with_progress(
         io::copy(&mut source, &mut copy).map_err(error)?;
         drop(copy);
         update::check_cancel(stopping)?;
+        // On Windows, passing ChildStdin to another Command can relay data
+        // through this process. The script waits for us to exit before writing,
+        // so give the two children the ends of a single pipe directly.
+        let (status_reader, status_writer) = io::pipe().map_err(error)?;
         let mut window = Command::new(&path)
             .args([
                 "--update-progress",
@@ -234,7 +238,7 @@ pub fn schedule_with_progress(
                 &view.reduce_motion.to_string(),
                 release,
             ])
-            .stdin(Stdio::piped())
+            .stdin(status_reader)
             .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
             .spawn()
             .map_err(error)?;
@@ -252,7 +256,7 @@ pub fn schedule_with_progress(
             command
                 .arg("-ProgressPid")
                 .arg(window.id().to_string())
-                .stdout(window.stdin.take().expect("piped progress input"))
+                .stdout(status_writer)
                 .spawn()
                 .map_err(|e| DataError::new("start update script", e))?;
             Ok(())
