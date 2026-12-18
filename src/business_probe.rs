@@ -958,8 +958,12 @@ impl Controller {
                 self.stage.set(32);
             }
             32 if self.directory.join("first-member-exited").is_file() => {
-                app.set_group_mode(2);
                 app.invoke_show_groups(true);
+                self.assert(
+                    app.get_group_mode() == 0 && app.get_group_activity().row_count() >= 4,
+                    "group_reentry_starts_at_list_and_keeps_recent_runs",
+                )?;
+                app.set_group_mode(2);
                 let row = app
                     .get_group_results()
                     .iter()

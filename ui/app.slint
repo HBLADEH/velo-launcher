@@ -3,8 +3,9 @@ export { WorkspaceTile, WorkspaceWindow } from "workspace.slint";
 export { UpdateWindow } from "update.slint";
 export { FileEntry } from "file-search.slint";
 import { CustomPanel } from "custom.slint";
-import { LaunchGroupsPanel, GroupMemberRow } from "launch-groups.slint";
-export { GroupMemberRow } from "launch-groups.slint";
+import { LaunchGroupsPanel } from "launch-groups.slint";
+import { GroupCard, GroupActivity, GroupMemberRow } from "group-overview.slint";
+export { GroupCard, GroupActivity, GroupMemberRow } from "group-overview.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { ActionButton, AppTile, ContentScroll, Glyph, LauncherItem, PageTransition, PreviewEntry, ResultRow, SurfaceBackground, Theme } from "components.slint";
 import { LauncherFooter, LauncherHeader, LauncherHome, LauncherMetrics, VisibleIconRange } from "launcher-home.slint";
@@ -42,7 +43,12 @@ export component AppWindow inherits Window {
     in property <string> native-status;
     out property <bool> import-open: false;
     out property <bool> groups-open: false;
-    in property <[LauncherItem]> group-items;
+    in property <[GroupCard]> group-items;
+    in property <[GroupActivity]> group-activity;
+    public function reset-group-activity() { groups-panel.reset-activity(); }
+    public function group-icon-visible(history: bool, row: int, member: int) -> bool {
+        return root.presented && root.groups-open && groups-panel.member-visible(history, row, member);
+    }
     in property <[LauncherItem]> group-sources;
     in property <[GroupMemberRow]> group-members;
     in property <[GroupMemberRow]> group-results;
@@ -57,7 +63,7 @@ export component AppWindow inherits Window {
     in property <string> group-notice;
     in property <string> group-summary;
     in property <string> group-report-id;
-    in property <bool> group-report-can-return;
+    in-out property <string> group-feedback;
     in property <bool> group-can-return-to-picking;
     callback groups-requested(); callback group-new(); callback group-edit(string);
     callback group-delete(string); callback group-save(); callback group-save-and-run(); callback group-close();
@@ -328,7 +334,7 @@ export component AppWindow inherits Window {
         return {x: 70, y: 18, height: 44};
     }
     public function icon-display-size(group: int) -> length {
-        return group == 5 ? Theme.group-icon-size : group == 3 && root.grid-results ? Theme.grid-icon-size : Theme.app-icon-size;
+        return group == 5 || group == 7 ? Theme.group-icon-size : group == 3 && root.grid-results ? Theme.grid-icon-size : Theme.app-icon-size;
     }
     public function icon-visible(group: int, index: int) -> bool {
         if group == 5 { return root.presented && root.groups-open && groups-panel.icon-visible(index); }
@@ -460,7 +466,12 @@ export component AppWindow inherits Window {
             root.ctrl-numbers-invalidated();
             root.group-interaction-left();
         }
-        if open && !root.groups-open { root.group-return-settings = root.appearance-open; }
+        if open && !root.groups-open {
+            root.group-return-settings = root.appearance-open;
+            // A fresh entry always starts at the list. Drafts and explicit report
+            // navigation (from search) have their own focus/return handling.
+            if root.group-mode != 1 { root.group-mode = 0; }
+        }
         if open { root.appearance-open = false; root.import-open = false; root.hotkey-record(false); }
         root.groups-open = open;
         if !open && root.group-return-settings { root.group-return-settings = false; root.appearance-open = true; root.request-settings-focus(); return; }
@@ -533,7 +544,10 @@ export component AppWindow inherits Window {
     changed workspace-recording => { root.workspace-input-suspended(root.native-dialog-active || root.hotkey-recording || root.workspace-recording); }
     changed import-open => { root.layout-changed(); root.icon-viewport-changed(); }
     changed groups-open => { root.layout-changed(); root.icon-viewport-changed(); }
-    changed group-mode => { root.icon-viewport-changed(); }
+    changed group-mode => {
+        if root.group-mode != 0 { root.group-feedback = ""; }
+        root.icon-viewport-changed();
+    }
     changed group-filter => { root.group-filter-changed(); }
     changed group-name => { root.group-draft-changed(); }
     changed group-aliases => { root.group-draft-changed(); }
@@ -575,6 +589,9 @@ export component AppWindow inherits Window {
                 if event.text == Key.Escape { home.cancel-drag(); }
                 return accept;
             }
+            if root.groups-open && !root.confirmation-open && event.text == Key.Escape
+                && !root.native-composing && !root.has-preedit && !root.native-dialog-active
+                && (event.repeat || groups-panel.dismiss-menu()) { return accept; }
             if root.key-requested(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta, event.repeat) {
                 return accept;
             }
@@ -790,6 +807,8 @@ export component AppWindow inherits Window {
         TouchArea {
             width: parent.width; height: parent.height;
             enabled: root.presented && root.groups-open;
+            // Disabled controls in the panel must not expose the launcher underneath.
+            clicked => { }
             scroll-event(event) => { return accept; }
         }
         PageTransition {
@@ -798,13 +817,12 @@ export component AppWindow inherits Window {
             groups-panel := LaunchGroupsPanel {
                 width: parent.width; height: parent.height;
                 enabled: root.presented && root.groups-open && !root.native-dialog-active;
-                groups: root.group-items; sources: root.group-sources; members: root.group-members; results: root.group-results;
+                groups: root.group-items; activity: root.group-activity; sources: root.group-sources; members: root.group-members;
                 name <=> root.group-name; aliases <=> root.group-aliases; filter <=> root.group-filter; mode <=> root.group-mode;
                 busy: root.group-busy; run-busy: root.group-run-busy; retryable: root.group-retryable; available: root.groups-available;
                 can-cancel: root.presented && root.group-run-busy && !root.native-dialog-active;
                 composing: root.native-composing || root.has-preedit;
-                notice: root.group-notice; summary: root.group-summary;
-                report-id: root.group-report-id; report-can-return: root.group-report-can-return;
+                notice: root.group-notice; feedback: root.group-feedback;
                 can-return-to-picking: root.group-can-return-to-picking;
                 return-to-picking => { root.group-return-to-picking(); }
                 pin-busy: root.management-busy;

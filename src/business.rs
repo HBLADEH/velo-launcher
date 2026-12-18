@@ -90,6 +90,7 @@ pub struct Controller {
     images: RefCell<icons::Lru<slint::Image>>,
     requested_icons: RefCell<Vec<String>>,
     viewport_queued: Cell<bool>,
+    group_icons_active: Cell<bool>,
     dirty: Cell<bool>,
     diagnostics: bool,
     configured: Cell<bool>,
@@ -187,6 +188,7 @@ impl Controller {
             images: RefCell::new(icons::Lru::new(icons::BUDGET - icons::TRANSFER_BUDGET)),
             requested_icons: RefCell::default(),
             viewport_queued: Cell::new(false),
+            group_icons_active: Cell::new(false),
             dirty: Cell::new(false),
             diagnostics,
             configured: Cell::new(false),
@@ -1524,6 +1526,7 @@ impl Controller {
             .launch_group(id.clone(), only, force, owner);
         if let Some(run_id) = run_id {
             app.set_group_notice("".into());
+            app.set_group_feedback("".into());
             let groups_open = app.get_groups_open();
             let origin = (!groups_open).then(|| SearchPosition::capture(&app));
             self.group_run.replace(Some(GroupRunSession {
@@ -1535,10 +1538,12 @@ impl Controller {
                 view: self.group_view.get(),
             }));
             app.set_group_run_busy(true);
+            // The list owns its navigation. A background report must not replace it.
             if groups_open {
-                app.set_group_mode(2);
+                app.invoke_focus_input();
+            } else {
+                app.invoke_suspend_input();
             }
-            app.invoke_suspend_input();
             true
         } else {
             app.set_selection_notice("正在处理启动或保存，请稍候".into());
@@ -1559,6 +1564,7 @@ impl Controller {
         let submitted = report.has_submissions();
         let all_running = report.all_already_running();
         let summary = report.summary();
+        let feedback = format!("{} · {}", report.name, report.activity_summary());
         if let Some(editor) = self.groups.borrow().as_ref() {
             editor.report(report);
         }
@@ -1575,6 +1581,9 @@ impl Controller {
         {
             return;
         }
+        if run.groups_open && app.get_group_mode() == 0 {
+            app.set_group_feedback(feedback.into());
+        }
         // A newly submitted app may acquire the foreground before the report.
         // Hiding the same launcher view does not reactivate either window.
         if submitted {
@@ -1586,19 +1595,20 @@ impl Controller {
         }
         app.set_selection_notice(
             if !all_running && !run.groups_open {
-                format!("{summary} · 可在启动组合中查看最近启动")
+                format!("{summary} · 可在启动组合中查看最近活动")
             } else {
                 summary
             }
             .into(),
         );
-        if all_running || run.groups_open {
+        if run.groups_open {
+            app.invoke_focus_input();
+        } else if all_running {
             if let Some(origin) = run.origin {
                 self.group_report_return.replace(Some(origin));
-                app.set_group_report_can_return(true);
             }
-            app.set_group_mode(2);
             app.invoke_show_groups(true);
+            app.set_group_mode(2);
         } else {
             // Failure or review states remain available from the latest report.
             app.invoke_focus_input();
@@ -1631,7 +1641,6 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return false;
         };
-        app.set_group_report_can_return(false);
         app.set_group_mode(0);
         app.invoke_show_groups(false);
         self.restore_search(&app, position);
@@ -2276,23 +2285,23 @@ impl Controller {
         let mut protected = BTreeSet::new();
         let scale = app.window().scale_factor();
         let allow_icon_load = self.picking.borrow().is_none();
-        for (group, model) in [
-            app.get_pinned_items(),
-            app.get_frequent_items(),
-            app.get_system_items(),
-            app.get_result_items(),
-            app.get_custom_items(),
-            app.get_group_sources(),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let size = (app.invoke_icon_display_size(group as i32) * scale).round() as u32;
+        let mut apply = |group: i32, parent: usize, model: ModelRc<LauncherItem>| {
+            let size = (app.invoke_icon_display_size(group) * scale).round() as u32;
             for index in 0..model.row_count() {
                 let Some(mut row) = model.row_data(index) else {
                     continue;
                 };
-                let visible = !hidden && app.invoke_icon_visible(group as i32, index as i32);
+                let visible = !hidden
+                    && if group >= 6 {
+                        app.get_groups_open()
+                            && app.invoke_group_icon_visible(
+                                group == 7,
+                                parent as i32,
+                                index as i32,
+                            )
+                    } else {
+                        app.invoke_icon_visible(group, index as i32)
+                    };
                 let image = if visible {
                     let item = self
                         .choices
@@ -2327,6 +2336,30 @@ impl Controller {
                     row.icon = image;
                     model.set_row_data(index, row);
                 }
+            }
+        };
+        for (group, model) in [
+            app.get_pinned_items(),
+            app.get_frequent_items(),
+            app.get_system_items(),
+            app.get_result_items(),
+            app.get_custom_items(),
+            app.get_group_sources(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            apply(group as i32, 0, model);
+        }
+        // Release any outstanding row images once when leaving the overview.
+        // Normal search input never needs to walk the group's member models.
+        let overview = !hidden && app.get_groups_open() && app.get_group_mode() != 1;
+        if self.group_icons_active.replace(overview) || overview {
+            for (index, card) in app.get_group_items().iter().enumerate() {
+                apply(6, index, card.apps);
+            }
+            for (index, row) in app.get_group_activity().iter().enumerate() {
+                apply(7, index, row.apps);
             }
         }
         self.images.borrow_mut().protect(protected);

@@ -99,6 +99,43 @@ impl Report {
                 .all(|entry| entry.state == State::AlreadyRunning)
     }
 
+    /// Keep the name and per-application details out of the compact timeline header.
+    pub fn activity_summary(&self) -> String {
+        if self.entries.is_empty() {
+            return "组合不可用".into();
+        }
+        if !self.done {
+            return "正在启动…".into();
+        }
+        let count = |state| {
+            self.entries
+                .iter()
+                .filter(|entry| entry.state == state)
+                .count()
+        };
+        let unfinished = self.entries.iter().filter(|e| e.state.retryable()).count();
+        let sent = count(State::Submitted);
+        let running = count(State::AlreadyRunning);
+        if unfinished > 0 {
+            let reason = if count(State::Failed) == unfinished {
+                "失败"
+            } else if count(State::Cancelled) == unfinished {
+                "已取消"
+            } else if count(State::NeedsReview) == unfinished {
+                "待确认"
+            } else {
+                "未完成"
+            };
+            format!("{unfinished} 项{reason}")
+        } else if running == self.entries.len() {
+            "全部已在运行".into()
+        } else if running > 0 {
+            format!("已请求 {sent} 项 · 已在运行 {running} 项")
+        } else {
+            format!("已发送 {sent} 个请求")
+        }
+    }
+
     pub fn summary(&self) -> String {
         let count = |state| {
             self.entries
@@ -152,9 +189,17 @@ mod tests {
             whole_group: true,
         };
         assert!(!report.has_submissions());
+        assert_eq!(report.activity_summary(), "2 项未完成");
 
         report.entries[1].state = State::Submitted;
         assert!(report.has_submissions());
+        assert_eq!(report.activity_summary(), "1 项失败");
+        report.entries.pop();
+        assert_eq!(report.activity_summary(), "已请求 1 项 · 已在运行 1 项");
+        report.entries.remove(0);
+        assert_eq!(report.activity_summary(), "已发送 1 个请求");
+        report.done = false;
+        assert_eq!(report.activity_summary(), "正在启动…");
     }
 
     #[test]

@@ -66,10 +66,20 @@ pub(crate) fn windows_build() -> u32 {
     .unwrap_or(0)
 }
 
-pub(crate) fn local_date() -> Option<chrono::NaiveDate> {
+fn local_time() -> windows_sys::Win32::Foundation::SYSTEMTIME {
     let mut local = Default::default();
     // SAFETY: GetLocalTime fills the caller-owned SYSTEMTIME synchronously.
     unsafe { GetLocalTime(&mut local) };
+    local
+}
+
+pub fn local_hour_minute() -> String {
+    let local = local_time();
+    format!("{:02}:{:02}", local.wHour, local.wMinute)
+}
+
+pub(crate) fn local_date() -> Option<chrono::NaiveDate> {
+    let local = local_time();
     chrono::NaiveDate::from_ymd_opt(local.wYear.into(), local.wMonth.into(), local.wDay.into())
 }
 

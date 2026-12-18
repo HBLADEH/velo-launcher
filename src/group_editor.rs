@@ -16,7 +16,26 @@ use velo_slint::core::launch_groups::{
 use velo_slint::core::model::AppItem;
 use velo_slint::core::service::{AliasSaveError, GroupSave, Snapshot};
 
-use crate::{AppWindow, Confirmation, GroupMemberRow, LauncherItem, confirmations};
+use crate::{
+    AppWindow, Confirmation, GroupActivity, GroupCard, GroupMemberRow, LauncherItem, confirmations,
+};
+
+const ACTIVITY_LIMIT: usize = 20;
+
+fn member_tile(id: &str, name: &str) -> LauncherItem {
+    LauncherItem {
+        id: id.into(),
+        name: name.into(),
+        fallback: name
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string()
+            .into(),
+        ..Default::default()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SaveIntent {
@@ -102,7 +121,9 @@ pub struct Controller {
     pending_save: RefCell<Option<PendingSave>>,
     save_sequence: Cell<u64>,
     presentation: Cell<u64>,
+    // Only the latest run can dispatch actions. Older rows are display snapshots.
     report: RefCell<Option<Report>>,
+    activity: Rc<VecModel<GroupActivity>>,
 }
 
 impl Controller {
@@ -125,8 +146,10 @@ impl Controller {
             save_sequence: Cell::default(),
             presentation: Cell::default(),
             report: RefCell::default(),
+            activity: Rc::new(VecModel::default()),
         });
         let weak = Rc::downgrade(&this);
+        app.set_group_activity(this.activity.clone().into());
         app.on_groups_requested(move || {
             if let Some(this) = weak.upgrade() {
                 this.sources();
@@ -295,22 +318,18 @@ impl Controller {
                         .groups
                         .groups
                         .iter()
-                        .map(|group| LauncherItem {
+                        .map(|group| GroupCard {
                             id: group.id.as_str().into(),
                             name: group.name.as_str().into(),
                             pinned: snapshot.groups.is_pinned(&group.id),
-                            subtitle: format!(
-                                "{} 个应用 · {}",
-                                group.members.len(),
+                            apps: Rc::new(VecModel::from(
                                 group
                                     .members
                                     .iter()
-                                    .map(|member| member.display_name.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("、")
-                            )
+                                    .map(|m| member_tile(&m.app_id, &m.display_name))
+                                    .collect::<Vec<_>>(),
+                            ))
                             .into(),
-                            ..LauncherItem::default()
                         })
                         .collect::<Vec<_>>(),
                 ))
@@ -322,10 +341,15 @@ impl Controller {
             && report.done
             && let Some(app) = self.app.upgrade()
         {
-            self.result_rows(&app, report);
+            self.update_activity(&app, report);
         }
         self.sources();
         self.members();
+        if let Some(app) = self.app.upgrade()
+            && app.get_groups_open()
+        {
+            app.invoke_icon_viewport_changed();
+        }
     }
 
     fn result_creation_available(&self) -> Result<AppWindow, &'static str> {
@@ -522,6 +546,7 @@ impl Controller {
                 .and_then(|snapshot| snapshot.groups.groups.iter().find(|group| group.id == id))
                 .cloned()
             else {
+                self.notice("组合已删除，无法再编辑");
                 return;
             };
             group
@@ -1080,12 +1105,9 @@ impl Controller {
     }
 
     pub fn report(&self, report: Report) {
-        if self
-            .report
-            .borrow()
-            .as_ref()
-            .is_some_and(|old| old.run_id > report.run_id)
-        {
+        if self.report.borrow().as_ref().is_some_and(|old| {
+            old.run_id > report.run_id || (old.run_id == report.run_id && old.done)
+        }) {
             return;
         }
         if let Some(app) = self.app.upgrade() {
@@ -1097,14 +1119,24 @@ impl Controller {
             } else {
                 summary.into()
             });
-            app.set_group_retryable(report.done && !report.retry_ids().is_empty());
-            self.result_rows(&app, &report);
+            self.update_activity(&app, &report);
         }
         *self.report.borrow_mut() = Some(report);
     }
 
-    fn result_rows(&self, app: &AppWindow, report: &Report) {
+    fn update_activity(&self, app: &AppWindow, report: &Report) {
         let snapshot = self.snapshot.borrow();
+        let group = snapshot
+            .as_ref()
+            .and_then(|s| s.groups.groups.iter().find(|g| g.id == report.group_id));
+        let retryable = report.done
+            && group.is_some_and(|g| {
+                report
+                    .entries
+                    .iter()
+                    .any(|e| e.state.retryable() && g.members.iter().any(|m| m.app_id == e.app_id))
+            });
+        app.set_group_retryable(retryable);
         app.set_group_results(
             Rc::new(VecModel::from(
                 report
@@ -1132,7 +1164,23 @@ impl Controller {
                                 entry.message
                             )
                             .into(),
-                            review: entry.state == State::NeedsReview,
+                            detail: entry.message.into(),
+                            label: entry.state.label().into(),
+                            tone: match entry.state {
+                                State::Submitted => "sent",
+                                State::AlreadyRunning => "running",
+                                State::Failed => "failed",
+                                State::NeedsReview | State::NeedsConfiguration | State::Pending => {
+                                    "review"
+                                }
+                                _ => "",
+                            }
+                            .into(),
+                            review: report.done
+                                && entry.state == State::NeedsReview
+                                && group.is_some_and(|g| {
+                                    g.members.iter().any(|m| m.app_id == entry.app_id)
+                                }),
                             ..GroupMemberRow::default()
                         }
                     })
@@ -1140,6 +1188,59 @@ impl Controller {
             ))
             .into(),
         );
+        let run_id = report.run_id.to_string();
+        let current = self
+            .activity
+            .row_data(0)
+            .filter(|row| row.run_id == run_id.as_str());
+        let fresh = current.is_none();
+        let mut row = current.unwrap_or_else(|| GroupActivity {
+            run_id: run_id.into(),
+            id: report.group_id.as_str().into(),
+            name: report.name.as_str().into(),
+            time: crate::platform::windows::preferences::local_hour_minute().into(),
+            apps: Rc::new(VecModel::from(
+                report
+                    .entries
+                    .iter()
+                    .map(|e| member_tile(&e.app_id, &e.name))
+                    .collect::<Vec<_>>(),
+            ))
+            .into(),
+            ..Default::default()
+        });
+        row.results = app.get_group_results();
+        row.summary = report.activity_summary().into();
+        row.warning = report.done
+            && (!report.history_saved
+                || report.entries.is_empty()
+                || report.entries.iter().any(|e| e.state.retryable()));
+        row.note = if !report.history_saved {
+            "使用次数保存失败，请检查数据目录权限"
+        } else if group.is_none() {
+            "组合已不可用，保留本次记录"
+        } else if !report.done {
+            "正在检查应用的运行状态"
+        } else if row.warning {
+            "请查看未完成项的原因"
+        } else if report.has_submissions() {
+            "Windows 已收到请求，应用可能仍在加载。"
+        } else {
+            "已跳过正在运行的应用，没有重复打开。"
+        }
+        .into();
+        if fresh {
+            if self.activity.row_count() == ACTIVITY_LIMIT {
+                self.activity.remove(ACTIVITY_LIMIT - 1);
+            }
+            self.activity.insert(0, row);
+            app.invoke_reset_group_activity();
+        } else {
+            self.activity.set_row_data(0, row);
+        }
+        if app.get_groups_open() && app.get_group_mode() == 2 {
+            app.invoke_icon_viewport_changed();
+        }
     }
 
     fn activate(&self, run_id: u64, group_id: &str, id: &str) {
@@ -1186,10 +1287,26 @@ impl Controller {
         let Some(report) = self.report.borrow().clone() else {
             return;
         };
-        let only = force
-            .as_ref()
-            .map_or_else(|| report.retry_ids(), |id| vec![id.clone()]);
+        if !report.done {
+            return;
+        }
+        let mut only = report.retry_ids();
+        only.retain(|id| {
+            self.snapshot.borrow().as_ref().is_some_and(|s| {
+                s.groups
+                    .groups
+                    .iter()
+                    .any(|g| g.id == report.group_id && g.members.iter().any(|m| m.app_id == *id))
+            }) && force.as_ref().is_none_or(|forced| {
+                forced == id
+                    && report
+                        .entries
+                        .iter()
+                        .any(|e| e.app_id == *id && e.state == State::NeedsReview)
+            })
+        });
         if only.is_empty() {
+            self.notice("组合成员已变化，请从启动列表重新启动");
             return;
         }
         if !(self.submit)(Command::Run {

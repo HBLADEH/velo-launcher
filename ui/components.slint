@@ -130,6 +130,10 @@ export component Glyph inherits Image {
     : icon-key == "enter" ? @image-url("assets/fluent/ic_fluent_arrow_enter_left_20_regular.svg")
     : icon-key == "check" ? @image-url("assets/fluent/ic_fluent_checkmark_20_regular.svg")
     : icon-key == "chevron" ? @image-url("assets/fluent/ic_fluent_chevron_down_20_regular.svg")
+    : icon-key == "more" ? @image-url("assets/fluent/ic_fluent_more_horizontal_20_regular.svg")
+    : icon-key == "back" ? @image-url("assets/fluent/ic_fluent_arrow_left_20_regular.svg")
+    : icon-key == "history" ? @image-url("assets/group-history.svg")
+    : icon-key == "play" ? @image-url("assets/group-play.svg")
     : icon-key == "keyboard" ? @image-url("assets/fluent/ic_fluent_keyboard_20_regular.svg")
     : @image-url("assets/fluent/ic_fluent_settings_24_regular.svg");
     colorize: Theme.accent;
@@ -177,6 +181,9 @@ export component ActionButton inherits Rectangle {
     out property <bool> has-keyboard-focus: focus.has-focus;
     out property <bool> has-hover: touch.has-hover;
     in property <bool> show-text: true;
+    in property <bool> show-icon-label: false;
+    in property <color> icon-color: root.primary ? Theme.primary-ink : Theme.accent;
+    in property <color> label-color: root.destructive ? white : root.primary ? Theme.primary-ink : root.checked ? Theme.accent : root.flat ? Theme.muted : Theme.fg;
     in property <length> text-size: 11px;
     in property <length> radius: 8px;
     in property <bool> show-shadow: false;
@@ -208,19 +215,24 @@ export component ActionButton inherits Rectangle {
         drop-shadow-blur: root.show-shadow ? 12px : 0px; drop-shadow-offset-y: root.show-shadow ? 3px : 0px; drop-shadow-color: Theme.shadow;
         animate background, border-color { duration: Theme.reduce-motion ? 0ms : 160ms; }
         if root.icon-key != "" && !((root.icon-key == "refresh" || root.icon-key == "settings") && root.icon-angle != 0deg): Glyph {
-            x: (parent.width - self.width) / 2;
+            x: (parent.width - self.width - (root.show-icon-label ? caption.preferred-width + 6px : 0px)) / 2;
             y: (parent.height - self.height) / 2;
             width: 18px; height: 18px;
+            colorize: root.icon-color;
             icon-key: root.icon-key;
         }
         if (root.icon-key == "refresh" || root.icon-key == "settings") && root.icon-angle != 0deg: RotatingGlyph {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             width: 18px; height: 18px; icon-key: root.icon-key; angle: root.icon-angle; tint: root.primary && Theme.dark ? Theme.primary-ink : Theme.accent;
         }
-        if root.icon-key == "" && root.show-text: Text {
+        caption := Text {
+            visible: (root.icon-key == "" || root.show-icon-label) && root.show-text;
+            x: root.show-icon-label ? 24px : 0px;
+            width: parent.width - self.x;
+            height: parent.height;
             text: root.text;
             font-size: root.text-size;
-            color: root.destructive ? white : root.primary ? Theme.primary-ink : root.checked ? Theme.accent : root.flat ? Theme.muted : Theme.fg;
+            color: root.label-color;
             horizontal-alignment: center;
             vertical-alignment: center;
         }

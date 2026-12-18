@@ -7,6 +7,7 @@ use std::sync::{Arc, mpsc::sync_channel};
 use std::time::Duration;
 
 use image::ImageEncoder;
+use slint::platform::Key;
 use slint::{ComponentHandle, Model, VecModel};
 use velo_slint::core::{
     catalog::Catalog,
@@ -107,6 +108,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Group::default()
     };
     let group_id = existing.id.clone();
+    let mut collection = Collection::default().with_group(existing.clone())?;
+    let mut large = existing.clone();
+    large.id = "group:large".into();
+    large.name = "开发环境".into();
+    large.aliases.clear();
+    large.members = (0..20)
+        .map(|index| {
+            let path = format!(r"C:\SyntheticApps\tool{index}.exe");
+            Member {
+                app_id: identity(&path, ""),
+                display_name: format!("开发工具 {:02}", index + 1),
+                ..Default::default()
+            }
+        })
+        .collect();
+    collection = collection.with_group(large)?;
+    let mut meeting = existing;
+    meeting.id = "group:meeting".into();
+    meeting.name = "在线会议".into();
+    meeting.aliases.clear();
+    meeting.members.push(Member::from_app(&applications[2])?);
+    collection = collection.with_group(meeting)?;
     let weak_app = app.as_weak();
     app.on_item_pin_toggled(move |id| {
         assert_eq!(id, group_id);
@@ -123,7 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         history: Arc::new(History::default()),
         cache: Arc::new(IndexCache::default()),
         library: Arc::new(library),
-        groups: Arc::new(Collection::default().with_group(existing)?),
+        groups: Arc::new(collection),
         groups_available: true,
         enabled_workspace: None,
     }));
@@ -176,6 +199,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         pixels.as_bytes().to_vec(),
                     ))
                     .expect("bounded screenshot writer");
+            };
+            let press = |text: slint::SharedString| {
+                app.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                app.window().dispatch_event(WindowEvent::KeyReleased { text });
+            };
+            let fill_icons = |items: slint::ModelRc<LauncherItem>| {
+                for (index, mut item) in items.iter().enumerate() {
+                    let pixels = &icon_pixels[index % icon_pixels.len()];
+                    item.icon = slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                        &pixels.rgba, pixels.width, pixels.height));
+                    items.set_row_data(index, item);
+                }
             };
             let half_width = app.get_viewport_width() / 2.0;
             let source_y = |row: usize| 274.0 + row as f32 * 44.0;
@@ -329,6 +364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.set_group_notice("合成结果示例，未启动任何应用".into());
                 }
                 8 => {
+                    fill_icons(app.get_group_activity().row_data(0).unwrap().apps);
                     capture("dark-results.png");
                     let results = app.get_group_results();
                     assert!(results.row_data(0).unwrap().switch_run.is_empty());
@@ -356,10 +392,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 9 => app.set_group_mode(0),
                 10 => {
-                    click(app.get_viewport_width() - 176.0, 195.0);
+                    for card in app.get_group_items().iter() {
+                        fill_icons(card.apps);
+                    }
+                    app.set_group_notice("".into());
+                    click(140.0, 195.0);
                     assert!(app.get_group_items().row_data(0).unwrap().pinned);
                     assert_eq!(app.get_group_mode(), 0);
                     capture("dark-pinned.png");
+                    click(778.0, 207.0);
+                    capture("dark-menu.png");
+                    press(Key::Escape.into());
+                    assert!(app.get_groups_open());
                 }
                 11 => {
                     let previous_presentation = editor.presentation();
@@ -431,6 +475,93 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
+                15 => {
+                    app.invoke_show_groups(true);
+                    app.set_group_notice("".into());
+                    assert_eq!(app.get_group_mode(), 0);
+                    assert!(!app.invoke_group_icon_visible(false, 1, 2));
+                    click(550.0, 348.0);
+                    assert!(app.invoke_group_icon_visible(false, 1, 19));
+                    capture("dark-expanded.png");
+                    press(" ".into());
+                    assert!(!app.invoke_group_icon_visible(false, 1, 19));
+                    app.set_viewport_width(640.0);
+                    app.set_viewport_height(540.0);
+                    app.set_dark_theme(false);
+                }
+                16 => {
+                    capture("light-compact.png");
+                    press(" ".into());
+                    press(Key::PageDown.into());
+                    assert!(app.invoke_group_icon_visible(false, 1, 19));
+                    capture("light-expanded-bottom.png");
+                    press(" ".into());
+                    let cards = app.get_group_items();
+                    let mut many: Vec<_> = cards.iter().collect();
+                    for index in 3..50 {
+                        let mut card = cards.row_data(0).unwrap();
+                        card.id = format!("group:{index}").into();
+                        card.name = format!("工作环境 {index}").into();
+                        many.push(card);
+                    }
+                    app.set_group_items(Rc::new(VecModel::from(many)).into());
+                }
+                17 => {
+                    press(Key::PageDown.into());
+                    let before = step_commands.borrow().len();
+                    press(Key::Return.into());
+                    assert_eq!(step_commands.borrow().len(), before, "offscreen launch requires re-selection");
+                    for _ in 0..49 { press(Key::DownArrow.into()); }
+                    assert!(app.invoke_group_icon_visible(false, 49, 0));
+                    assert!(!app.invoke_group_icon_visible(false, 0, 0));
+                    capture("light-last-group.png");
+                    press(Key::Return.into());
+                    assert!(matches!(step_commands.borrow().last(), Some(group_editor::Command::Run { id, .. }) if id == "group:49"));
+                    app.set_viewport_width(840.0);
+                    app.set_viewport_height(660.0);
+                    app.set_dark_theme(true);
+                    app.set_group_notice("".into());
+                    use velo_slint::core::group_run::{Entry, Report, State};
+                    for run_id in 2..=22 {
+                        let mut report = Report {
+                            run_id, group_id: "group:synthetic".into(),
+                            name: if run_id == 22 { "日常工作" } else { "在线会议" }.into(),
+                            whole_group: true, done: false, history_saved: true,
+                            entries: applications[..2].iter().map(|item| Entry {
+                                app_id: item.id.clone(), name: item.name.clone(), state: State::Checking, message: "",
+                            }).collect(),
+                        };
+                        editor.report(report.clone());
+                        report.done = true;
+                        report.entries[0].state = State::AlreadyRunning;
+                        report.entries[1].state = if run_id == 22 {State::Failed} else {State::Submitted};
+                        editor.report(report.clone());
+                        report.done = false;
+                        editor.report(report);
+                    }
+                    let history = app.get_group_activity();
+                    assert_eq!(history.row_count(), 20);
+                    assert_eq!(history.row_data(19).unwrap().run_id, "3");
+                    assert_eq!(history.row_data(0).unwrap().summary, "1 项失败");
+                    assert!(!app.get_group_run_busy());
+                    assert_eq!(app.get_group_mode(), 0);
+                    for row in history.iter() { fill_icons(row.apps); }
+                    app.invoke_focus_input();
+                    press(Key::RightArrow.into());
+                    assert_eq!(app.get_group_mode(), 2);
+                }
+                18 => {
+                    capture("dark-activity.png");
+                    app.invoke_group_retry();
+                    assert!(matches!(step_commands.borrow().last(), Some(group_editor::Command::Run {only, ..}) if only.as_slice() == std::slice::from_ref(&applications[1].id)));
+                    app.set_group_notice("".into());
+                    press(Key::DownArrow.into());
+                    press(Key::Return.into());
+                    assert!(app.invoke_group_icon_visible(true, 1, 0));
+                    app.invoke_show_groups(false);
+                    app.invoke_show_groups(true);
+                    assert_eq!(app.get_group_mode(), 0);
+                }
                 _ => {
                     let _ = slint::quit_event_loop();
                 }
@@ -444,7 +575,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(timer);
     app.hide()?;
     writer.join().map_err(|_| "screenshot writer panicked")??;
-    if stage.get() != 16 {
+    if stage.get() != 20 {
         return Err("editor check did not finish".into());
     }
     // Reference other command payloads so this shared adapter example also
@@ -480,7 +611,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!(
-        "event=launch_group_editor_check passed=true renderer={renderer} synthetic=true empty_guide=true captures=8"
+        "event=launch_group_editor_check passed=true renderer={renderer} synthetic=true empty_guide=true captures=14"
     );
     Ok(())
 }

@@ -1,0 +1,563 @@
+import { ActionButton, ContentScroll, Glyph, LauncherIcon, LauncherItem, Theme } from "components.slint";
+
+export struct GroupMemberRow {
+    id: string, name: string, status: string, review: bool,
+    admin-supported: bool, launch-as-admin: bool,
+    switch-run: string, switch-group: string,
+    label: string, detail: string, tone: string,
+}
+
+export struct GroupCard {
+    id: string, name: string, pinned: bool, apps: [LauncherItem],
+}
+
+export struct GroupActivity {
+    id: string, run-id: string, name: string, time: string,
+    summary: string, note: string, warning: bool,
+    apps: [LauncherItem], results: [GroupMemberRow],
+}
+
+global Style {
+    out property <color> accent: Theme.dark ? #acd1fa : Theme.accent;
+    out property <color> picked: Theme.dark ? #2a3139 : Theme.selected;
+    out property <color> outline: Theme.dark ? #6e879f : Theme.accent-line;
+    out property <color> warning: Theme.dark ? #f4c67d : #924900;
+    out property <color> success: Theme.dark ? #96dbb6 : #087046;
+    out property <length> radius: 13px;
+    out property <length> header: 68px;
+    out property <length> result: 56px;
+    out property <length> grid-row: 74px;
+    out property <length> gap: 12px;
+}
+
+component MemberTile inherits Rectangle {
+    in property <LauncherItem> app;
+    in property <int> extra;
+    in property <bool> compact;
+    private property <length> size: root.compact ? 30px : Theme.app-icon-size;
+    if root.extra == 0: LauncherIcon {
+        x: (parent.width - self.width) / 2; y: 0px; width: root.size; height: root.size;
+        item: root.app;
+    }
+    if root.extra > 0: Rectangle {
+        x: (parent.width - self.width) / 2; y: 0px; width: root.size; height: root.size;
+        border-radius: 8px; background: Theme.selected;
+        Text {
+            text: "+" + root.extra; color: Style.accent; font-size: 14px; font-weight: 600;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    Text {
+        x: 3px; width: parent.width - 6px; y: root.size + 5px; height: 32px;
+        text: root.extra > 0 ? "查看全部" : root.app.name;
+        font-size: root.compact ? 11px : 12px; color: root.extra > 0 ? Style.accent : Theme.fg;
+        horizontal-alignment: center; vertical-alignment: top;
+        wrap: word-wrap; overflow: elide;
+    }
+    accessible-role: text; accessible-label: root.extra > 0 ? "另有 " + root.extra + " 个应用" : root.app.name;
+}
+
+component Card inherits Rectangle {
+    in property <GroupCard> group;
+    in property <bool> selected;
+    in property <bool> expanded;
+    in property <bool> compact;
+    in property <bool> enabled;
+    in property <bool> pin-busy;
+    in property <int> columns;
+    callback toggle(); callback pin(); callback launch(); callback more();
+    private property <length> pad: root.compact ? 14px : 22px;
+    private property <length> header: root.expanded ? Style.header : root.height;
+    private property <length> title-width: root.expanded ? launch-btn.x - root.pad - 12px : root.width * 0.21;
+    border-radius: Style.radius;
+    background: root.selected ? Style.picked : hit.has-hover ? Theme.hover : Theme.surface;
+    border-color: root.selected ? Style.outline : Theme.dark ? transparent : Theme.border;
+    border-width: 1px;
+    animate background, border-color { duration: Theme.reduce-motion ? 0ms : 140ms; }
+    title := Text {
+        x: root.pad; y: root.header / 2 - (root.expanded ? 15px : 27px);
+        width: min(self.preferred-width, root.title-width - 32px); height: 29px;
+        text: root.group.name; font-size: root.compact ? 17px : 19px; font-weight: 600;
+        color: Theme.fg; overflow: elide; vertical-alignment: center;
+    }
+    if !root.expanded: Text {
+        x: title.x; y: title.y + 33px; width: 90px; text: root.group.apps.length + " 个应用";
+        color: Theme.muted; font-size: 13px;
+    }
+    if root.expanded: Rectangle {
+        y: Style.header - 5px; x: root.pad; width: parent.width - 2 * self.x; height: 1px; background: Theme.border;
+    }
+    tiles := Rectangle {
+        x: root.expanded ? root.pad : root.pad + root.title-width;
+        width: root.expanded ? parent.width - 2 * self.x : launch-btn.x - self.x - 4px;
+        y: root.expanded ? Style.header + 9px : (root.header - 58px) / 2;
+        height: parent.height - self.y;
+        private property <int> cols: root.expanded ? root.columns : 3;
+        for app[j] in root.group.apps: Rectangle {
+            width: tiles.width / tiles.cols;
+            x: Math.mod(j, tiles.cols) * self.width;
+            y: Math.floor(j / tiles.cols) * Style.grid-row;
+            height: Style.grid-row;
+            if root.expanded || j < 3: MemberTile {
+                width: parent.width; height: parent.height; app: app; compact: root.compact;
+                extra: !root.expanded && j == 2 && root.group.apps.length > 3 ? root.group.apps.length - 2 : 0;
+            }
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+        pointer-event(event) => {
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.more(); }
+        }
+    }
+    ActionButton {
+        x: title.x + title.width + 3px; y: title.y; width: 29px; height: 29px;
+        icon-key: root.group.pinned ? "pinned" : "star"; flat: true;
+        icon-color: root.group.pinned ? Style.warning : Theme.muted;
+        text: (root.group.pinned ? "取消固定 " : "固定到首页 ") + root.group.name;
+        enabled: root.enabled && !root.pin-busy; activated => { root.pin(); }
+    }
+    launch-btn := ActionButton {
+        x: parent.width - self.width - (root.compact ? 52px : 59px);
+        y: (root.header - self.height) / 2; width: root.compact ? 74px : 86px; height: 36px;
+        text: "启动"; text-size: 14px; icon-key: "play"; show-icon-label: true;
+        accessible-label: "启动 " + root.group.name;
+        enabled: root.enabled; primary: root.selected || self.has-hover;
+        activated => { root.launch(); }
+    }
+    ActionButton {
+        x: launch-btn.x + launch-btn.width + 6px; y: (root.header - self.height) / 2;
+        width: 32px; height: 32px; flat: true; icon-key: "more"; icon-color: Theme.fg;
+        text: root.group.name + "的更多操作"; enabled: root.enabled;
+        activated => { root.more(); }
+    }
+    accessible-role: button;
+    accessible-label: (root.expanded ? "收起 " : "查看成员 ") + root.group.name;
+    accessible-action-default => { if root.enabled { root.toggle(); } }
+}
+
+component ActivityRow inherits Rectangle {
+    in property <GroupActivity> run;
+    in property <bool> expanded;
+    in property <bool> current;
+    in property <bool> latest;
+    in property <bool> last;
+    in property <bool> compact;
+    in property <bool> enabled;
+    in property <bool> retryable;
+    callback toggle(); callback edit(); callback retry();
+    callback activate-member(string, string, string); callback force(string);
+    private property <length> rail: root.compact ? 68px : 86px;
+    private property <length> pad: root.compact ? 14px : 20px;
+    Text {
+        x: 0px; y: 23px; height: 22px; width: 43px; text: root.run.time; font-size: 14px;
+        font-weight: root.latest ? 600 : 400; color: root.latest ? Style.accent : Theme.muted;
+    }
+    if !root.last: Rectangle {
+        x: dot.x + 4px; y: 34px; width: 1px; height: parent.height + Style.gap; background: Theme.border;
+    }
+    dot := Rectangle {
+        x: root.rail - 24px; y: 30px; width: 9px; height: 9px;
+        background: root.latest ? Style.accent : Theme.muted; border-radius: 5px;
+    }
+    box := Rectangle {
+        x: root.rail; width: parent.width - self.x; height: parent.height;
+        border-radius: Style.radius; border-width: 1px;
+        border-color: root.current ? Style.outline : Theme.dark ? transparent : Theme.border;
+        background: head.has-hover && !root.expanded ? Theme.hover : Theme.surface;
+        name := Text {
+            x: root.pad; y: 0px; height: Style.header; text: root.run.name;
+            width: min(self.preferred-width, max(40px, summary.x - self.x - 100px));
+            color: Theme.fg; font-size: root.expanded ? 20px : 18px; font-weight: 600;
+            overflow: elide; vertical-alignment: center;
+        }
+        if root.expanded: Text {
+            x: name.x + name.width + 12px; y: 0px; height: Style.header; text: root.run.apps.length + " 个应用";
+            color: Theme.muted; font-size: 13px; vertical-alignment: center;
+        }
+        if !root.expanded: Rectangle {
+            x: name.x + name.width + 14px; y: 0px; width: 80px; height: Style.header;
+            for app[j] in root.run.apps: Rectangle {
+                x: j * 27px; y: 24px; width: 20px; height: 20px;
+                if j < 3: LauncherIcon { item: app; width: 20px; height: 20px; }
+            }
+        }
+        summary := Text {
+            x: parent.width - self.width - root.pad - 30px; y: 0px; height: Style.header;
+            width: min(self.preferred-width, parent.width * 0.42);
+            text: root.run.summary; font-size: 13px; overflow: elide; vertical-alignment: center;
+            color: root.run.warning ? Style.warning : Theme.muted;
+        }
+        Glyph {
+            x: parent.width - root.pad - self.width; y: 25px; width: 18px; height: 18px;
+            icon-key: "chevron"; transform-rotation: root.expanded ? 180deg : 0deg;
+            animate transform-rotation { duration: Theme.reduce-motion ? 0ms : 140ms; }
+        }
+        head := TouchArea {
+            x: 0px; y: 0px; height: Style.header; width: parent.width; mouse-cursor: pointer;
+            clicked => { root.toggle(); }
+            accessible-role: button; accessible-label: root.run.time + " " + root.run.name + " " + root.run.summary;
+            accessible-action-default => { root.toggle(); }
+        }
+        if root.expanded: Rectangle {
+            x: root.pad; width: parent.width - self.x * 2; y: Style.header;
+            height: parent.height - self.y;
+            for entry[j] in root.run.results: Rectangle {
+                y: j * Style.result; width: parent.width; height: Style.result;
+                private property <bool> action: root.latest && (entry.review || entry.switch-run != "");
+                Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+                LauncherIcon {
+                    x: 0px; y: (parent.height - self.height) / 2; width: 24px; height: 24px;
+                    item: root.run.apps[j];
+                }
+                Text {
+                    x: 35px; y: entry.detail == "" ? 0px : 4px; width: result.x - self.x - 8px;
+                    height: entry.detail == "" ? parent.height : 23px; text: entry.name;
+                    color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center;
+                }
+                if entry.detail != "": Text {
+                    x: 35px; y: 25px; height: 29px; width: result.x - self.x - 6px;
+                    text: entry.detail; color: Theme.muted; font-size: 11px; wrap: word-wrap; overflow: elide;
+                }
+                result := Text {
+                    x: parent.width - self.width - (parent.action ? 88px : 0px); height: parent.height;
+                    width: min(153px, self.preferred-width); text: entry.label;
+                    color: entry.tone == "failed" ? Theme.danger-ink : entry.tone == "running" ? Style.success
+                        : entry.tone == "review" ? Style.warning : entry.tone == "sent" ? Style.accent : Theme.muted;
+                    font-size: 13px; vertical-alignment: center; horizontal-alignment: right; overflow: elide;
+                }
+                if self.action: ActionButton {
+                    x: parent.width - self.width; y: (parent.height - self.height) / 2;
+                    width: 77px; height: 30px; text-size: 12px; enabled: root.enabled;
+                    text: entry.review ? "仍然打开" : "切回";
+                    activated => {
+                        if entry.review { root.force(entry.id); }
+                        else { root.activate-member(entry.switch-run, entry.switch-group, entry.id); }
+                    }
+                }
+            }
+            Rectangle {
+                width: parent.width; height: 56px; y: parent.height - self.height;
+                Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+                Text {
+                    x: 0px; width: edit-btn.x - 6px; height: parent.height; vertical-alignment: center;
+                    text: root.run.note; font-size: 12px; color: Theme.muted; wrap: word-wrap; overflow: elide;
+                }
+                edit-btn := ActionButton {
+                    x: parent.width - self.width - (root.retryable ? 130px : 0px); y: 11px; width: 96px; height: 34px;
+                    flat: true; text: "编辑组合"; text-size: 12px; icon-key: "edit"; show-icon-label: true;
+                    enabled: root.enabled; activated => { root.edit(); }
+                }
+                if root.retryable: ActionButton {
+                    x: parent.width - self.width; y: 11px; width: 122px; height: 34px;
+                    primary: true; text: "重试未完成项"; text-size: 13px; enabled: root.enabled;
+                    activated => { root.retry(); }
+                }
+            }
+        }
+    }
+}
+
+export component GroupOverview inherits FocusScope {
+    in property <[GroupCard]> groups;
+    in property <[GroupActivity]> activity;
+    in-out property <int> mode;
+    in property <bool> busy;
+    in property <bool> run-busy;
+    in property <bool> pin-busy;
+    in property <bool> can-cancel;
+    in property <bool> available;
+    in property <bool> composing;
+    in property <bool> retryable;
+    in property <string> notice;
+    in property <bool> show-result;
+    callback create(); callback edit(string); callback remove-group(string);
+    callback pin-toggled(string); callback run(string);
+    callback retry(); callback force(string); callback cancel();
+    callback activate-member(string, string, string);
+    callback viewport-changed();
+
+    private property <bool> compact: root.width < 740px;
+    private property <bool> short: root.height < 550px;
+    private property <bool> history: root.mode == 2;
+    private property <bool> ready: root.enabled && !root.busy && !root.run-busy;
+    private property <length> pad: root.compact ? 18px : 25px;
+    private property <length> card-height: root.short ? 102px : 130px;
+    private property <int> columns: max(2, Math.floor((root.width - root.pad * 2 - 54px) / 112px));
+    private property <int> picked: 0;
+    private property <int> expanded: -1;
+    private property <int> selected-run: 0;
+    private property <int> expanded-run: 0;
+    private property <int> group-count: root.groups.length;
+    private property <int> open-menu: -1;
+    private property <int> menu-choice: 0;
+    private property <length> list-y: list.content-y;
+    private property <length> history-y: log.content-y;
+    private property <length> extra: root.expanded >= 0 && root.expanded < root.groups.length
+        ? Style.header + 16px + Math.ceil(root.groups[root.expanded].apps.length / root.columns) * Style.grid-row - root.card-height : 0px;
+    private property <length> run-extra: root.expanded-run >= 0 && root.expanded-run < root.activity.length
+        ? root.activity[root.expanded-run].results.length * Style.result + 56px : 0px;
+    focus-on-click: false; focus-on-tab-navigation: false;
+    changed list-y => {
+        if root.enabled && !root.history && root.open-menu < 0 { root.focus(); }
+        root.viewport-changed();
+    }
+    changed history-y => { root.viewport-changed(); }
+    changed expanded => { root.viewport-changed(); }
+    changed expanded-run => { root.viewport-changed(); }
+    changed enabled => { if !root.enabled { root.open-menu = -1; } }
+    changed group-count => {
+        root.picked = max(0, min(root.picked, root.groups.length - 1));
+        root.expanded = -1;
+        root.open-menu = -1;
+        list.scroll-by(0px);
+    }
+    public function reset-activity() {
+        root.selected-run = 0;
+        root.expanded-run = 0;
+        log.content-y = 0px;
+    }
+    public function dismiss-menu() -> bool {
+        if root.open-menu < 0 { return false; }
+        root.open-menu = -1; root.focus();
+        return true;
+    }
+    function show-menu(index: int) {
+        list.ensure-visible(root.card-top(index), root.expanded == index ? Style.header : root.card-height);
+        root.picked = index; root.menu-choice = 0; root.open-menu = index;
+        root.focus();
+    }
+    function choose-menu(remove: bool) {
+        let index = root.open-menu;
+        root.dismiss-menu();
+        if root.ready && index >= 0 && index < root.groups.length {
+            if remove { root.remove-group(root.groups[index].id); }
+            else { root.edit(root.groups[index].id); }
+        }
+    }
+    function switch-tab(value: int) {
+        root.mode = value; root.focus();
+    }
+    pure function card-top(index: int) -> length {
+        return index * (root.card-height + Style.gap) + (root.expanded >= 0 && root.expanded < index ? root.extra : 0px);
+    }
+    pure function run-top(index: int) -> length {
+        return index * (Style.header + Style.gap) + (root.expanded-run >= 0 && root.expanded-run < index ? root.run-extra : 0px);
+    }
+    // One expanded row per view keeps wheel and Page Up/Down on a single scroll surface.
+    function toggle-card(index: int) {
+        root.picked = index;
+        root.expanded = root.expanded == index ? -1 : index;
+        list.scroll-by(0px);
+        if root.expanded == index {
+            list.content-y = -root.card-top(index);
+            list.scroll-by(0px);
+        } else {
+            list.ensure-visible(root.card-top(index), root.card-height);
+        }
+        root.focus();
+    }
+    function toggle-run(index: int) {
+        root.selected-run = index;
+        root.expanded-run = root.expanded-run == index ? -1 : index;
+        log.scroll-by(0px);
+        log.ensure-visible(root.run-top(index), min(log.height, Style.header + (root.expanded-run == index ? root.run-extra : 0px)));
+        root.focus();
+    }
+    public function member-visible(history: bool, row: int, member: int) -> bool {
+        if root.history != history { return false; }
+        if history {
+            let y = root.run-top(row) + log.content-y;
+            if row != root.expanded-run { return member < 3 && y + Style.header > 0px && y < log.height; }
+            let top = y + Style.header + member * Style.result;
+            return top + Style.result > 0px && top < log.height;
+        }
+        let y = root.card-top(row) + list.content-y;
+        if row != root.expanded {
+            return member < (root.groups[row].apps.length > 3 ? 2 : 3) && y + root.card-height > 0px && y < list.height;
+        }
+        let top = y + Style.header + 9px + Math.floor(member / root.columns) * Style.grid-row;
+        return top + Style.grid-row > 0px && top < list.height;
+    }
+    function navigate(delta: int) {
+        root.focus();
+        if root.history {
+            root.selected-run = max(0, min(root.selected-run + delta, root.activity.length - 1));
+            log.ensure-visible(root.run-top(root.selected-run), Style.header);
+        } else {
+            root.picked = max(0, min(root.picked + delta, root.groups.length - 1));
+            list.ensure-visible(root.card-top(root.picked), root.expanded == root.picked ? Style.header : root.card-height);
+        }
+    }
+    capture-key-pressed(event) => {
+        if !root.enabled || root.composing || event.modifiers.alt || event.modifiers.control || event.modifiers.meta { return reject; }
+        if root.open-menu >= 0 {
+            if event.text == Key.Escape { root.dismiss-menu(); }
+            else if event.text == Key.DownArrow || event.text == Key.UpArrow || event.text == Key.Tab || event.text == Key.Backtab {
+                root.menu-choice = 1 - root.menu-choice;
+            } else if !event.repeat && (event.text == Key.Return || event.text == " ") {
+                root.choose-menu(root.menu-choice == 1);
+            }
+            return accept;
+        }
+        if event.text == Key.F10 && event.modifiers.shift && !root.history && root.ready && root.groups.length > 0 {
+            root.show-menu(root.picked); return accept;
+        }
+        if event.modifiers.shift { return reject; }
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            root.switch-tab(event.text == Key.LeftArrow ? 0 : 2); return accept;
+        }
+        if event.text == Key.DownArrow || event.text == Key.UpArrow {
+            root.navigate(event.text == Key.DownArrow ? 1 : -1); return accept;
+        }
+        if event.text == Key.PageUp || event.text == Key.PageDown {
+            root.focus();
+            let step = event.text == Key.PageUp ? 0.85 : -0.85;
+            if root.history { log.scroll-by(step * log.height); } else { list.scroll-by(step * list.height); }
+            return accept;
+        }
+        if event.repeat && (event.text == Key.Return || event.text == " ") { return accept; }
+        return reject;
+    }
+    key-pressed(event) => {
+        if !root.enabled || root.composing || event.modifiers.alt || event.modifiers.control || event.modifiers.meta || event.modifiers.shift { return reject; }
+        if event.text == Key.Return || event.text == " " {
+            if root.history && root.selected-run < root.activity.length { root.toggle-run(root.selected-run); }
+            else if !root.history && root.ready && root.picked < root.groups.length {
+                if event.text == " " { root.toggle-card(root.picked); }
+                else {
+                    // Wheel scrolling can move the current launch target out of view.
+                    // Reveal it first so Enter never launches an invisible combination.
+                    let top = root.card-top(root.picked) + list.content-y;
+                    let header = root.picked == root.expanded ? Style.header : root.card-height;
+                    if top < 0px || top + header > list.height { root.navigate(0); }
+                    else { root.run(root.groups[root.picked].id); }
+                }
+            }
+            return accept;
+        }
+        return reject;
+    }
+
+    tabs := Rectangle {
+        x: root.pad; y: root.short ? 0px : 12px; width: 252px; height: 43px; border-radius: 11px;
+        background: Theme.dark ? #181818 : Theme.field; border-color: Theme.border; border-width: 1px;
+        Rectangle {
+            x: root.history ? 127px : 4px; y: 4px; width: 121px; height: 35px;
+            background: Theme.dark ? #3b4652 : Theme.selected; border-radius: 8px;
+            animate x { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
+        }
+        for label[i] in ["启动列表", "最近活动"]: ActionButton {
+            x: i * 123px + 4px; y: 4px; width: 121px; height: 35px; flat: true;
+            text: label; text-size: 14px; icon-key: i == 0 ? "apps" : "history"; show-icon-label: true;
+            icon-color: i * 2 == root.mode ? Style.accent : Theme.muted;
+            label-color: i * 2 == root.mode ? Theme.fg : Theme.muted;
+            enabled: root.enabled; activated => { root.switch-tab(i * 2); }
+        }
+        if !root.history && root.activity.length > 0 && root.activity[0].warning: Rectangle {
+            x: parent.width - 18px; y: 11px; width: 6px; height: 6px;
+            background: Style.warning; border-radius: 3px;
+        }
+    }
+    if !root.history: ActionButton {
+        x: parent.width - self.width - root.pad; y: tabs.y + 4px; width: 114px; height: 36px;
+        enabled: root.ready && root.available; text: "新建组合"; text-size: 14px;
+        icon-key: "plus"; show-icon-label: true; activated => { root.create(); }
+    }
+    if root.history: Text {
+        x: root.width - 200px - root.pad; y: tabs.y; width: 200px; height: tabs.height;
+        text: "共 " + root.activity.length + " 条启动记录";
+        font-size: 13px; color: Theme.muted; horizontal-alignment: right; vertical-alignment: center;
+    }
+    list := ContentScroll {
+        x: root.pad; y: tabs.y + tabs.height + (root.short ? 12px : 22px);
+        width: root.width - 2 * self.x; height: max(0px, footer.y - self.y - 12px);
+        content-height: max(0px, root.groups.length * (root.card-height + Style.gap) - Style.gap + root.extra);
+        visible: !root.history; enabled: root.enabled && self.visible; reserve-scrollbar: true;
+        for group[i] in root.groups: Card {
+            x: 0px; y: root.card-top(i); width: list.visible-width;
+            height: root.card-height + (self.expanded ? root.extra : 0px);
+            group: group; compact: root.compact; expanded: i == root.expanded;
+            columns: root.columns; selected: i == root.picked;
+            enabled: root.ready && list.enabled; pin-busy: root.pin-busy;
+            toggle => { root.toggle-card(i); }
+            pin => { root.picked = i; root.pin-toggled(group.id); root.focus(); }
+            launch => { root.picked = i; root.run(group.id); }
+            more => { root.show-menu(i); }
+        }
+    }
+    log := ContentScroll {
+        x: list.x; y: list.y; width: list.width; height: list.height;
+        visible: root.history; enabled: root.enabled && self.visible; reserve-scrollbar: true;
+        content-height: max(0px, root.activity.length * (Style.header + Style.gap) - Style.gap + root.run-extra);
+        for run[i] in root.activity: ActivityRow {
+            x: 0px; y: root.run-top(i); width: log.visible-width; height: Style.header + (self.expanded ? root.run-extra : 0px);
+            run: run; expanded: i == root.expanded-run; current: i == root.selected-run;
+            latest: i == 0; last: i == root.activity.length - 1; compact: root.compact;
+            enabled: root.ready && log.enabled; retryable: self.latest && root.retryable;
+            toggle => { root.toggle-run(i); } edit => { root.edit(run.id); }
+            retry => { root.retry(); } force(id) => { root.force(id); }
+            activate-member(token, group, id) => { root.activate-member(token, group, id); }
+        }
+    }
+    if root.history ? root.activity.length == 0 : root.groups.length == 0: Rectangle {
+        x: list.x; y: list.y; width: list.width; height: list.height;
+        Glyph { x: (parent.width - self.width) / 2; y: parent.height / 2 - 68px; width: 36px; height: 36px; icon-key: root.history ? "history" : "apps"; }
+        Text {
+            y: parent.height / 2 - 17px; height: 29px; width: parent.width; horizontal-alignment: center;
+            text: root.history ? "还没有启动记录" : root.available ? "还没有启动组合" : "组合文件无法读取";
+            color: Theme.fg; font-size: 18px; font-weight: 600;
+        }
+        Text {
+            y: parent.height / 2 + 20px; height: 48px; width: parent.width; horizontal-alignment: center;
+            text: root.history ? "启动组合后，可以在这里查看每个应用的启动结果。"
+                : root.available ? "点「新建组合」，选择两个或更多应用，以后就能一起打开。" : "原件已保留。请检查数据文件后重启，其他应用仍可使用。";
+            color: Theme.muted; font-size: 13px; wrap: word-wrap;
+        }
+    }
+    footer := Rectangle {
+        width: parent.width; height: root.short ? 43px : 49px; y: parent.height - self.height;
+        background: Theme.surface;
+        Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+        Glyph { x: root.pad; y: (parent.height - 16px) / 2; width: 16px; height: 16px; icon-key: "info"; }
+        Text {
+            x: root.pad + 23px; width: parent.width - self.x - root.pad - (root.run-busy ? 140px : root.notice != "" ? 106px : 248px);
+            height: parent.height; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+            text: root.run-busy ? "正在检查并启动应用…" : root.notice != "" ? root.notice
+                : root.history ? "退出 Velo 后，记录会自动清空" : "已在运行的应用会自动跳过";
+        }
+        if root.run-busy: ActionButton {
+            x: parent.width - self.width - root.pad; y: (parent.height - self.height) / 2; width: 130px;
+            text: "取消尚未启动项"; text-size: 12px; enabled: root.can-cancel; activated => { root.cancel(); }
+        }
+        if !root.run-busy && !root.history && root.show-result && root.activity.length > 0: ActionButton {
+            x: parent.width - self.width - root.pad; y: (parent.height - self.height) / 2; width: 92px;
+            text: "查看结果"; text-size: 12px; enabled: root.enabled;
+            activated => { root.reset-activity(); root.switch-tab(2); }
+        }
+        if !root.run-busy && root.notice == "": Text {
+            x: parent.width - self.width - root.pad; width: 246px; height: parent.height;
+            text: root.history ? "↑ ↓ 选择记录      Enter 展开或收起" : "↑ ↓ 选择     空格 查看成员     Enter 启动";
+            font-size: 12px; color: Theme.muted; horizontal-alignment: right; vertical-alignment: center;
+        }
+    }
+    if root.open-menu >= 0: Rectangle {
+        x: 0px; width: root.width; height: root.height + 65px; y: -65px;
+        TouchArea { clicked => { root.dismiss-menu(); } scroll-event(ev) => { root.dismiss-menu(); return accept; } }
+        Rectangle {
+            x: root.width - root.pad - self.width - 12px;
+            y: max(6px, min(parent.height - self.height - 8px, 65px + list.y + root.card-top(root.open-menu)
+                + list.content-y + (root.expanded == root.open-menu ? Style.header : root.card-height) / 2 + 20px));
+            width: 166px; height: 88px; border-radius: 12px; border-width: 1px; border-color: Theme.border;
+            background: Theme.field; drop-shadow-blur: 16px; drop-shadow-color: #00000040; drop-shadow-offset-y: 4px;
+            for action[i] in ["编辑组合", "删除组合"]: ActionButton {
+                x: 6px; y: 6px + 40px * i; width: 154px; height: 36px;
+                text: action; text-size: 13px; icon-key: i == 0 ? "edit" : "delete"; show-icon-label: true;
+                icon-color: i == 0 ? Theme.fg : Theme.danger-ink; label-color: self.icon-color;
+                checked: root.menu-choice == i || self.has-hover;
+                enabled: root.ready; activated => { root.choose-menu(i == 1); }
+            }
+        }
+    }
+}
