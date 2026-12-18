@@ -820,8 +820,10 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let menu = context_menu::Menu::utility(
-            "Velo 托盘",
+        let menu = context_menu::Menu::subject(
+            &format!("Velo  ·  {}", crate::ui::memory_label()),
+            slint::Image::default(),
+            "info",
             vec![
                 context_menu::Entry::new(desktop::Event::Open as i32, "打开 Velo", "open")
                     .primary(),

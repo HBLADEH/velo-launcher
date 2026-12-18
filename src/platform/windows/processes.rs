@@ -27,12 +27,36 @@ use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2,
+};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess,
     OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     WaitForSingleObject,
 };
+
+pub fn private_working_set_bytes() -> io::Result<usize> {
+    // Older Windows builds may only populate the common prefix. Never report that as 0 MB.
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: size,
+        PrivateWorkingSetSize: usize::MAX,
+        ..Default::default()
+    };
+    // SAFETY: EX2 has the required C prefix and stays writable for the full supplied size.
+    // GetCurrentProcess returns a borrowed pseudo handle.
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    match counters.PrivateWorkingSetSize {
+        usize::MAX => Err(io::ErrorKind::Unsupported.into()),
+        bytes => Ok(bytes),
+    }
+}
 
 const PROCESS_LIMIT: usize = 8192;
 

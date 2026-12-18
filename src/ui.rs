@@ -11,6 +11,13 @@ use crate::input::{self, Command, Context};
 use crate::navigation;
 use crate::{AppWindow, LauncherItem};
 
+pub fn memory_label() -> String {
+    match crate::platform::windows::processes::private_working_set_bytes() {
+        Ok(bytes) => format!("内存 {:.1} MB", bytes as f64 / 1_048_576.0),
+        Err(_) => "内存暂不可用".into(),
+    }
+}
+
 #[derive(Default)]
 pub struct NumberShortcuts {
     ctrl_down: Cell<bool>,
