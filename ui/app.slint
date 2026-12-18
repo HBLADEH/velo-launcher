@@ -201,6 +201,7 @@ export component AppWindow inherits Window {
     callback picking-next();
     callback picking-escape();
     in-out property <string> input-text;
+    // Hover stays local to each TouchArea. Only explicit actions change the keyboard target.
     in-out property <string> selected-id;
     callback selected-id-changed(string);
     in-out property <string> selection-notice;
@@ -659,8 +660,8 @@ export component AppWindow inherits Window {
             groups => { root.show-groups(true); }
             expansion-toggled => { root.all-system-tools = !root.all-system-tools; }
             reordered(id, target) => { return root.pinned-item-moved(id, target); }
-            hovered(id) => { root.selected-id = id; }
-            chosen(id) => { root.item-chosen(id); }
+            reorder-started(id) => { root.selected-id = id; }
+            chosen(id) => { root.selected-id = id; root.item-chosen(id); }
             context-menu(id, frequent) => { root.selected-id = id; root.application-menu(id, frequent, false); }
             pin-toggled(id) => { root.item-pin-toggled(id); }
         }
@@ -682,8 +683,7 @@ export component AppWindow inherits Window {
                 choice-number: root.show-ctrl-numbers && index < 9 ? index + 1 : 0;
                 picking: root.picking-members;
                 interactive: root.file-active && !root.native-dialog-active && !root.confirmation-open;
-                hovered(id) => { root.selected-id = id; }
-                chosen(id) => { root.item-chosen(id); }
+                chosen(id) => { root.selected-id = id; root.item-chosen(id); }
                 context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
                 pin-toggled(id) => { root.item-pin-toggled(id); }
             }
@@ -701,8 +701,7 @@ export component AppWindow inherits Window {
                     choice-number: root.show-ctrl-numbers && index < 9 ? index + 1 : 0;
                     picking: root.picking-members;
                     interactive: root.file-active && !root.native-dialog-active && !root.confirmation-open;
-                    hovered(id) => { root.selected-id = id; }
-                    chosen(id) => { root.item-chosen(id); }
+                    chosen(id) => { root.selected-id = id; root.item-chosen(id); }
                     context-menu(id) => { root.selected-id = id; root.application-menu(id, false, false); }
                     pin-toggled(id) => { root.item-pin-toggled(id); }
                 }
@@ -719,7 +718,7 @@ export component AppWindow inherits Window {
                 for item[index] in root.file-items: FileResultRow {
                     x: 12px; y: 6px + index * 58px; width: parent.width - 24px;
                     item: item; selected: root.selected-id == item.path;
-                    hovered(id) => { root.selected-id = id; }
+                    select-file(id) => { root.selected-id = id; }
                     chosen(id) => { root.file-chosen(id, false); }
                     context-menu(id) => { root.selected-id = id; root.file-context-menu(id, false); }
                 }

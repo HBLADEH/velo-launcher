@@ -346,14 +346,10 @@ export component ContentScroll inherits Rectangle {
 }
 
 export component ResultTouchArea inherits TouchArea {
-    callback hovered();
     callback context-menu();
     mouse-cursor: pointer;
-    // Slint's moved callback only runs during a pointer grab.
     pointer-event(event) => {
-        if event.kind == PointerEventKind.move && self.has-hover {
-            root.hovered();
-        } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+        if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
             root.context-menu();
         }
     }
@@ -411,7 +407,6 @@ export component AppTile inherits Rectangle {
     in property <int> reorder-generation;
     in property <bool> drag-preview: false;
     in property <bool> drag-source: false;
-    callback hovered(string);
     callback chosen(string);
     callback context-menu(string);
     callback pin-toggled(string);
@@ -498,8 +493,6 @@ export component AppTile inherits Rectangle {
                 root.press-generation = root.reorder-generation;
                 root.pin-press = root.reorderable ? PinPress.holding : PinPress.idle;
                 hold-timer.restart();
-            } else if event.kind == PointerEventKind.move && self.has-hover && root.pin-press == PinPress.idle {
-                root.hovered(root.item.id);
             } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.right && root.pin-press != PinPress.dragging {
                 if root.pin-press == PinPress.holding { root.pin-press = PinPress.cancelled; }
                 if !root.picking { root.context-menu(root.item.id); }
@@ -532,7 +525,6 @@ export component AppTile inherits Rectangle {
             Glyph { x: 2px; y: 2px; width: 16px; height: 16px; icon-key: root.item.pinned ? "pinned" : "star"; colorize: root.item.pinned ? Theme.accent : Theme.muted; }
             ResultTouchArea {
                 enabled: root.interactive;
-                hovered => { root.hovered(root.item.id); }
                 clicked => { root.pin-toggled(root.item.id); }
             }
         }
@@ -570,7 +562,7 @@ export component HomeSection inherits Rectangle {
     in property <length> viewport-top;
     in property <length> viewport-bottom;
     callback expansion-toggled();
-    callback hovered(string);
+    callback reorder-started(string);
     callback chosen(string);
     callback context-menu(string);
     callback pin-toggled(string);
@@ -687,7 +679,7 @@ export component HomeSection inherits Rectangle {
                 root.pointer-y = self.absolute-position.y + y;
                 root.drag-pointer-moved = false;
                 root.drag-source = index;
-                root.hovered(item.id);
+                root.reorder-started(item.id);
             }
             drag-moved(x, y) => {
                 if index == root.drag-source && root.dragging {
@@ -710,7 +702,6 @@ export component HomeSection inherits Rectangle {
                 root.reset-reorder();
             }
             drag-cancelled => { if index == root.drag-source { root.cancel-drag(); } }
-            hovered(id) => { root.hovered(id); }
             chosen(id) => { root.chosen(id); }
             context-menu(id) => { root.context-menu(id); }
             pin-toggled(id) => { root.pin-toggled(id); }
@@ -734,7 +725,6 @@ export component ResultRow inherits Rectangle {
     in property <LauncherItem> item;
     in property <bool> selected;
     in property <int> choice-number;
-    callback hovered(string);
     callback chosen(string);
     callback context-menu(string);
     callback pin-toggled(string);
@@ -762,14 +752,12 @@ export component ResultRow inherits Rectangle {
     }
     touch := ResultTouchArea {
         enabled: root.interactive;
-        hovered => { root.hovered(root.item.id); }
         clicked => { root.chosen(root.item.id); }
         context-menu => { if !root.picking { root.context-menu(root.item.id); } }
         if root.pinnable && !root.picking: ResultTouchArea {
             x: parent.width - 77px; y: 12px; width: 34px; height: 30px;
             enabled: root.interactive;
             Glyph { x: 9px; y: 6px; width: 18px; height: 18px; icon-key: root.item.pinned ? "pinned" : "star"; colorize: Theme.muted; }
-            hovered => { root.hovered(root.item.id); }
             clicked => { root.pin-toggled(root.item.id); }
         }
     }
@@ -786,4 +774,5 @@ export component ResultRow inherits Rectangle {
     }
     accessible-role: list-item;
     accessible-label: root.item.name + " · " + (root.picking && root.item.unavailable ? "已不可用" : root.item.subtitle);
+    accessible-value: root.selected ? "selected" : "";
 }

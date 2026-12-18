@@ -449,10 +449,18 @@ impl Controller {
                             ]),
                     "picking_view_keeps_both_ids_across_queries",
                 )?;
+                // Capture separate hover and keyboard highlights on two real result rows.
+                let y = if app.get_selected_id() == check.first_id {
+                    166.0
+                } else {
+                    115.0
+                };
+                crate::interaction_probe::move_pointer(app, 90.0, y);
                 self.stage.set(8);
             }
             8 => {
                 self.picture(app, "business-picking-two.png")?;
+                crate::interaction_probe::move_pointer(app, 300.0, 40.0);
                 Self::press(app, Key::Escape);
                 self.assert(
                     app.get_picking_members()

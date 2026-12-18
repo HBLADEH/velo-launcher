@@ -25,7 +25,7 @@ fn check(passed: bool, name: &str) -> Result<(), String> {
     if passed { Ok(()) } else { Err(name.into()) }
 }
 
-fn move_pointer(app: &AppWindow, x: f32, y: f32) {
+pub(crate) fn move_pointer(app: &AppWindow, x: f32, y: f32) {
     app.window().dispatch_event(WindowEvent::PointerMoved {
         position: LogicalPosition::new(x, y),
     });
@@ -102,7 +102,8 @@ pub async fn run(
         "enter_records_fixture",
     )?;
 
-    check_application_pointer(app)?;
+    check_application_pointer(app, &first)?;
+    check_file_pointer(app)?;
     press(app, "code");
     check(
         !app.get_is_home()
@@ -580,7 +581,7 @@ async fn check_pinned_drag(app: &AppWindow) -> Result<(), String> {
     Ok(())
 }
 
-fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
+fn check_application_pointer(app: &AppWindow, first: &str) -> Result<(), String> {
     let pins = Rc::new(Cell::new(0));
     let pin_count = pins.clone();
     app.on_item_pin_toggled(move |id| {
@@ -598,20 +599,18 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
     } else {
         203.0
     };
-    move_pointer(app, 22.0 + tile_width * 1.5 + 7.0, frequent_top + 32.0);
+    app.invoke_clear_input();
+    let second_x = 22.0 + tile_width * 1.5 + 7.0;
+    move_pointer(app, second_x, frequent_top + 32.0);
     check(
-        app.get_selected_id() == "notes" && app.get_input_has_focus(),
-        "home_hover_selects_without_clicking",
+        app.get_selected_id().is_empty() && app.get_input_has_focus(),
+        "home_hover_does_not_create_selection",
     )?;
     press(app, Key::RightArrow);
+    move_pointer(app, second_x + 5.0, frequent_top + 32.0);
     check(
-        app.get_selected_id() == "browser",
-        "keyboard_navigation_continues_from_hovered_tile",
-    )?;
-    move_pointer(app, 300.0, 163.0);
-    check(
-        app.get_selected_id() == "browser",
-        "moving_over_home_background_keeps_selection",
+        app.get_selected_id() == first,
+        "home_navigation_ignores_hovered_tile",
     )?;
     click(app, 300.0, 163.0);
     check(
@@ -625,8 +624,8 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
     for offset in [-9.0, 0.0, 5.0] {
         move_pointer(app, home_pin_x + offset, frequent_top + 12.0);
         check(
-            app.get_selected_id() == "studio",
-            "home_star_keeps_tile_selected",
+            app.get_selected_id().is_empty(),
+            "home_star_hover_keeps_empty_selection",
         )?;
     }
     click(app, home_pin_x, frequent_top + 12.0);
@@ -636,24 +635,21 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
     )?;
 
     press(app, "code");
-    // The star's bounds in the second result are the same before and after hover.
     let list_pin_x = width - 72.0;
-    move_pointer(app, list_pin_x - 5.0, 166.0);
-    move_pointer(app, list_pin_x + 4.0, 163.0);
+    move_pointer(app, 90.0, 166.0);
+    move_pointer(app, list_pin_x, 166.0);
     check(
-        app.get_selected_id() == "editor",
-        "list_star_hover_selects_result",
+        app.get_selected_id() == "code",
+        "list_row_and_star_hover_keep_first_result",
     )?;
     click(app, list_pin_x, 166.0);
     check(
-        pins.get() == 2
-            && app.get_selected_id() == "editor"
-            && app.get_selection_notice().is_empty(),
-        "list_star_keeps_its_click_target",
+        pins.get() == 2 && app.get_selected_id() == "code" && app.get_selection_notice().is_empty(),
+        "list_star_pins_without_selecting_or_opening",
     )?;
     click(app, 260.0, 40.0);
     check(
-        app.get_selected_id() == "editor" && app.get_input_has_focus(),
+        app.get_selected_id() == "code" && app.get_input_has_focus(),
         "search_input_click_keeps_selection",
     )?;
     click(app, 260.0, 250.0);
@@ -676,8 +672,8 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
     let grid_pin_x = 16.0 + 2.0 * grid_tile_width + 8.0 - 13.0;
     move_pointer(app, grid_pin_x, 110.0);
     check(
-        app.get_selected_id() == "editor",
-        "grid_star_hover_selects_result",
+        app.get_selected_id() == "code",
+        "grid_star_hover_keeps_first_result",
     )?;
     click(app, grid_pin_x, 110.0);
     check(
@@ -689,8 +685,66 @@ fn check_application_pointer(app: &AppWindow) -> Result<(), String> {
         app.get_selected_id().is_empty() && app.get_input_has_focus(),
         "grid_background_click_clears_selection",
     )?;
+    let space_launch = app.get_space_launch();
+    app.set_space_launch(true);
+    for grid in [false, true] {
+        app.set_grid_results(grid);
+        app.invoke_clear_input();
+        press(app, "code");
+        let (x, y, next) = if grid {
+            (grid_pin_x - 30.0, 140.0, Key::RightArrow)
+        } else {
+            (90.0, 166.0, Key::DownArrow)
+        };
+        move_pointer(app, x, y);
+        press(app, " ");
+        check(
+            app.get_input_text() == "code"
+                && app.get_selection_notice().contains("Visual Studio Code"),
+            "space_opens_first_result_despite_hover",
+        )?;
+        press(app, next);
+        move_pointer(app, 60.0, 115.0);
+        press(app, Key::Return);
+        check(
+            app.get_selection_notice().contains("Code Editor Preview"),
+            "enter_opens_arrow_selection_despite_hover",
+        )?;
+        click(app, 60.0, 115.0);
+        check(
+            app.get_selection_notice().contains("Visual Studio Code"),
+            "click_opens_pointed_result",
+        )?;
+    }
+    app.set_space_launch(space_launch);
     move_pointer(app, 300.0, 40.0);
     app.set_grid_results(false);
+    app.invoke_clear_input();
+    Ok(())
+}
+
+fn check_file_pointer(app: &AppWindow) -> Result<(), String> {
+    let rows = ["first.txt", "second.txt"].map(|path| crate::FileEntry {
+        path: path.into(),
+        name: path.into(),
+        ..Default::default()
+    });
+    app.set_file_mode(true);
+    app.set_file_items(Rc::new(VecModel::from(Vec::from(rows))).into());
+    app.set_selected_id("first.txt".into());
+    move_pointer(app, 90.0, 175.0);
+    check(
+        app.get_selected_id() == "first.txt",
+        "file_hover_keeps_keyboard_selection",
+    )?;
+    click(app, 90.0, 175.0);
+    move_pointer(app, 90.0, 115.0);
+    check(
+        app.get_selected_id() == "second.txt",
+        "file_click_selects_and_hover_preserves_it",
+    )?;
+    app.set_file_items(Default::default());
+    app.set_file_mode(false);
     app.invoke_clear_input();
     Ok(())
 }

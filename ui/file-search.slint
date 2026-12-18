@@ -11,7 +11,7 @@ export struct FileEntry {
 export component FileResultRow inherits Rectangle {
     in property <FileEntry> item;
     in property <bool> selected;
-    callback hovered(string);
+    callback select-file(string);
     callback chosen(string);
     callback context-menu(string);
     height: 58px;
@@ -45,13 +45,9 @@ export component FileResultRow inherits Rectangle {
         x: parent.width - 25px; y: 21px; width: 14px; height: 14px; icon-key: "enter";
     }
     touch := ResultTouchArea {
-        hovered => { root.hovered(root.item.path); }
-        clicked => { root.hovered(root.item.path); }
+        clicked => { root.select-file(root.item.path); }
         double-clicked => { root.chosen(root.item.path); }
-        context-menu => {
-            root.hovered(root.item.path);
-            root.context-menu(root.item.path);
-        }
+        context-menu => { root.context-menu(root.item.path); }
     }
     accessible-role: list-item;
     accessible-label: root.item.name + " · " + root.item.path;

@@ -320,7 +320,7 @@ export component LauncherHome inherits ContentScroll {
     callback custom();
     callback groups();
     callback expansion-toggled();
-    callback hovered(string);
+    callback reorder-started(string);
     callback chosen(string);
     callback context-menu(string, bool);
     callback pin-toggled(string);
@@ -416,7 +416,7 @@ export component LauncherHome inherits ContentScroll {
             viewport-top: root.absolute-position.y;
             viewport-bottom: root.absolute-position.y + root.height;
             reordered(id, target) => { return root.reordered(id, target); }
-            hovered(id) => { root.hovered(id); }
+            reorder-started(id) => { root.reorder-started(id); }
             chosen(id) => { root.chosen(id); }
             context-menu(id) => { root.context-menu(id, false); }
             pin-toggled(id) => { root.pin-toggled(id); }
@@ -431,7 +431,6 @@ export component LauncherHome inherits ContentScroll {
             visible-range: root.icon-range(1);
             items: self.visible ? root.frequent-items : [];
             selected-id: root.selected-id; entered: root.entered;
-            hovered(id) => { root.hovered(id); }
             chosen(id) => { root.chosen(id); }
             context-menu(id) => { root.context-menu(id, true); }
             pin-toggled(id) => { root.pin-toggled(id); }
@@ -450,7 +449,6 @@ export component LauncherHome inherits ContentScroll {
             items: self.visible ? root.system-items : [];
             selected-id: root.selected-id; entered: root.entered;
             expansion-toggled => { root.expansion-toggled(); }
-            hovered(id) => { root.hovered(id); }
             chosen(id) => { root.chosen(id); }
             context-menu(id) => { root.context-menu(id, false); }
             pin-toggled(id) => { root.pin-toggled(id); }
