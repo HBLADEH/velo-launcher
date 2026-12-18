@@ -212,12 +212,12 @@ export component SettingsPanel inherits FocusScope {
     changed telemetry-open => {
         if root.telemetry-open {
             root.telemetry-requested();
-            body.ensure-visible(general.y + privacy.y, min(privacy.height, body.height));
+            body.ensure-visible(about.y + privacy.y, min(privacy.height, body.height));
         } else { body.scroll-by(0px); }
     }
     changed telemetry-json => {
         if root.telemetry-open {
-            body.ensure-visible(general.y + privacy.y, min(privacy.height, body.height));
+            body.ensure-visible(about.y + privacy.y, min(privacy.height, body.height));
         }
     }
     Timer {
@@ -326,7 +326,7 @@ export component SettingsPanel inherits FocusScope {
         height: max(1px, parent.height - self.y - (root.footer-visible ? actions.height : 0px));
         content-height: root.layout-editing ? root.layout-top-padding + layout-stage.y + layout-stage.height + root.layout-bottom-padding
             : root.workspace-editing ? WorkspaceEditorState.section == 0 ? 478px : WorkspaceEditorState.section == 1 ? 487px : WorkspaceEditorState.section == 2 ? 547px : WorkspaceEditorState.action.kind == 2 ? 665px : 559px
-            : (root.tab == 6 ? 36px : root.tab == 2 ? 44px : 48px) + (root.tab == 0 ? privacy.y + privacy.height
+            : (root.tab == 6 ? 36px : root.tab == 2 ? 44px : 48px) + (root.tab == 0 ? general-group.y + general-group.height
             : root.tab == 1 ? hotkey-detail.y + hotkey-detail.height
             : root.tab == 2 ? appearance-group.y + appearance-group.height
             : root.tab == 3 ? file-detail.y + file-detail.height
@@ -376,45 +376,6 @@ export component SettingsPanel inherits FocusScope {
                     maximum-row := SettingRow {
                         title: "搜索结果上限"; detail: "应用搜索显示 1–20 条结果。"; control-width: 92px;
                         maximum := SettingField { width: parent.control-width; numeric: true; label: "搜索结果上限"; text <=> root.draft.maximum; enabled: root.enabled; }
-                    }
-                }
-                SettingHeading { x: 0px; y: general-group.y + general-group.height + 24px; text: "隐私"; }
-                privacy := SettingGroup {
-                    x: 0px; y: general-group.y + general-group.height + 56px; width: parent.width;
-                    SettingRow {
-                        title: "匿名使用统计";
-                        detail: "每天最多发送 1 次版本、系统与功能开关统计，不含搜索词、应用列表、文件路径或任何设备 ID。";
-                        telemetry-switch := SettingSwitch { label: "匿名使用统计"; checked <=> root.draft.telemetry-enabled; enabled: root.enabled; }
-                    }
-                    Divider {}
-                    Rectangle {
-                        height: max(54px, hint.preferred-height + 18px);
-                        hint := SettingHint {
-                            x: 16px; y: (parent.height - self.height) / 2;
-                            width: max(1px, parent.width - 160px); height: self.preferred-height;
-                            text: root.telemetry-hint; line-height-factor: 1.4;
-                        }
-                        preview-button := ActionButton {
-                            x: parent.width - 128px; y: (parent.height - self.height) / 2; width: 112px; height: 32px;
-                            text: root.telemetry-open ? "收起上报内容" : "查看上报内容"; text-size: 13px; enabled: root.enabled;
-                            accessible-expandable: true; accessible-expanded: root.telemetry-open;
-                            accessible-action-expand => { root.telemetry-open = true; }
-                            activated => { root.telemetry-open = !root.telemetry-open; }
-                        }
-                    }
-                    if root.telemetry-open: VerticalLayout {
-                        padding-left: 16px; padding-right: 16px; padding-bottom: 16px; spacing: 6px;
-                        SettingHint { text: root.telemetry-sent-today ? "今天已发送。以下按已保存设置预览明天的内容。" : "按已保存设置预览，查看不会发送请求。"; line-height-factor: 1.4; }
-                        SettingHint { text: root.telemetry-endpoint; line-height-factor: 1.4; }
-                        Rectangle {
-                            height: payload.preferred-height + 24px; border-radius: 7px; background: Theme.field;
-                            border-width: 1px; border-color: Theme.border;
-                            payload := Text {
-                                x: 12px; y: 12px; width: parent.width - 24px; height: self.preferred-height;
-                                text: root.telemetry-json; color: Theme.fg; font-family: "Consolas"; font-size: 13px;
-                                wrap: word-wrap; line-height-factor: 1.25;
-                            }
-                        }
                     }
                 }
             }
@@ -664,7 +625,7 @@ export component SettingsPanel inherits FocusScope {
                 }
             }
 
-            SettingPage {
+            about := SettingPage {
                 current: root.tab == 6 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; height: 36px; title: "关于"; }
                 brand := Rectangle {
@@ -785,8 +746,47 @@ export component SettingsPanel inherits FocusScope {
                         }
                     }
                 }
+                SettingHeading { x: 0px; y: contacts.y + contacts.height + 24px; text: "隐私"; }
+                privacy := SettingGroup {
+                    x: 0px; y: contacts.y + contacts.height + 56px; width: parent.width;
+                    SettingRow {
+                        title: "匿名使用统计";
+                        detail: "每天最多发送 1 次版本、系统与功能开关统计，不含搜索词、应用列表、文件路径或任何设备 ID。";
+                        telemetry-switch := SettingSwitch { label: "匿名使用统计"; checked <=> root.draft.telemetry-enabled; enabled: root.enabled; }
+                    }
+                    Divider {}
+                    Rectangle {
+                        height: max(54px, hint.preferred-height + 18px);
+                        hint := SettingHint {
+                            x: 16px; y: (parent.height - self.height) / 2;
+                            width: max(1px, parent.width - 160px); height: self.preferred-height;
+                            text: root.telemetry-hint; line-height-factor: 1.4;
+                        }
+                        preview-button := ActionButton {
+                            x: parent.width - 128px; y: (parent.height - self.height) / 2; width: 112px; height: 32px;
+                            text: root.telemetry-open ? "收起上报内容" : "查看上报内容"; text-size: 13px; enabled: root.enabled;
+                            accessible-expandable: true; accessible-expanded: root.telemetry-open;
+                            accessible-action-expand => { root.telemetry-open = true; }
+                            activated => { root.telemetry-open = !root.telemetry-open; }
+                        }
+                    }
+                    if root.telemetry-open: VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-bottom: 16px; spacing: 6px;
+                        SettingHint { text: root.telemetry-sent-today ? "今天已发送。以下按已保存设置预览明天的内容。" : "按已保存设置预览，查看不会发送请求。"; line-height-factor: 1.4; }
+                        SettingHint { text: root.telemetry-endpoint; line-height-factor: 1.4; }
+                        Rectangle {
+                            height: payload.preferred-height + 24px; border-radius: 7px; background: Theme.field;
+                            border-width: 1px; border-color: Theme.border;
+                            payload := Text {
+                                x: 12px; y: 12px; width: parent.width - 24px; height: self.preferred-height;
+                                text: root.telemetry-json; color: Theme.fg; font-family: "Consolas"; font-size: 13px;
+                                wrap: word-wrap; line-height-factor: 1.25;
+                            }
+                        }
+                    }
+                }
                 license-group := SettingGroup {
-                    x: 0px; y: contacts.y + contacts.height + 10px; width: parent.width;
+                    x: 0px; y: privacy.y + privacy.height + 10px; width: parent.width;
                     SettingRow {
                         height: 62px; title: "许可证"; detail: "MIT License"; control-width: 136px;
                         ActionButton {

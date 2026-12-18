@@ -355,7 +355,7 @@ impl Controller {
             stage @ 10..=23 => {
                 let tab = (stage - 10) % 7;
                 let dark = stage >= 17;
-                if tab == 1 {
+                if tab == 0 && dark {
                     self.check(
                         !app.get_telemetry_expanded(),
                         "telemetry_preview_collapses_on_tab_change",
@@ -407,22 +407,6 @@ impl Controller {
                         crate::interaction_probe::click(app, x, y);
                     }
                 }
-                if tab == 0 {
-                    let bounds = app.invoke_settings_geometry();
-                    let body = bounds
-                        .iter()
-                        .find(|c| c.name == "body")
-                        .ok_or("missing body")?;
-                    let preview = bounds
-                        .iter()
-                        .find(|c| c.name == "telemetry-preview")
-                        .ok_or("missing preview")?;
-                    let offset =
-                        (preview.y + preview.height - body.y - body.height + 16.0).max(0.0);
-                    app.set_settings_scroll_y(-offset);
-                    self.stage.set(if dark { 55 } else { 53 });
-                    return Ok(());
-                }
                 if tab == 6 && !dark {
                     let copy = app
                         .invoke_settings_geometry()
@@ -444,17 +428,24 @@ impl Controller {
                     );
                     self.check(copied.get(), "about_copies_user_qq_group_number")?;
                 }
-                if stage < 23 {
-                    app.set_settings_tab(i32::from((tab + 1) % 7));
-                    if stage == 16 {
-                        app.set_dark_theme(true);
-                    }
-                    self.stage.set(stage + 1);
-                } else {
-                    app.invoke_show_workspace_editor(true);
-                    app.global::<WorkspaceEditorState>().set_section(1);
-                    self.stage.set(84);
+                if tab == 6 {
+                    let bounds = app.invoke_settings_geometry();
+                    let body = bounds
+                        .iter()
+                        .find(|c| c.name == "body")
+                        .ok_or("missing body")?;
+                    let preview = bounds
+                        .iter()
+                        .find(|c| c.name == "telemetry-preview")
+                        .ok_or("missing preview")?;
+                    let offset =
+                        (preview.y + preview.height - body.y - body.height + 16.0).max(0.0);
+                    app.set_settings_scroll_y(-offset);
+                    self.stage.set(if dark { 55 } else { 53 });
+                    return Ok(());
                 }
+                app.set_settings_tab(i32::from(tab + 1));
+                self.stage.set(stage + 1);
             }
             stage @ (53 | 55) => {
                 let click = |name: &str| -> Result<(), String> {
@@ -499,8 +490,15 @@ impl Controller {
                     app,
                     format!("privacy-{}.png", if stage == 54 { "light" } else { "dark" }),
                 )?;
-                app.set_settings_tab(1);
-                self.stage.set(if stage == 54 { 11 } else { 18 });
+                app.set_settings_tab(0);
+                if stage == 54 {
+                    app.set_dark_theme(true);
+                    self.stage.set(17);
+                } else {
+                    app.invoke_show_workspace_editor(true);
+                    app.global::<WorkspaceEditorState>().set_section(1);
+                    self.stage.set(84);
+                }
             }
             84 => {
                 if self.hold_memory_phase("workspace_layout_open") {
