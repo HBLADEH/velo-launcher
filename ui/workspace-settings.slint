@@ -154,9 +154,11 @@ export component WorkspaceSettings inherits Rectangle {
         for name[index] in ["触发方式", "短按布局", "手势布局", "动作库"]: Rectangle {
             x: 3px + index * ((parent.width - 6px) / 4); y: 3px;
             width: (parent.width - 6px) / 4; height: parent.height - 6px;
-            ActionButton {
+            border-radius: 6px;
+            background: (tab.has-hover || tab.has-keyboard-focus) && root.section != index ? Theme.hover : transparent;
+            tab := ActionButton {
                 width: parent.width; height: parent.height;
-                text: name; show-text: false; flat: true; focus-ring: true; enabled: root.editable;
+                text: name; show-text: false; flat: true; enabled: root.editable;
                 checkable: true; accessible-checked: root.section == index;
                 activated => { WorkspaceEditorState.section = index; }
             }

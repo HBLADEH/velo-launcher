@@ -304,11 +304,11 @@ export component SettingsPanel inherits FocusScope {
             for entry[index] in navigation.categories: Rectangle {
                 x: 12px; y: 16px + index * 41px; width: navigation.width - 24px; height: 37px;
                 border-radius: 7px;
-                background: nav.has-hover && root.tab != index ? Theme.hover : transparent;
+                background: (nav.has-hover || nav.has-keyboard-focus) && root.tab != index ? Theme.hover : transparent;
                 animate background { duration: Theme.reduce-motion ? 0ms : 120ms; }
                 nav := ActionButton {
                     width: parent.width; height: parent.height;
-                    enabled: navigation.enabled; text: entry.title; show-text: false; flat: true; focus-ring: true;
+                    enabled: navigation.enabled; text: entry.title; show-text: false; flat: true;
                     checkable: true; accessible-checked: root.tab == index;
                     activated => { if root.tab != index { root.record(false); root.tab = index; } }
                     changed has-keyboard-focus => {

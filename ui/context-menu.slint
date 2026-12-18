@@ -264,8 +264,6 @@ export component ContextMenuWindow inherits Window {
                                     width: parent.width;
                                     height: parent.height;
                                     border-radius: 8px;
-                                    border-width: row.focused ? 1px : 0px;
-                                    border-color: entry.destructive ? Theme.danger-ink : Theme.accent;
                                     background: row.pressed-or-focused ? (entry.destructive ? root.danger-selected : root.row-selected)
                                         : row.hovered ? (entry.destructive ? root.danger-hover : root.row-hover)
                                         : transparent;
