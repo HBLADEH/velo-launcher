@@ -119,6 +119,7 @@ export component SettingsPanel inherits FocusScope {
     in property <string> telemetry-endpoint;
     in property <string> telemetry-json;
     in property <bool> telemetry-sent-today;
+    in-out property <bool> privacy-open: false;
     in-out property <bool> telemetry-open: false;
     callback telemetry-requested();
     in property <string> workspace-notice;
@@ -204,20 +205,30 @@ export component SettingsPanel inherits FocusScope {
         root.layout-editing = false;
         root.scroll-y = 0px;
         root.licenses-open = false;
+        root.privacy-open = false;
         root.telemetry-open = false;
         root.about-action-notice = "";
         navigation.ensure-visible(16px + root.tab * 41px, 37px);
     }
     changed enabled => { if !root.enabled { root.about-action-notice = ""; root.telemetry-open = false; } }
+    changed privacy-open => {
+        root.scroll-y = 0px;
+        root.about-action-notice = "";
+        root.telemetry-open = false;
+        if root.enabled && root.tab == 6 {
+            if root.privacy-open { telemetry-switch.focus(); }
+            else { privacy-link.focus(); }
+        }
+    }
     changed telemetry-open => {
         if root.telemetry-open {
             root.telemetry-requested();
-            body.ensure-visible(about.y + privacy.y, min(privacy.height, body.height));
+            body.ensure-visible(privacy-page.y + privacy.y, min(privacy.height, body.height));
         } else { body.scroll-by(0px); }
     }
     changed telemetry-json => {
         if root.telemetry-open {
-            body.ensure-visible(about.y + privacy.y, min(privacy.height, body.height));
+            body.ensure-visible(privacy-page.y + privacy.y, min(privacy.height, body.height));
         }
     }
     Timer {
@@ -240,7 +251,8 @@ export component SettingsPanel inherits FocusScope {
             {name: "save", x: (actions.x + save.x) / 1px, y: (actions.y + save.y) / 1px, width: save.width / 1px, height: save.height / 1px},
             {name: "show-on-cursor-monitor", x: (cursor-monitor-switch.absolute-position.x - root.absolute-position.x) / 1px, y: (cursor-monitor-switch.absolute-position.y - root.absolute-position.y) / 1px, width: cursor-monitor-switch.width / 1px, height: cursor-monitor-switch.height / 1px},
             {name: "prefer-existing-window", x: (existing-window-switch.absolute-position.x - root.absolute-position.x) / 1px, y: (existing-window-switch.absolute-position.y - root.absolute-position.y) / 1px, width: existing-window-switch.width / 1px, height: existing-window-switch.height / 1px},
-            {name: "telemetry", x: (telemetry-switch.absolute-position.x - root.absolute-position.x) / 1px, y: (telemetry-switch.absolute-position.y - root.absolute-position.y) / 1px, width: telemetry-switch.width / 1px, height: telemetry-switch.height / 1px},
+            {name: "privacy-link", x: (privacy-link.absolute-position.x - root.absolute-position.x) / 1px, y: (privacy-link.absolute-position.y - root.absolute-position.y) / 1px, width: privacy-link.width / 1px, height: about.current ? privacy-link.height / 1px : 0},
+            {name: "telemetry", x: (telemetry-switch.absolute-position.x - root.absolute-position.x) / 1px, y: (telemetry-switch.absolute-position.y - root.absolute-position.y) / 1px, width: telemetry-switch.width / 1px, height: privacy-page.current ? telemetry-switch.height / 1px : 0},
             {name: "telemetry-preview", x: (preview-button.absolute-position.x - root.absolute-position.x) / 1px, y: (preview-button.absolute-position.y - root.absolute-position.y) / 1px, width: preview-button.width / 1px, height: preview-button.height / 1px},
             {name: "maximum", x: (body.x + general.x + 1px + maximum-row.control-x) / 1px, y: (body.y + body.content-y + general.y + general-group.y + maximum-row.y + maximum-row.control-y) / 1px, width: maximum.width / 1px, height: maximum.height / 1px},
             {name: "weight", x: (body.x + search.x + 1px + weight-row.control-x) / 1px, y: (body.y + body.content-y + search.y + search-group.y + weight-row.y + weight-row.control-y) / 1px, width: weight.width / 1px, height: weight.height / 1px},
@@ -270,8 +282,8 @@ export component SettingsPanel inherits FocusScope {
         header-back := ActionButton {
             enabled: root.enabled && !root.busy && !WorkspaceEditorState.busy;
             x: parent.width - 124px; y: 19px; width: 102px; height: 34px;
-            text: root.layout-editing ? "返回外观" : root.workspace-editing ? "返回概览" : "返回启动器"; text-size: 13px;
-            activated => { if root.layout-editing { root.layout-editing = false; } else { root.close(); } }
+            text: root.layout-editing ? "返回外观" : root.privacy-open ? "返回关于" : root.workspace-editing ? "返回概览" : "返回启动器"; text-size: 13px;
+            activated => { if root.layout-editing { root.layout-editing = false; } else if root.privacy-open { root.privacy-open = false; } else { root.close(); } }
         }
         Divider { y: parent.height - 1px; width: parent.width; }
     }
@@ -310,7 +322,7 @@ export component SettingsPanel inherits FocusScope {
                     width: parent.width; height: parent.height;
                     enabled: navigation.enabled; text: entry.title; show-text: false; flat: true;
                     checkable: true; accessible-checked: root.tab == index;
-                    activated => { if root.tab != index { root.record(false); root.tab = index; } }
+                    activated => { if root.tab != index { root.record(false); root.tab = index; } else if index == 6 { root.privacy-open = false; } }
                     changed has-keyboard-focus => {
                         if self.has-keyboard-focus { navigation.ensure-visible(16px + index * 41px, 37px); }
                     }
@@ -332,6 +344,7 @@ export component SettingsPanel inherits FocusScope {
             : root.tab == 3 ? file-detail.y + file-detail.height
             : root.tab == 4 ? refresh-status.y + refresh-status.height
             : root.tab == 5 ? backup-detail.y + backup-detail.height
+            : privacy-page.current ? privacy.y + privacy.height
             : root.tab == 6 ? license-details.y + license-details.height
             : workspace-modes.y + workspace-modes.height);
         Rectangle {
@@ -626,24 +639,45 @@ export component SettingsPanel inherits FocusScope {
             }
 
             about := SettingPage {
-                current: root.tab == 6 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
+                current: root.tab == 6 && !root.workspace-editing && !root.privacy-open;
+                x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; height: 36px; title: "关于"; }
                 brand := Rectangle {
-                    x: 0px; y: 39px; width: parent.width; height: 108px;
+                    x: 0px; y: 48px; width: parent.width; height: 156px;
                     border-radius: 12px; border-width: 1px; border-color: Theme.border; background: Theme.surface;
-                    Image { x: (parent.width - self.width) / 2; y: 4px; width: 60px; height: 60px; source: @image-url("assets/logo.png"); image-fit: contain; }
-                    Text {
-                        x: 0px; y: 58px; width: parent.width; height: 25px;
-                        text: "Velo"; font-size: 22px; font-weight: 700; color: Theme.fg; horizontal-alignment: center;
+                    Image {
+                        y: 9px; width: 64px; height: 64px;
+                        source: @image-url("assets/logo.png"); image-fit: contain;
                     }
                     Text {
-                        x: 0px; y: 84px; width: parent.width; height: 18px;
-                        text: root.product-version == "" ? "Windows 应用启动器" : "v" + root.product-version + " · Windows 应用启动器";
-                        font-size: 12px; color: Theme.muted; horizontal-alignment: center;
+                        y: 72px; width: parent.width; height: 28px;
+                        text: "Velo"; font-size: 22px; font-weight: 700; color: Theme.fg;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        y: 105px; width: parent.width; height: 30px; alignment: center; spacing: 6px;
+                        Text {
+                            text: root.product-version == "" ? "Windows 应用启动器" : "v" + root.product-version + " · Windows 应用启动器";
+                            font-size: 13px; color: Theme.muted; vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 1px; height: parent.height;
+                            Rectangle { y: (parent.height - self.height) / 2; height: 12px; background: Theme.border; }
+                        }
+                        privacy-link := ActionButton {
+                            width: 76px; height: 30px; flat: true;
+                            border-width: self.has-keyboard-focus ? 1px : 0px;
+                            border-color: self.label-color; border-radius: 6px;
+                            text: "体验改善  ›"; accessible-label: "体验改善"; text-size: 13px;
+                            label-color: Theme.dark ? (self.has-hover ? #ffe1b7 : #dec29b)
+                                : (self.has-hover ? #69421c : #875d2d);
+                            enabled: root.enabled && about.current;
+                            activated => { root.privacy-open = true; }
+                        }
                     }
                 }
                 update-group := SettingGroup {
-                    x: 0px; y: brand.y + brand.height + 10px; width: parent.width;
+                    x: 0px; y: brand.y + brand.height + 12px; width: parent.width;
                     if root.scoop-update-command == "" : SettingRow {
                         title: "启动后自动检查更新";
                         detail: root.portable-distribution ? "发现新版时可打开发布页下载免安装 ZIP。" : "发现新版时会提示，你可以选择何时下载并安装。";
@@ -746,47 +780,8 @@ export component SettingsPanel inherits FocusScope {
                         }
                     }
                 }
-                SettingHeading { x: 0px; y: contacts.y + contacts.height + 24px; text: "隐私"; }
-                privacy := SettingGroup {
-                    x: 0px; y: contacts.y + contacts.height + 56px; width: parent.width;
-                    SettingRow {
-                        title: "匿名使用统计";
-                        detail: "每天最多发送 1 次版本、系统与功能开关统计，不含搜索词、应用列表、文件路径或任何设备 ID。";
-                        telemetry-switch := SettingSwitch { label: "匿名使用统计"; checked <=> root.draft.telemetry-enabled; enabled: root.enabled; }
-                    }
-                    Divider {}
-                    Rectangle {
-                        height: max(54px, hint.preferred-height + 18px);
-                        hint := SettingHint {
-                            x: 16px; y: (parent.height - self.height) / 2;
-                            width: max(1px, parent.width - 160px); height: self.preferred-height;
-                            text: root.telemetry-hint; line-height-factor: 1.4;
-                        }
-                        preview-button := ActionButton {
-                            x: parent.width - 128px; y: (parent.height - self.height) / 2; width: 112px; height: 32px;
-                            text: root.telemetry-open ? "收起上报内容" : "查看上报内容"; text-size: 13px; enabled: root.enabled;
-                            accessible-expandable: true; accessible-expanded: root.telemetry-open;
-                            accessible-action-expand => { root.telemetry-open = true; }
-                            activated => { root.telemetry-open = !root.telemetry-open; }
-                        }
-                    }
-                    if root.telemetry-open: VerticalLayout {
-                        padding-left: 16px; padding-right: 16px; padding-bottom: 16px; spacing: 6px;
-                        SettingHint { text: root.telemetry-sent-today ? "今天已发送。以下按已保存设置预览明天的内容。" : "按已保存设置预览，查看不会发送请求。"; line-height-factor: 1.4; }
-                        SettingHint { text: root.telemetry-endpoint; line-height-factor: 1.4; }
-                        Rectangle {
-                            height: payload.preferred-height + 24px; border-radius: 7px; background: Theme.field;
-                            border-width: 1px; border-color: Theme.border;
-                            payload := Text {
-                                x: 12px; y: 12px; width: parent.width - 24px; height: self.preferred-height;
-                                text: root.telemetry-json; color: Theme.fg; font-family: "Consolas"; font-size: 13px;
-                                wrap: word-wrap; line-height-factor: 1.25;
-                            }
-                        }
-                    }
-                }
                 license-group := SettingGroup {
-                    x: 0px; y: privacy.y + privacy.height + 10px; width: parent.width;
+                    x: 0px; y: contacts.y + contacts.height + 10px; width: parent.width;
                     SettingRow {
                         height: 62px; title: "许可证"; detail: "MIT License"; control-width: 136px;
                         ActionButton {
@@ -810,6 +805,66 @@ export component SettingsPanel inherits FocusScope {
                         }
                         Rectangle { x: 0px; y: root.licenses.length * 224px; width: parent.width; height: 160px; clip: true;
                             AboutSlint { width: parent.width; height: parent.height; }
+                        }
+                    }
+                }
+            }
+
+            privacy-page := SettingPage {
+                current: root.tab == 6 && !root.workspace-editing && root.privacy-open;
+                x: root.gutter; width: parent.pane-width; height: parent.height;
+                PageTitle { width: parent.width; height: 36px; title: "体验改善"; }
+                purpose := SettingHint {
+                    x: 0px; y: 42px; width: parent.width; height: self.preferred-height;
+                    font-size: 13px; line-height-factor: 1.55;
+                    text: "我们只用这些匿名统计来改进 Velo。知道大家用哪个版本、开了哪些功能，我们就能更好地判断哪些地方值得优先改进。";
+                }
+                privacy := SettingGroup {
+                    x: 0px; y: purpose.y + purpose.height + 16px; width: parent.width;
+                    SettingRow {
+                        title: "匿名使用统计";
+                        detail: "我们不收集你的搜索内容、应用列表、文件路径或设备 ID。";
+                        telemetry-switch := SettingSwitch { label: "匿名使用统计"; checked <=> root.draft.telemetry-enabled; enabled: root.enabled && privacy-page.current; }
+                    }
+                    VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-bottom: 14px; spacing: 8px;
+                        SettingHint {
+                            text: "开启后，Velo 每天最多发送一次统计，包括 Velo 和 Windows 的版本、安装方式、界面渲染方式和部分功能的开关状态。我们也会统计首次上报和每天、每周、每月的活跃情况。";
+                            line-height-factor: 1.5;
+                        }
+                        SettingHint {
+                            text: "想知道具体会发送什么？点「查看上报内容」就能看到。不想参与的话，关掉上面的开关，再点「保存设置」就好。";
+                            line-height-factor: 1.5;
+                        }
+                    }
+                    Divider {}
+                    Rectangle {
+                        height: max(54px, hint.preferred-height + 18px);
+                        hint := SettingHint {
+                            x: 16px; y: (parent.height - self.height) / 2;
+                            width: max(1px, parent.width - 160px); height: self.preferred-height;
+                            text: root.telemetry-hint; line-height-factor: 1.4;
+                        }
+                        preview-button := ActionButton {
+                            x: parent.width - 128px; y: (parent.height - self.height) / 2; width: 112px; height: 32px;
+                            text: root.telemetry-open ? "收起上报内容" : "查看上报内容"; text-size: 13px; enabled: root.enabled && privacy-page.current;
+                            accessible-expandable: true; accessible-expanded: root.telemetry-open;
+                            accessible-action-expand => { root.telemetry-open = true; }
+                            activated => { root.telemetry-open = !root.telemetry-open; }
+                        }
+                    }
+                    if root.telemetry-open: VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-bottom: 16px; spacing: 6px;
+                        SettingHint { text: root.telemetry-sent-today ? "今天已发送。以下按已保存设置预览明天的内容。" : "按已保存设置预览，查看不会发送请求。"; line-height-factor: 1.4; }
+                        SettingHint { text: root.telemetry-endpoint; line-height-factor: 1.4; }
+                        Rectangle {
+                            height: payload.preferred-height + 24px; border-radius: 7px; background: Theme.field;
+                            border-width: 1px; border-color: Theme.border;
+                            payload := Text {
+                                x: 12px; y: 12px; width: parent.width - 24px; height: self.preferred-height;
+                                text: root.telemetry-json; color: Theme.fg; font-family: "Consolas"; font-size: 13px;
+                                wrap: word-wrap; line-height-factor: 1.25;
+                            }
                         }
                     }
                 }

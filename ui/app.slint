@@ -152,6 +152,7 @@ export component AppWindow inherits Window {
     in property <string> telemetry-json;
     in property <bool> telemetry-sent-today;
     in-out property <bool> telemetry-expanded;
+    private property <bool> privacy-open;
     callback telemetry-requested();
     in property <string> backup-path;
     in property <string> data-directory;
@@ -424,9 +425,11 @@ export component AppWindow inherits Window {
         }
         if open { root.import-open = false; root.groups-open = false; }
         root.appearance-open = open;
+        if !open { root.privacy-open = false; }
         if open { if root.business-enabled { root.request-settings-focus(); } else { appearance-focus.focus(); } } else { launcher-header.focus-input(); }
     }
     function show-update() {
+        root.privacy-open = false;
         root.settings-tab = 6;
         root.settings-scroll-y = 0px;
         root.show-appearance(true);
@@ -447,6 +450,7 @@ export component AppWindow inherits Window {
     public function go-back-settings() {
         if root.management-busy || WorkspaceEditorState.busy { return; }
         if root.layout-editing { root.layout-editor-open = false; }
+        else if root.privacy-open { root.privacy-open = false; }
         else if root.workspace-editor-open { root.show-workspace-editor(false); }
         else { root.show-appearance(false); }
     }
@@ -919,6 +923,7 @@ export component AppWindow inherits Window {
             save-workspace-request: root.settings-save-request;
             telemetry-hint: root.telemetry-hint; telemetry-endpoint: root.telemetry-endpoint;
             telemetry-json: root.telemetry-json; telemetry-sent-today: root.telemetry-sent-today;
+            privacy-open <=> root.privacy-open;
             telemetry-open <=> root.telemetry-expanded;
             telemetry-requested => { root.telemetry-requested(); }
             hotkey-keys: root.hotkey-parts(root.hotkey-draft); hotkey-error: root.hotkey-error; recording: root.hotkey-recording;

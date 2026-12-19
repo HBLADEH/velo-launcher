@@ -429,18 +429,11 @@ impl Controller {
                     self.check(copied.get(), "about_copies_user_qq_group_number")?;
                 }
                 if tab == 6 {
-                    let bounds = app.invoke_settings_geometry();
-                    let body = bounds
-                        .iter()
-                        .find(|c| c.name == "body")
-                        .ok_or("missing body")?;
-                    let preview = bounds
-                        .iter()
-                        .find(|c| c.name == "telemetry-preview")
-                        .ok_or("missing preview")?;
-                    let offset =
-                        (preview.y + preview.height - body.y - body.height + 16.0).max(0.0);
-                    app.set_settings_scroll_y(-offset);
+                    self.check(
+                        Self::setting_center(app, "telemetry").is_err(),
+                        "about_only_shows_privacy_link",
+                    )?;
+                    Self::click_setting(app, "privacy-link")?;
                     self.stage.set(if dark { 55 } else { 53 });
                     return Ok(());
                 }
@@ -448,32 +441,25 @@ impl Controller {
                 self.stage.set(stage + 1);
             }
             stage @ (53 | 55) => {
-                let click = |name: &str| -> Result<(), String> {
-                    let control = app
-                        .invoke_settings_geometry()
-                        .iter()
-                        .find(|c| c.name == name)
-                        .ok_or("missing privacy control")?;
-                    crate::interaction_probe::click(
-                        app,
-                        control.x + control.width / 2.0,
-                        control.y + control.height / 2.0,
-                    );
-                    Ok(())
-                };
+                self.check(
+                    Self::setting_center(app, "telemetry").is_ok() && !app.get_telemetry_expanded(),
+                    "privacy_opens_without_preview",
+                )?;
+                let theme = if stage == 53 { "light" } else { "dark" };
+                self.picture(app, format!("experience-{theme}.png"))?;
                 if stage == 53 {
                     let draft = app.get_settings_draft();
-                    click("telemetry")?;
+                    Self::click_setting(app, "telemetry")?;
                     self.check(
                         app.get_settings_draft().telemetry_enabled != draft.telemetry_enabled
                             && app.get_settings_draft().updates == draft.updates,
                         "telemetry_independent_switch",
                     )?;
                     if !draft.telemetry_enabled {
-                        click("telemetry")?;
+                        Self::click_setting(app, "telemetry")?;
                     }
                 }
-                click("telemetry-preview")?;
+                Self::click_setting(app, "telemetry-preview")?;
                 self.check(app.get_telemetry_expanded(), "telemetry_preview_expanded")?;
                 self.stage.set(stage + 1);
             }
@@ -490,6 +476,16 @@ impl Controller {
                     app,
                     format!("privacy-{}.png", if stage == 54 { "light" } else { "dark" }),
                 )?;
+                if stage == 56 {
+                    let enabled = app.get_settings_draft().telemetry_enabled;
+                    Self::key(app, Key::Escape);
+                    self.check(
+                        app.get_appearance_open()
+                            && app.get_settings_tab() == 6
+                            && app.get_settings_draft().telemetry_enabled == enabled,
+                        "privacy_escape_preserves_about_draft",
+                    )?;
+                }
                 app.set_settings_tab(0);
                 if stage == 54 {
                     app.set_dark_theme(true);
