@@ -11,6 +11,95 @@ fn day(date: &str) -> NaiveDate {
 }
 
 #[test]
+fn resident_checks_roll_over_once_and_skip_sleep_days_and_restarts() {
+    let root = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let mut schedule = Schedule::new(started);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let check = |schedule: &mut Schedule, seconds, date: &str, enabled, response| {
+        let today = day(date);
+        let dir = root.path().to_owned();
+        let tx = tx.clone();
+        schedule.poll(
+            started + Duration::from_secs(seconds),
+            today,
+            || enabled,
+            move || {
+                let settings = Settings {
+                    enabled,
+                    ..Settings::default()
+                };
+                send_if_due(&dir, today, settings, None, |body| {
+                    let json: Value = serde_json::from_slice(&body).unwrap();
+                    tx.send((today, json["period"].clone())).unwrap();
+                    response
+                });
+            },
+        );
+        if let Some(worker) = schedule.take_worker() {
+            worker.join().unwrap();
+        }
+        rx.try_recv().ok()
+    };
+    let ok = Some(204);
+    let sunday = "2023-12-31";
+    let monday = "2024-01-01";
+    assert_eq!(check(&mut schedule, 59, sunday, true, ok), None);
+    assert_eq!(check(&mut schedule, 61, sunday, false, ok), None);
+    assert_eq!(
+        check(&mut schedule, 122, sunday, true, ok),
+        Some((day(sunday), json!({"d":1,"w":1,"m":1,"n":1})))
+    );
+    assert_eq!(check(&mut schedule, 183, sunday, true, ok), None);
+    assert_eq!(
+        check(&mut schedule, 244, monday, true, ok),
+        Some((day(monday), json!({"d":1,"w":1,"m":1,"n":0})))
+    );
+    assert_eq!(check(&mut schedule, 305, sunday, true, ok), None);
+    assert_eq!(check(&mut schedule, 366, monday, true, ok), None);
+    // Wake on Thursday without recording anything for Tuesday or Wednesday.
+    let wake = "2024-01-04";
+    assert_eq!(
+        check(&mut schedule, 260000, wake, true, ok),
+        Some((day(wake), json!({"d":1,"w":0,"m":0,"n":0})))
+    );
+    let mut restarted = Schedule::new(started + Duration::from_secs(260000));
+    assert_eq!(check(&mut restarted, 260061, wake, true, ok), None);
+    assert_eq!(
+        check(&mut restarted, 346000, "2024-01-05", true, None),
+        Some((day("2024-01-05"), json!({"d":1,"w":0,"m":0,"n":0})))
+    );
+    assert_eq!(check(&mut restarted, 346061, "2024-01-05", true, ok), None);
+    assert_eq!(State::load(root.path()).unwrap(), State::sent(day(wake)));
+    assert_eq!(
+        check(&mut restarted, 432000, "2024-01-06", true, ok),
+        Some((day("2024-01-06"), json!({"d":1,"w":0,"m":0,"n":0})))
+    );
+}
+
+#[test]
+fn midnight_never_overlaps_an_in_flight_report_or_consumes_the_next_day() {
+    let started = Instant::now();
+    let mut schedule = Schedule::new(started);
+    let (release, wait) = std::sync::mpsc::channel();
+    let tick = started + Duration::from_secs(61);
+    schedule.poll(
+        tick,
+        day("2026-12-18"),
+        || true,
+        move || wait.recv().unwrap(),
+    );
+    let tomorrow = day("2026-12-19");
+    schedule.poll(tick, tomorrow, || true, || panic!("overlap"));
+    assert_eq!(schedule.attempted, Some(day("2026-12-18")));
+    release.send(()).unwrap();
+    schedule.take_worker().unwrap().join().unwrap();
+    schedule.poll(tick, tomorrow, || true, || {});
+    schedule.take_worker().unwrap().join().unwrap();
+    assert_eq!(schedule.attempted, Some(tomorrow));
+}
+
+#[test]
 fn local_days_iso_years_and_months_are_independent_and_idempotent() {
     let mut state = State::default();
     for (date, week, w, m, n) in [
@@ -28,6 +117,7 @@ fn local_days_iso_years_and_months_are_independent_and_idempotent() {
         assert_eq!(next.last_weekly_ping.as_deref(), Some(week));
         assert_eq!(next.last_monthly_ping.as_deref(), Some(&date[..7]));
         assert!(next.due(day(date)).is_none());
+        assert!(next.due(day(date).pred_opt().unwrap()).is_none());
         state = next;
     }
 }
@@ -69,9 +159,13 @@ fn environment_and_user_choices_each_veto_network_access() {
         .is_none()
     );
     assert!(
-        report(root.path(), Some(&identity), settings, || panic!(
-            "must not send"
-        ))
+        report(
+            root.path(),
+            day("2026-05-01"),
+            Some(&identity),
+            settings,
+            || panic!("must not send")
+        )
         .is_none()
     );
     assert!(!root.path().join(STATE_FILE).exists());

@@ -135,9 +135,9 @@ An optional setting suppresses the hotkey while another app is fullscreen; tray 
 
 ## Anonymous usage statistics
 
-**Enabled by default, including on upgrades.** Under **Settings → General → Privacy** (设置 → 常规 → 隐私), select **查看上报内容** to preview the JSON. Turn off **匿名使用统计** and save settings, or set `DO_NOT_TRACK=1` (any nonempty value except `0` works) or `VELO_NO_TELEMETRY=1` before launch. GitHub Releases update checks are independent.
+**Enabled by default, including on upgrades.** Under **Settings → About → Privacy** (设置 → 关于 → 隐私), select **查看上报内容** to preview the JSON. Turn off **匿名使用统计** and save settings, or set `DO_NOT_TRACK=1` (any nonempty value except `0` works) or `VELO_NO_TELEMETRY=1` before launch. GitHub Releases update checks are independent.
 
-The production app checks once per launch, after at least 60 seconds. It records at most one successful POST per local day to `https://velo-telemetry.pjboy.org/v1/pulse`. The only fields are version `v`, `os` (`win10|win11|other`), `renderer` (`software|femtovg|other`), `dist` (`installer|portable|scoop|other`), enabled `flags` (`everything`, `groups`, `workbench`), and four 0/1 values in `period` (`d` day, `w` ISO week, `m` month, `n` first report). Velo generates no telemetry ID and sends no queries, app lists or paths. [Privacy and local deduplication (Chinese)](docs/user-guide.md#匿名使用统计)
+The production app first checks after at least 60 seconds. While running, it checks the local date about once a minute so a new day can be counted without restarting. Each data directory records at most one successful POST per local day to `https://velo-telemetry.pjboy.org/v1/pulse`. The only fields are version `v`, `os` (`win10|win11|other`), `renderer` (`software|femtovg|other`), `dist` (`installer|portable|scoop|other`), enabled `flags` (`everything`, `groups`, `workbench`), and four 0/1 values in `period` (`d` day, `w` ISO week, `m` month, `n` first report). Velo generates no telemetry ID and sends no queries, app lists or paths. [Privacy and local deduplication (Chinese)](docs/user-guide.md#匿名使用统计)
 
 ## How Velo works
 

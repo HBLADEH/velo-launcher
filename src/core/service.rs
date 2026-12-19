@@ -527,7 +527,7 @@ pub struct Runtime {
     file_search_enabled: bool,
     update_busy: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
-    telemetry_due: Option<Instant>,
+    telemetry: Option<telemetry::Schedule>,
     workspace_user_worker: Mutex<Option<WorkspaceWorker>>,
 }
 
@@ -577,9 +577,9 @@ impl Runtime {
             file_search_enabled: false,
             update_busy: Arc::new(AtomicBool::new(false)),
             workers: Vec::new(),
-            telemetry_due: (!telemetry::isolated(directory, shared.identity())
+            telemetry: (!telemetry::isolated(directory, shared.identity())
                 && telemetry::environment_override().is_none())
-            .then(|| Instant::now() + Duration::from_secs(60)),
+            .then(|| telemetry::Schedule::new(Instant::now())),
             workspace_user_worker: Mutex::default(),
         };
         let scan_state = shared.clone();
@@ -1094,32 +1094,38 @@ impl Runtime {
             .is_some_and(|sender| sender.try_send(Work::TelemetryPreview).is_ok())
     }
 
-    // Called by the one-shot UI timer. Never occupy discovery, Shell or the
-    // update worker during network I/O. At most one short-lived job per run.
+    pub fn telemetry_scheduled(&self) -> bool {
+        self.telemetry.is_some()
+    }
+
+    // Only the clock and in-memory eligibility checks run on the UI thread.
     pub fn check_telemetry(&mut self) {
-        if self.telemetry_due.is_none_or(|due| Instant::now() < due) {
+        let Some(schedule) = &mut self.telemetry else {
             return;
-        }
-        self.telemetry_due = None;
+        };
+        let Some(today) = preferences::local_date() else {
+            return;
+        };
         let shared = self.shared.clone();
-        if !shared.telemetry_enabled() {
-            return;
-        }
-        if let Ok(worker) = std::thread::Builder::new()
-            .name("velo-pulse".into())
-            .spawn(move || {
+        schedule.poll(
+            Instant::now(),
+            today,
+            || self.shared.telemetry_enabled(),
+            move || {
                 if let Some(settings) = shared.telemetry_settings()
-                    && telemetry::report(&shared.directory, shared.identity(), settings, || {
-                        shared.telemetry_enabled()
-                    })
+                    && telemetry::report(
+                        &shared.directory,
+                        today,
+                        shared.identity(),
+                        settings,
+                        || shared.telemetry_enabled(),
+                    )
                     .is_some()
                 {
                     shared.event(Event::TelemetrySent);
                 }
-            })
-        {
-            self.workers.push(worker);
-        }
+            },
+        );
     }
 
     /// An install request carries the current window settings. None only checks releases.
@@ -1180,7 +1186,11 @@ impl Runtime {
         self.actions.take();
         self.updates.take();
         self.file_search.take();
-        for worker in self.workers.drain(..) {
+        let pulse = self
+            .telemetry
+            .take()
+            .and_then(|mut schedule| schedule.take_worker());
+        for worker in self.workers.drain(..).chain(pulse) {
             if worker.join().is_err() {
                 eprintln!("event=worker_shutdown_error");
             }

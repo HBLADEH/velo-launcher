@@ -84,6 +84,7 @@ pub struct Controller {
     lifecycle: Rc<crate::lifecycle::Controller>,
     confirmations: Rc<confirmations::Controller>,
     runtime: Rc<RefCell<Runtime>>,
+    telemetry_timer: slint::Timer,
     snapshot: RefCell<Option<Arc<Snapshot>>>,
     choices: RefCell<Vec<Arc<AppItem>>>,
     lengths: Cell<[usize; 3]>,
@@ -160,14 +161,21 @@ impl Controller {
             let _ = weak_app.upgrade_in_event_loop(|app| app.invoke_backend_changed());
         })?;
         let runtime = Rc::new(RefCell::new(runtime));
-        if !runtime.borrow().telemetry_isolated() {
+        let telemetry_timer = slint::Timer::default();
+        if runtime.borrow().telemetry_scheduled() {
             let weak = Rc::downgrade(&runtime);
-            // Allow a margin for event-loop timer rounding at the 60 s boundary.
-            slint::Timer::single_shot(Duration::from_secs(61), move || {
-                if let Some(runtime) = weak.upgrade() {
-                    runtime.borrow_mut().check_telemetry();
-                }
-            });
+            // A wall-clock check also handles a suspended computer missing midnight.
+            telemetry_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_secs(61),
+                move || {
+                    if let Some(runtime) = weak.upgrade()
+                        && let Ok(mut runtime) = runtime.try_borrow_mut()
+                    {
+                        runtime.check_telemetry();
+                    }
+                },
+            );
         }
         let files = crate::file_search_ui::Controller::connect(app, runtime.clone());
         let controller = Rc::new(Self {
@@ -181,6 +189,7 @@ impl Controller {
             lifecycle,
             confirmations,
             runtime,
+            telemetry_timer,
             files,
             snapshot: RefCell::new(None),
             choices: RefCell::default(),
@@ -2375,6 +2384,7 @@ impl Controller {
     }
 
     pub fn stop(&self) {
+        self.telemetry_timer.stop();
         self.runtime.borrow_mut().stop();
     }
 }

@@ -3,6 +3,8 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,55 @@ use super::{DataError, JsonDocument, Result, storage};
 use crate::platform::windows::{http::pulse, instance::Identity, preferences};
 
 const STATE_FILE: &str = "telemetry-state.json";
+
+// A failed request may already have reached the server. Limit attempts in
+// memory, independently of the successful reports persisted across restarts.
+pub(super) struct Schedule {
+    not_before: Instant,
+    attempted: Option<NaiveDate>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Schedule {
+    pub(super) fn new(started: Instant) -> Self {
+        Self {
+            not_before: started + Duration::from_secs(60),
+            attempted: None,
+            worker: None,
+        }
+    }
+
+    pub(super) fn poll(
+        &mut self,
+        now: Instant,
+        today: NaiveDate,
+        enabled: impl FnOnce() -> bool,
+        report: impl FnOnce() + Send + 'static,
+    ) {
+        if now < self.not_before
+            || self.attempted.is_some_and(|day| today <= day)
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished())
+            || !enabled()
+        {
+            return;
+        }
+        // Check only the current date after sleep. Keep at most one handle.
+        if let Ok(worker) = std::thread::Builder::new()
+            .name("velo-pulse".into())
+            .spawn(report)
+        {
+            self.attempted = Some(today);
+            self.worker = Some(worker);
+        }
+    }
+
+    pub(super) fn take_worker(&mut self) -> Option<JoinHandle<()>> {
+        self.worker.take()
+    }
+}
 
 pub fn endpoint() -> String {
     pulse::endpoint()
@@ -128,7 +179,8 @@ impl State {
 
     fn due(&self, day: NaiveDate) -> Option<(Period, Self)> {
         let next = Self::sent(day);
-        if self.last_daily_ping == next.last_daily_ping {
+        // ISO date labels also suppress a duplicate after a clock rollback.
+        if self.last_daily_ping >= next.last_daily_ping {
             return None;
         }
         let period = Period {
@@ -218,6 +270,7 @@ pub(super) fn preview(
 
 pub(super) fn report(
     directory: &Path,
+    today: NaiveDate,
     identity: Option<&Identity>,
     settings: Settings,
     still_enabled: impl FnOnce() -> bool,
@@ -225,18 +278,16 @@ pub(super) fn report(
     if !settings.allowed(isolated(directory, identity), environment_override()) {
         return None;
     }
-    send_if_due(
-        directory,
-        preferences::local_date()?,
-        settings,
-        identity,
-        |bytes| {
-            if !still_enabled() || environment_override().is_some() {
-                return None;
-            }
-            pulse::post(bytes)
-        },
-    )
+    send_if_due(directory, today, settings, identity, |bytes| {
+        // A day can change while the worker is starting or reading the state.
+        if !still_enabled()
+            || environment_override().is_some()
+            || preferences::local_date() != Some(today)
+        {
+            return None;
+        }
+        pulse::post(bytes)
+    })
 }
 
 fn send_if_due(
