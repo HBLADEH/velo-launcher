@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Slint-dea584" alt="Rust + Slint" />
 </p>
 <p align="center">
-  <a href="https://github.com/HBLADEH/velo-launcher/releases">Download</a> ·
+  <a href="https://github.com/HBLADEH/velo-launcher/releases/latest">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#how-velo-works">How it works</a> ·
   <a href="docs/user-guide.md">User guide (中文)</a> ·
@@ -20,45 +20,47 @@
   <a href="https://github.com/HBLADEH/velo-launcher/issues">Report an issue</a>
 </p>
 
-Velo is an application launcher for **Windows 10 / 11 x64**, built with **Rust + Slint** and a Simplified Chinese interface. Press `Alt+Space`, search by name, Chinese pinyin or initials, and press `Enter`. App search runs locally and requires no account.
+Velo is a Simplified Chinese app launcher for **Windows 10 / 11 x64**. Press `Alt+Space`, type an app name, pinyin, initials or an alias, then press `Enter`.
 
-The native UI and application logic run in a single process. Settings, the app index and usage history stay on your computer. Choose a list or icon grid and a light or dark theme. This page accompanies the [primary Chinese documentation](README.md).
+If you open Word, Excel and Notepad together every morning, save them as a launch group. Search for the group by name to open all three. Run it again and Velo skips apps that are already running.
 
-> **v0.13.7** lets you dismiss frequent items from home, updates the About page, and adds Scoop packaging support for the Software portable build. Installers are currently unsigned. [v0.13.7 release notes (Chinese)](docs/releases/0.13.7.md)
+Built with **Rust + Slint**, Velo runs its native interface and app logic in one process. Search works locally without an account. Settings, the index and usage history stay on your computer. [Anonymous usage statistics](#anonymous-usage-statistics) are on by default and can be disabled.
+
+> **[v0.14.1](docs/releases/0.14.1.md)** adds a launch list and recent group activity, shows memory usage in the tray menu and fixes an interruption in update progress when the launcher exits. Installers are currently unsigned.
 
 ## Screenshots
 
-Windows captures of **Velo v0.13.0 Software**, using an independent demo configuration and sample data. The demo enables Everything and the experimental workspace. The interface is in Simplified Chinese. [Capture notes](docs/images/README.md)
+Captured on Windows with the **v0.14.1 Software portable edition** and isolated demo data. Select an image in the table for the original. [Capture notes](docs/images/README.md)
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/home-light.png" />
-    <img src="docs/images/home-light.png" alt="Velo Home with pinned apps and a launch group, frequent items and Windows shortcuts" width="640" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/v0.14.1/home-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/v0.14.1/home-light.png" />
+    <img src="docs/images/v0.14.1/home-light.png" alt="Velo Home with pinned apps and a launch group, frequent items and Windows shortcuts" width="840" />
   </picture>
 </p>
-<p align="center"><em>Open pinned apps, launch groups, frequent items and Windows shortcuts from Home.</em><br /><a href="docs/images/home-light.png">View light theme</a> · <a href="docs/images/home-dark.png">View dark theme</a></p>
+<p align="center"><em>Open pinned apps, launch groups, frequent items and Windows shortcuts from Home.</em><br /><a href="docs/images/v0.14.1/home-light.png">View light theme</a> · <a href="docs/images/v0.14.1/home-dark.png">View dark theme</a></p>
 
 <table>
-  <tr><th>List search</th><th>Grid search</th></tr>
+  <tr><th width="50%">Launch groups</th><th width="50%">Appearance settings</th></tr>
   <tr>
-    <td valign="top"><a href="docs/images/search-list.png"><img src="docs/images/search-list.png" alt="List results for public demo apps, with names, paths and selection" width="420" /></a><br />Names, paths and icons, with arrow-key selection and Enter to launch.</td>
-    <td valign="top"><a href="docs/images/search-grid.png"><img src="docs/images/search-grid.png" alt="Six demo apps in a six-column grid" width="420" /></a><br />Icons and names in a grid with four-way arrow-key selection.</td>
+    <td align="center" valign="top"><a href="docs/images/v0.14.1/launch-groups.png"><img src="docs/images/v0.14.1/launch-groups.png" alt="Launch list with Word, Excel and Notepad in the first group" width="420" /></a><br />Expand a card to see its apps. Launch opens only the ones still needed.</td>
+    <td align="center" valign="top"><a href="docs/images/v0.14.1/appearance.png"><img src="docs/images/v0.14.1/appearance.png" alt="Windows Blue appearance preview with light theme and list layout selected" width="420" /></a><br />Choose a theme and layout, or reduce Home to a search box.</td>
   </tr>
-  <tr><th>Everything file search</th><th>Launch groups</th></tr>
+  <tr><th width="50%">List search</th><th width="50%">Everything file search</th></tr>
   <tr>
-    <td valign="top"><a href="docs/images/everything-search.png"><img src="docs/images/everything-search.png" alt="File mode with sample meeting notes selected among other demo files and folders" width="420" /></a><br />Press Tab to search files and folders, then open, reveal or copy paths.</td>
-    <td valign="top"><a href="docs/images/launch-groups.png"><img src="docs/images/launch-groups.png" alt="A focus-work group with Notepad, Calculator and Character Map as its three members" width="420" /></a><br />Drag library apps into a named group, save, then search its name to launch.</td>
+    <td align="center" valign="top"><a href="docs/images/v0.14.1/search-list.png"><img src="docs/images/v0.14.1/search-list.png" alt="List results for public demo apps, with names, paths and selection" width="420" /></a><br />Names, paths and icons, with arrow-key selection and Enter to launch.</td>
+    <td align="center" valign="top"><a href="docs/images/v0.14.1/everything-search.png"><img src="docs/images/v0.14.1/everything-search.png" alt="One folder and four files matching a meeting notes query" width="420" /></a><br />Press Tab to search files and folders, then open, reveal or copy paths.</td>
   </tr>
-  <tr><th>Workspace (experimental)</th><th>Gesture pad (experimental)</th></tr>
+  <tr><th width="50%">Grid search</th><th width="50%">Context menu</th></tr>
   <tr>
-    <td valign="top"><a href="docs/images/workspace-panel.png"><img src="docs/images/workspace-panel.png" alt="Workspace with global actions above and app-specific actions below" width="320" /></a><br />Tap the mouse side button to open the two-section panel.</td>
-    <td valign="top"><a href="docs/images/workspace-gesture.png"><img src="docs/images/workspace-gesture.png" alt="Gesture pad with the launcher highlighted at the top and a release-to-run message in the center" width="298" /></a><br />Hold the side button, move toward a bound direction and release to run.</td>
+    <td align="center" valign="top"><a href="docs/images/v0.14.1/search-grid.png"><img src="docs/images/v0.14.1/search-grid.png" alt="Eight apps in a dark grid" width="420" /></a><br />Icons and names in a grid with four-way arrow-key selection.</td>
+    <td align="center" valign="top"><a href="docs/images/v0.14.1/context-menu.png"><img src="docs/images/v0.14.1/context-menu.png" alt="7-Zip menu with group and alias actions" width="226" /></a><br />Right-click or press Shift+F10 to assign an alias or start a group.</td>
   </tr>
-  <tr><th>Context menu</th><th>Appearance settings</th></tr>
+  <tr><th width="50%">Workspace (experimental)</th><th width="50%">Gesture pad (experimental)</th></tr>
   <tr>
-    <td valign="top"><a href="docs/images/context-menu-slint.png"><img src="docs/images/context-menu-slint.png" alt="Dark app menu with actions to open, open the installation folder, run as administrator and pin to Home" width="226" /></a><br />Open installation folders, run as administrator or manage pins. Menus follow the Velo theme.</td>
-    <td valign="top"><a href="docs/images/appearance.png"><img src="docs/images/appearance.png" alt="Windows Blue appearance preview with light theme and list layout selected" width="420" /></a><br />Choose a theme and result layout, then save.</td>
+    <td align="center" valign="top"><a href="docs/images/v0.14.1/workspace-panel.png"><img src="docs/images/v0.14.1/workspace-panel.png" alt="Workspace with global actions above and app-specific actions below" width="320" /></a><br />Tap the mouse side button to open the two-section panel.</td>
+    <td align="center" valign="top"><a href="docs/images/v0.14.1/workspace-gesture.png"><img src="docs/images/v0.14.1/workspace-gesture.png" alt="Gesture pad with the launcher highlighted at the top and a release-to-run message in the center" width="278" /></a><br />Hold the side button, move toward a bound direction and release to run.</td>
   </tr>
 </table>
 
@@ -66,29 +68,17 @@ See the [screenshot directory](docs/images/README.md) for more captures and prom
 
 ## Features
 
-- **Keyboard controls**: global hotkey, arrow-key navigation and `Enter` to launch, with hotkey recording, focus-loss hiding and tray access.
-- **Window and session**: the launcher reopens on the display under the pointer by default. You can turn this off in General settings. Drag the logo, title or empty header area to move the window. Hiding preserves the current page, search, unsaved settings and update progress.
 - **Application search**: Chinese, English, pinyin, initials, keywords, fuzzy matching and single-character typo tolerance. Ranking considers launch frequency, recent use and query history.
+- **[Search and window switching](docs/user-guide.md#候选项排列与右键菜单)** support app aliases and numbered results. Hold `Ctrl` and use the top-row keys `1` to `9` to open a result. System shortcuts are only selected and still require `Enter` to confirm. Enable window switching in Settings → General to return to an app with a single identifiable window.
+- **[Launch groups](docs/user-guide.md#启动组合)** let you select apps across multiple searches. Choose 「建组合」 below the results, select the apps, then name and save the group. Recent activity keeps the last 20 group launches and retries until Velo exits. Retry individual unfinished items from the latest entry.
+- **[Everything file search](docs/user-guide.md#everything-文件搜索)** supports names, paths and Everything syntax. Open a result, reveal it in Explorer or copy its full path. Run the default Everything instance and enable the integration in Settings → Search. It is off by default.
+- **[Workspace and gestures](docs/user-guide.md#工作台测试版)** let you assign text, shortcuts and files to individual apps. Use a mouse side button or open the panel with a hotkey. This beta feature is off by default.
 - **Automatic indexing**: discovers Start menu, desktop, Windows Apps, Program Files and custom-directory apps; merges duplicates and optionally filters uninstall, help and update utilities.
-- **Quick access**: pin apps and folders to home. Search Windows shortcuts by Chinese, English, pinyin and abbreviations.
-- **Result actions**: ranked list and grid views; context menus can launch, open the installation directory, run as administrator or pin an app.
 - **Custom items**: drag, select, or paste paths to add folders, `.exe`, `.lnk`, and `.url` files. Search for them by name or pin them to Home. Steam game shortcuts on the desktop or in the Start menu appear after an index refresh.
-- **Appearance and preferences**: light, dark or system theme, list or grid layout, login startup, result limits, ranking weights and index refresh settings. The window has a thin outline that follows the theme and uses native rounded corners on Windows 11.
+- **Appearance and preferences**: [custom Home layout](docs/user-guide.md#自定义首页布局), light, dark or system theme, list or grid layout, login startup, result limits, ranking weights and index refresh settings. The window has a thin outline that follows the theme and uses native rounded corners on Windows 11.
+- **Window and session**: the launcher reopens on the display under the pointer by default. You can turn this off in General settings. Drag the logo, title or empty header area to move the window. Hiding preserves the current page, search, unsaved settings and update progress.
 - **Local data and backups**: background index refresh, visible-range icon loading with a cache budget, and [backups of settings, workspace layouts, custom entries, pins and launch groups](docs/user-guide.md#备份与恢复配置).
 - **Updates** check GitHub Releases, verify the download against its SHA-256 checksum and back up your settings. The installed version preserves your settings and shows [update progress](docs/user-guide.md#更新-velo) through preparation, installation and restart.
-
-**New in 0.11.0**
-
-- **Everything file search**: enable and save in Settings / Search, then press `Tab` to switch modes. Supports names, paths, Everything syntax, opening, revealing, copying paths and pagination. Disabled by default; requires an installed and running default Everything instance. See the [guide](docs/user-guide.md#everything-文件搜索).
-- **Launch groups**: choose apps from the library, save, then search for the group to open its members. Apps marked to run as administrator can share a single UAC prompt. Velo skips running apps and shows per-member results for retries. See the [guide](docs/user-guide.md#启动组合).
-
-### What's new in v0.14.0
-
-- **Create a group from search results.** Find your screen recorder, choose 「建组合」, then search for your voice app and check it. Select 「下一步」, name the group “Recording” and choose 「仅保存」 (save only) or 「保存并启动」 (save and launch). Run the group again to open missing apps. You can retry failed members individually.
-- **Return to a window.** When every member is already running, the report opens directly. Choose 「切回」 next to an eligible member to switch to its only identifiable window. Automatic switching for individual apps is off by default. If several windows match, you can choose one yourself or use 「按原方式启动」 to launch as usual.
-- **Find and select results.** App and group names recognize common pronunciations of 音乐, 重庆, 银行, 长安 and 长江. Right-click an app to set a search alias. Hold `Ctrl` to see numbers, then use `1` through `9` on the top row. A numbered Windows shortcut is only selected.
-
-See the [search and window controls](docs/user-guide.md#候选项排列与右键菜单), [launch group guide](docs/user-guide.md#启动组合) and [release checks](docs/baselines/2026-12-16-v0.14.0/README.md) in Chinese.
 
 ## Download and install
 
@@ -135,9 +125,9 @@ An optional setting suppresses the hotkey while another app is fullscreen; tray 
 
 ## Anonymous usage statistics
 
-**Enabled by default, including on upgrades.** Under **Settings → About → Experience improvement** (设置 → 关于 → 体验改善), select **查看上报内容** to preview the JSON. Turn off **匿名使用统计** and save settings, or set `DO_NOT_TRACK=1` (any nonempty value except `0` works) or `VELO_NO_TELEMETRY=1` before launch. GitHub Releases update checks are independent.
+**Enabled by default, including on upgrades.** In v0.14.1, open **Settings → About → Privacy** (设置 → 关于 → 隐私). On the main branch, use **设置 → 关于 → 体验改善**. Select **查看上报内容** to preview the JSON. Turn off **匿名使用统计** and save settings, or set `DO_NOT_TRACK=1` (any nonempty value except `0` works) or `VELO_NO_TELEMETRY=1` before launch. GitHub Releases update checks are independent.
 
-The production app first checks after at least 60 seconds. While running, it checks the local date about once a minute so a new day can be counted without restarting. Each data directory records at most one successful POST per local day to `https://velo-telemetry.pjboy.org/v1/pulse`. The only fields are version `v`, `os` (`win10|win11|other`), `renderer` (`software|femtovg|other`), `dist` (`installer|portable|scoop|other`), enabled `flags` (`everything`, `groups`, `workbench`), and four 0/1 values in `period` (`d` day, `w` ISO week, `m` month, `n` first report). Velo generates no telemetry ID and sends no queries, app lists or paths. [Privacy and local deduplication (Chinese)](docs/user-guide.md#匿名使用统计)
+The production app first checks after at least 60 seconds. The main branch also checks the local date about once a minute so a new day can be counted without restarting. Each data directory records at most one successful POST per local day to `https://velo-telemetry.pjboy.org/v1/pulse`. The only fields are version `v`, `os` (`win10|win11|other`), `renderer` (`software|femtovg|other`), `dist` (`installer|portable|scoop|other`), enabled `flags` (`everything`, `groups`, `workbench`), and four 0/1 values in `period` (`d` day, `w` ISO week, `m` month, `n` first report). Velo generates no telemetry ID and sends no queries, app lists or paths. [Privacy and local deduplication (Chinese)](docs/user-guide.md#匿名使用统计)
 
 ## How Velo works
 
