@@ -213,13 +213,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             let half_width = app.get_viewport_width() / 2.0;
-            let source_y = |row: usize| 274.0 + row as f32 * 44.0;
+            let source_y = |row: usize| 228.0 + row as f32 * 48.0;
             match step.get() {
                 0 => {
                     assert!(app.get_group_name().is_empty() && app.get_group_aliases().is_empty());
                     assert_eq!(app.get_group_members().row_count(), 0);
                     assert_eq!(app.get_group_sources().row_count(), 3);
                     capture("light-empty.png");
+                    press(Key::DownArrow.into());
+                    press(Key::Return.into());
+                    assert_eq!(app.get_group_members().row_count(), 1);
+                    press(Key::Return.into());
+                    assert_eq!(app.get_group_members().row_count(), 0);
                     click(half_width - 34.0, source_y(0));
                     assert_eq!(app.get_group_members().row_count(), 1);
                 }
@@ -262,7 +267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert!(app.get_group_notice().contains("已经在组合中"));
                     assert!(step_commands.borrow().is_empty());
                     let start = slint::LogicalPosition::new(60.0, source_y(1));
-                    let end = slint::LogicalPosition::new(half_width + 24.0, source_y(1));
+                    let end = slint::LogicalPosition::new(half_width + 92.0, source_y(1));
                     app.window().dispatch_event(WindowEvent::PointerPressed {
                         position: start,
                         button: PointerEventButton::Left,
@@ -287,7 +292,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let members = app.get_group_members();
                     let first = members.row_data(0).unwrap();
                     assert!(first.admin_supported && !first.launch_as_admin);
-                    click(half_width + 178.0, 309.0);
+                    let selected = app.get_group_selected();
+                    for (index, mut row) in selected.iter().enumerate() {
+                        row.icon = sources.iter().find(|source| source.id == row.id).unwrap().icon;
+                        selected.set_row_data(index, row);
+                    }
+                    capture("light-picked.png");
+                    click(app.get_viewport_width() - 85.0, 625.0);
+                    // Both actions must reject a whitespace-only name.
+                    app.set_group_name("   ".into());
+                    click(app.get_viewport_width() - 190.0, 625.0);
+                    click(app.get_viewport_width() - 76.0, 625.0);
+                    assert!(step_commands.borrow().is_empty());
+                    assert!(app.get_group_notice().is_empty());
+                    app.set_group_name("手动名称".into());
+                    click(half_width + 268.0, 400.0);
+                    click(half_width - 65.0, 472.0);
                     assert!(members.row_data(0).unwrap().launch_as_admin);
                     assert_eq!(app.get_group_name(), "手动名称");
                     assert_eq!(app.get_group_aliases(), "联机，好友");
@@ -297,7 +317,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert!(app.get_group_notice().contains("重复"));
                     assert!(step_commands.borrow().is_empty());
                     app.set_group_name("手动名称".into());
-                    app.invoke_group_save();
+                    click(75.0, 625.0);
+                    assert!(app.invoke_icon_visible(5, 0));
+                    assert!(app.get_group_sources().row_data(0).unwrap().checked);
+                    click(app.get_viewport_width() - 85.0, 625.0);
+                    assert_eq!(app.get_group_aliases(), "联机，好友");
+                    assert!(app.get_group_members().row_data(0).unwrap().launch_as_admin);
+                    click(app.get_viewport_width() - 76.0, 625.0);
                     let commands = step_commands.borrow();
                     let Some(group_editor::Command::Save(request_id, group)) = commands.last()
                     else {
@@ -436,8 +462,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert!(editor.with_members(|members| members.is_empty()));
                 }
                 12 => {
-                    // Put home tiles directly behind the gaps above the
-                    // editor's filter and beside the save controls.
+                    // Exercise both the interactive rows and the gaps over home tiles.
                     let columns = app.get_grid_columns();
                     app.set_pinned_items(
                         Rc::new(VecModel::from(
@@ -459,12 +484,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 13 | 14 => {
                     let top = app.invoke_menu_item_bounds(0, 0);
                     let bottom = app.invoke_menu_item_bounds(0, app.get_grid_columns() * 3);
+                    if step.get() == 13 {
+                        capture("dark-empty.png");
+                    }
                     click(top.x + 12.0, top.y + 12.0);
                     click(bottom.x + 12.0, bottom.y + bottom.height - 8.0);
                     if step.get() == 13 {
-                        capture("dark-empty.png");
-                        assert_eq!(tile_clicks.get(), 0, "editor gaps must block home tiles");
+                        assert_eq!(tile_clicks.get(), 0, "editor must block home tiles");
+                        // The new whole-row hit target can change the draft here.
+                        let changed = app.get_group_members().row_count() != 0;
                         app.invoke_group_close();
+                        assert_eq!(app.get_confirmation_open(), changed);
+                        if changed {
+                            app.invoke_confirmation_answered(true);
+                        }
                         app.invoke_group_close();
                         assert!(!app.get_groups_open());
                     } else {

@@ -1,0 +1,171 @@
+import { ActionButton, ContentScroll, Glyph, LauncherIcon, LauncherItem, Theme } from "components.slint";
+import { SettingField } from "settings-controls.slint";
+
+export component GroupPicker inherits FocusScope {
+    in property <[LauncherItem]> sources;
+    in property <[LauncherItem]> selected;
+    in property <int> frequent;
+    in property <bool> composing;
+    in-out property <string> filter;
+    out property <bool> preedit: query.has-preedit;
+    callback add(string);
+    callback remove(string);
+    callback next();
+    callback viewport-changed();
+    private property <int> cursor: -1;
+    private property <length> source-offset: apps.content-y;
+    private property <length> member-offset: basket.content-y;
+    private property <int> count: root.selected.length;
+    private property <string> dragging;
+    private property <length> drag-x;
+    private property <length> drag-y;
+    private property <bool> over: root.dragging != "" && root.drag-x >= target.x && root.drag-x < root.width
+        && root.drag-y >= target.y && root.drag-y < target.y + target.height;
+    changed source-offset => { root.viewport-changed(); }
+    changed member-offset => { root.viewport-changed(); }
+    changed count => {
+        if root.visible && root.count > 0 { basket.ensure-visible((root.count - 1) * 48px, 48px); }
+    }
+    changed filter => { apps.content-y = 0px; root.cursor = root.filter == "" ? -1 : 0; }
+    public function reset() { apps.content-y = 0px; basket.content-y = 0px; root.cursor = -1; root.dragging = ""; }
+    public function focus-query() { query.focus(); }
+    public function clear-query() -> bool {
+        if root.filter == "" { return false; }
+        root.filter = ""; query.focus(); return true;
+    }
+    pure function row-top(i: int) -> length {
+        return 34px + i * 48px + (root.frequent > 0 && i >= root.frequent ? 32px : 0px);
+    }
+    public function icon-visible(i: int) -> bool {
+        return root.row-top(i) + 48px > -apps.content-y && root.row-top(i) < -apps.content-y + apps.height;
+    }
+    public function selected-visible(i: int) -> bool {
+        return (i+1) * 48px > -basket.content-y && i * 48px < -basket.content-y + basket.height;
+    }
+    function toggle(app: LauncherItem) {
+        if app.checked { root.remove(app.id); }
+        else if root.count < 20 { root.add(app.id); }
+        query.select-query();
+    }
+    capture-key-pressed(event) => {
+        if !root.enabled || root.composing || !root.visible { return reject; }
+        if event.modifiers.control && event.text == "\n" {
+            if !event.repeat && root.count >= 2 { root.next(); }
+            return accept;
+        }
+        if !query.editing { return reject; }
+        if event.text == Key.DownArrow || event.text == Key.UpArrow {
+            root.cursor = min(root.sources.length - 1, max(0, root.cursor + (event.text == Key.DownArrow ? 1 : -1)));
+            if root.cursor >= 0 { apps.ensure-visible(root.row-top(root.cursor), 48px); }
+            return accept;
+        }
+        if event.text == "\n" {
+            if !event.repeat && max(0, root.cursor) < root.sources.length {
+                root.cursor = max(0, root.cursor);
+                root.toggle(root.sources[root.cursor]);
+            }
+            return accept;
+        }
+        return reject;
+    }
+    Text { x: 0px; y: 7px; text: "想一起打开哪些应用？"; font-size: 19px; font-weight: 600; color: Theme.fg; }
+    Text { x: 215px; y: 13px; text: "选择至少 2 个应用，之后就能一键启动。"; font-size: 13px; color: Theme.muted; }
+    query := SettingField {
+        x: 0px; y: 52px; width: (root.width - 22px) * 0.53; height: 42px;
+        text <=> root.filter; label: "搜索应用"; placeholder: "搜索应用"; search: true; enabled: root.enabled;
+    }
+    if root.filter != "": ActionButton {
+        x: query.width - 36px; y: query.y + 5px; width: 31px; flat: true; text: "×"; text-size: 17px;
+        accessible-label: "清空搜索"; enabled: root.enabled; activated => { root.clear-query(); }
+    }
+    apps := ContentScroll {
+        x: 0px; y: query.y + query.height + 5px; width: query.width; height: root.height - self.y;
+        content-height: root.row-top(root.sources.length) - (root.frequent > 0 && root.frequent == root.sources.length ? 32px : 0px);
+        enabled: root.enabled;
+        Text { x: 9px; y: 9px; font-size: 13px; color: Theme.muted;
+            text: root.sources.length == 0 ? (root.filter == "" ? "应用库中暂无可选应用" : "没有匹配的应用，请换个关键词")
+                : root.filter != "" ? "搜索结果" : root.frequent > 0 ? "常用应用" : "应用库"; }
+        if root.frequent > 0 && root.frequent < root.sources.length: Text {
+            x: 9px; y: root.row-top(root.frequent) - 25px; text: "其他应用"; color: Theme.muted; font-size: 13px;
+        }
+        for app[i] in root.sources: Rectangle {
+            x: 0px; y: root.row-top(i); width: apps.width - 7px; height: 45px; border-radius: 8px;
+            background: app.checked ? (Theme.dark ? #2a333e : Theme.selected) : touch.has-hover ? Theme.hover : transparent;
+            border-width: 1px; border-color: query.editing && root.cursor == i ? Theme.accent : transparent;
+            animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
+            opacity: touch.enabled ? 1 : 0.5;
+            accessible-role: checkbox; accessible-label: app.name; accessible-checked: app.checked;
+            accessible-action-default => { if touch.enabled { root.toggle(app); } }
+            LauncherIcon { x: 10px; y: 9px; width: 27px; height: 27px; item: app; }
+            Text { x: 49px; width: parent.width - 98px; height: parent.height; vertical-alignment: center;
+                text: app.name; font-size: 14px; color: Theme.fg; overflow: elide; }
+            Rectangle {
+                x: parent.width - 35px; y: 10px; width: 24px; height: 24px; border-radius: 7px;
+                background: app.checked ? Theme.primary : transparent;
+                animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
+                Glyph { x: 3px; y: 3px; width: 18px; height: 18px;
+                    icon-key: app.checked ? "check" : "plus"; colorize: app.checked ? Theme.primary-ink : Theme.muted; }
+            }
+            touch := TouchArea {
+                enabled: root.enabled && (app.checked || root.count < 20);
+                mouse-cursor: pointer;
+                clicked => { root.cursor = -1; root.toggle(app); }
+                moved => {
+                    if self.pressed && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
+                        root.dragging = app.name; root.drag-x = self.mouse-x;
+                        root.drag-y = apps.y + root.row-top(i) + apps.content-y + self.mouse-y;
+                    }
+                }
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                        if root.over && !app.checked { root.add(app.id); }
+                        root.dragging = "";
+                    }
+                    if e.kind == PointerEventKind.cancel { root.dragging = ""; }
+                }
+            }
+        }
+    }
+    target := Rectangle {
+        x: query.width + 22px; y: query.y; width: root.width - self.x; height: root.height - self.y;
+        border-radius: 13px; background: root.over ? Theme.selected : Theme.surface;
+        border-width: 1px; border-color: root.over ? Theme.accent : Theme.border;
+        animate background, border-color { duration: Theme.reduce-motion ? 0ms : 140ms; }
+        Text { x: 17px; y: 15px; text: "已选应用   " + root.count; font-size: 15px; font-weight: 600; color: Theme.fg; }
+        if root.count >= 2: Text { x: parent.width - 130px; y: 17px; width: 112px; horizontal-alignment: right;
+            text: root.count == 20 ? "已达 20 个上限" : "最多 20 个"; font-size: 13px; color: Theme.muted; }
+        Rectangle { x: 17px; y: 51px; width: parent.width - 34px; height: 1px; background: Theme.border; }
+        if root.count == 0: Rectangle {
+            width: parent.width; height: 146px; y: (parent.height - self.height) / 2 + 17px;
+            for side in [-1, 1]: Rectangle {
+                x: (parent.width - self.width) / 2 + side * 29px; y: 15px; width: 49px; height: 49px;
+                transform-rotation: side * 17deg; border-width: 1px; border-color: Theme.accent-line;
+                border-radius: 12px; background: Theme.selected;
+            }
+            Rectangle {
+                x: (parent.width - 60px) / 2; y: 6px; width: 60px; height: 60px;
+                border-radius: 15px; border-color: Theme.accent; border-width: 1px; background: Theme.surface;
+                Glyph { x: 13px; y: 13px; width: 34px; height: 34px; icon-key: "apps"; colorize: Theme.accent; }
+            }
+            Text { y: 88px; width: parent.width; horizontal-alignment: center; text: "选择要一起打开的应用"; color: Theme.fg; font-size: 15px; font-weight: 600; }
+            Text { y: 117px; width: parent.width; horizontal-alignment: center; text: "点击左侧应用，或把它拖到这里"; color: Theme.muted; font-size: 13px; }
+        }
+        basket := ContentScroll {
+            x: 10px; y: 57px; width: parent.width - 20px; height: parent.height - 65px;
+            enabled: root.enabled; content-height: root.count * 48px;
+            for item[i] in root.selected: Rectangle {
+                x: 0px; y: i * 48px; width: basket.width - 5px; height: 48px;
+                LauncherIcon { x: 10px; y: 10px; width: 27px; height: 27px; item: item; }
+                Text { x: 49px; height: parent.height; width: parent.width - 90px; vertical-alignment: center;
+                    text: item.name; font-size: 14px; color: Theme.fg; overflow: elide; }
+                ActionButton { x: parent.width - 32px; width: 32px; y: 8px; text: "×"; text-size: 17px;
+                    enabled: root.enabled; accessible-label: "移除 " + item.name; flat: true; activated => { root.remove(item.id); } }
+            }
+        }
+    }
+    if root.dragging != "": Rectangle {
+        x: min(root.width - 165px, root.drag-x + 8px); y: min(root.height - 32px, root.drag-y + 8px);
+        width: 165px; height: 32px; border-radius: 7px; background: Theme.field; border-width: 1px; border-color: Theme.accent;
+        Text { x: 9px; y: 7px; width: 147px; text: root.dragging; color: Theme.fg; font-size: 12px; overflow: elide; }
+    }
+}

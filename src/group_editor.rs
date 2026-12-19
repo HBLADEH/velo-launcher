@@ -14,6 +14,7 @@ use velo_slint::core::launch_groups::{
     supports_admin_launch,
 };
 use velo_slint::core::model::AppItem;
+use velo_slint::core::normalize::normalize;
 use velo_slint::core::service::{AliasSaveError, GroupSave, Snapshot};
 
 use crate::{
@@ -21,6 +22,43 @@ use crate::{
 };
 
 const ACTIVITY_LIMIT: usize = 20;
+
+fn aliases(text: &str) -> impl Iterator<Item = &str> {
+    text.split([',', '，'])
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+}
+
+fn validate_names(name: &str, extra: &str, existing: &Collection, current: &str) -> &'static str {
+    if name.trim().is_empty() {
+        return "请输入组合名称";
+    }
+    if name.chars().count() > 32 {
+        return "组合名称最多 32 个字符";
+    }
+    let mut names = vec![normalize(name.trim())];
+    for alias in aliases(extra) {
+        if names.len() > 8 {
+            return "最多添加 8 个搜索别名";
+        }
+        if alias.chars().count() > 32 {
+            return "每个别名最多 32 个字符";
+        }
+        let key = normalize(alias);
+        if names.contains(&key) {
+            return "名称或别名重复，请修改";
+        }
+        names.push(key);
+    }
+    if existing.groups.iter().filter(|g| g.id != current).any(|g| {
+        std::iter::once(&g.name)
+            .chain(&g.aliases)
+            .any(|v| names.contains(&normalize(v)))
+    }) {
+        return "名称或别名已被其他组合使用";
+    }
+    ""
+}
 
 fn member_tile(id: &str, name: &str) -> LauncherItem {
     LauncherItem {
@@ -167,6 +205,20 @@ impl Controller {
                 this.edit(&id);
             }
         });
+        let weak = Rc::downgrade(&this);
+        app.on_group_validation(move |name, extra| {
+            let Some(this) = weak.upgrade() else {
+                return "编辑器已关闭".into();
+            };
+            let snapshot = this.snapshot.borrow();
+            let Some(snapshot) = snapshot.as_ref() else {
+                return "应用库尚未就绪".into();
+            };
+            let draft = this.draft.borrow();
+            let current = draft.group().map_or("", |g| g.id.as_str());
+            validate_names(&name, &extra, &snapshot.groups, current).into()
+        });
+        app.on_group_name_length(|name| name.chars().count() as i32);
         let weak = Rc::downgrade(&this);
         app.on_group_filter_changed(move || {
             if let Some(this) = weak.upgrade() {
@@ -439,9 +491,10 @@ impl Controller {
         self.result_draft.set(Some(ResultDraft::Editing));
         app.set_group_can_return_to_picking(true);
         app.set_group_mode(1);
+        // Select the naming step before show_groups assigns keyboard focus.
+        app.invoke_begin_group_editor(false);
         app.invoke_show_groups(true);
-        app.invoke_focus_group_name();
-        self.notice("为组合命名，也可以继续调整成员。");
+        self.notice("");
         self.members();
         Ok(())
     }
@@ -560,6 +613,7 @@ impl Controller {
         self.notice("");
         self.members();
         self.sources();
+        app.invoke_begin_group_editor(!id.is_empty());
     }
 
     fn sources(&self) {
@@ -573,6 +627,7 @@ impl Controller {
             return;
         };
         let query = app.get_group_filter();
+        let mut frequent = 0;
         let items: Vec<_> = if query.trim().is_empty() {
             let mut items: Vec<_> = snapshot
                 .catalog
@@ -580,7 +635,27 @@ impl Controller {
                 .filter(|item| Member::is_eligible(item))
                 .cloned()
                 .collect();
-            items.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+            // Preserve the launcher's ordering, excluding groups and other non-app entries.
+            let recent: Vec<_> = app
+                .get_frequent_items()
+                .iter()
+                .filter(|row| snapshot.catalog.group_candidate(row.id.as_str()).is_some())
+                .take(6)
+                .map(|row| row.id)
+                .collect();
+            frequent = recent.len() as i32;
+            let rank = |item: &AppItem| {
+                recent
+                    .iter()
+                    .position(|id| id.as_str() == item.id)
+                    .unwrap_or(recent.len())
+            };
+            items.sort_by(|a, b| {
+                rank(a)
+                    .cmp(&rank(b))
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
             items
         } else {
             snapshot
@@ -596,27 +671,18 @@ impl Controller {
                 .map(|result| result.item)
                 .collect()
         };
-        app.set_group_sources(
-            Rc::new(VecModel::from(
-                items
-                    .iter()
-                    .map(|item| LauncherItem {
-                        id: item.id.as_str().into(),
-                        name: item.name.as_str().into(),
-                        fallback: item
-                            .name
-                            .chars()
-                            .next()
-                            .unwrap_or('?')
-                            .to_uppercase()
-                            .to_string()
-                            .into(),
-                        ..LauncherItem::default()
-                    })
-                    .collect::<Vec<_>>(),
-            ))
-            .into(),
-        );
+        app.set_group_frequent(frequent);
+        let rows = self.with_members(|members| {
+            items
+                .iter()
+                .map(|item| {
+                    let mut row = member_tile(&item.id, &item.name);
+                    row.checked = members.iter().any(|m| m.app_id == item.id);
+                    row
+                })
+                .collect::<Vec<_>>()
+        });
+        app.set_group_sources(Rc::new(VecModel::from(rows)).into());
         app.invoke_icon_viewport_changed();
     }
 
@@ -665,7 +731,13 @@ impl Controller {
             .unwrap_or_default();
         drop(snapshot);
         drop(draft);
+        let selected = rows
+            .iter()
+            .map(|row| member_tile(&row.id, &row.name))
+            .collect::<Vec<_>>();
+        app.set_group_selected(Rc::new(VecModel::from(selected)).into());
         app.set_group_members(Rc::new(VecModel::from(rows)).into());
+        app.invoke_icon_viewport_changed();
     }
 
     fn editing_app(&self) -> Option<AppWindow> {
@@ -729,14 +801,29 @@ impl Controller {
         }
     }
 
+    fn update_selection(&self, id: &str, checked: bool) {
+        if let Some(app) = self.app.upgrade() {
+            let sources = app.get_group_sources();
+            if let Some((i, mut row)) = sources
+                .iter()
+                .enumerate()
+                .find(|(_, r)| r.id.as_str() == id)
+            {
+                row.checked = checked;
+                sources.set_row_data(i, row);
+            }
+        }
+        self.members();
+    }
+
     fn add(&self, id: &str) {
         if self.editing_app().is_none() {
             return;
         }
         let message = match self.add_member(id) {
             Ok(()) => {
-                self.members();
-                "已加入组合草稿，保存后生效"
+                self.update_selection(id, true);
+                ""
             }
             Err(reason) => reason,
         };
@@ -746,7 +833,7 @@ impl Controller {
     fn remove(&self, id: &str) {
         if self.editing_app().is_some() {
             self.draft.borrow_mut().remove(id);
-            self.members();
+            self.update_selection(id, false);
             self.notice("");
         }
     }
@@ -833,11 +920,7 @@ impl Controller {
         let app = self.app.upgrade()?;
         let mut group = self.draft.borrow().group()?.clone();
         group.name = app.get_group_name().trim().to_owned();
-        group.aliases = app
-            .get_group_aliases()
-            .split([',', '，'])
-            .map(str::trim)
-            .filter(|alias| !alias.is_empty())
+        group.aliases = aliases(&app.get_group_aliases())
             .map(str::to_owned)
             .collect();
         Some(group)
@@ -1322,6 +1405,28 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_accepts_own_alias_but_rejects_empty_or_conflicting_names() {
+        let mut existing = Collection::default();
+        existing.groups.push(Group {
+            id: "group:work".into(),
+            name: "办公".into(),
+            aliases: vec!["work".into()],
+            ..Group::default()
+        });
+        let valid = |name: &str, extra: &str, id: &str| {
+            validate_names(name, extra, &existing, id).is_empty()
+        };
+        assert!(valid("办公", "work，w", "group:work"));
+        assert!(!valid(" 　", "game", ""));
+        assert!(!valid(" Work ", "", ""));
+        assert!(!valid("阅读", "read, 办公", ""));
+        assert!(!valid("阅读", "read，READ", ""));
+        assert!(!valid("阅读", "1,2,3,4,5,6,7,8,9", ""));
+        assert!(valid(&"书".repeat(32), "", ""));
+        assert!(!valid(&"书".repeat(33), "", ""));
+    }
 
     #[test]
     fn a_save_and_run_waits_for_its_own_publication_until_the_deadline() {

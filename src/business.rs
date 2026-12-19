@@ -2292,7 +2292,7 @@ impl Controller {
                     continue;
                 };
                 let visible = !hidden
-                    && if group >= 6 {
+                    && if matches!(group, 6 | 7) {
                         app.get_groups_open()
                             && app.invoke_group_icon_visible(
                                 group == 7,
@@ -2351,6 +2351,7 @@ impl Controller {
         {
             apply(group as i32, 0, model);
         }
+        apply(8, 0, app.get_group_selected());
         // Release any outstanding row images once when leaving the overview.
         // Normal search input never needs to walk the group's member models.
         let overview = !hidden && app.get_groups_open() && app.get_group_mode() != 1;

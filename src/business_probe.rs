@@ -244,6 +244,7 @@ impl Controller {
                 && app.get_group_members().row_count() == 2,
             "group_save_flow_opens_two_member_draft",
         )?;
+        self.assert(app.get_group_name_focused(), "group_editor_focuses_name")?;
         app.set_group_name(name.into());
         app.set_group_aliases(alias.into());
         Ok(())
@@ -592,6 +593,7 @@ impl Controller {
             13 if app.get_presented() && app.get_native_focused() => {
                 self.begin_group(app, GROUP, "")?;
                 Self::press(app, Key::Return);
+                self.assert(app.get_group_busy(), "group_enter_submitted_save")?;
                 self.stage.set(14);
             }
             14 if !app.get_group_busy() => {

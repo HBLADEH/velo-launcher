@@ -1,5 +1,6 @@
-import { ActionButton, ContentScroll, DashedBorder, LauncherIcon, LauncherItem, SurfaceBackground, Theme } from "components.slint";
-import { SettingField, SettingHint } from "settings-controls.slint";
+import { ActionButton, ContentScroll, Glyph, LauncherIcon, LauncherItem, SurfaceBackground, Theme } from "components.slint";
+import { GroupPicker } from "group-picker.slint";
+import { SettingField } from "settings-controls.slint";
 
 import { GroupOverview, GroupMemberRow, GroupActivity, GroupCard } from "group-overview.slint";
 
@@ -31,32 +32,111 @@ export component LaunchGroupsPanel inherits FocusScope {
     callback viewport-changed();
     callback activate-member(string, string, string);
     callback retry(); callback force(string); callback cancel(); callback drag();
-    private property <string> dragging-id;
-    private property <string> dragging-name;
-    private property <length> drag-x;
-    private property <length> drag-y;
-    private property <bool> can-save: root.enabled && !root.busy && !root.run-busy && !root.composing && root.name != "" && root.members.length >= 2;
+    in property <[LauncherItem]> selected;
+    in property <int> frequent;
+    in property <string> validation;
+    in property <int> name-length;
+    out property <bool> preedit: root.mode == 1 && (root.naming ? name-field.has-preedit || alias-field.has-preedit : picker.preedit);
+    private property <bool> naming;
+    private property <bool> existing;
+    private property <bool> aliases-open;
+    private property <int> expanded: -1;
+    private property <bool> ready: root.enabled && root.mode == 1 && !root.busy && !root.run-busy;
+    private property <bool> can-save: root.ready && root.naming && !root.composing && root.name != "" && root.validation == "" && root.members.length >= 2;
+    private property <length> footer-y: root.height - 70px;
+    private property <length> body-height: root.footer-y - 87px - (root.notice == "" ? 0px : 30px);
+    private property <length> form-offset: form.content-y;
+    private property <length> member-y: 303px + alias-slot.height;
+    private property <length> form-width: min(570px, root.width - 80px);
+    private property <float> progress: root.naming ? 1 : 0;
+    animate progress { duration: Theme.reduce-motion ? 0ms : 195ms; easing: ease-out; }
+    changed form-offset => { root.viewport-changed(); }
+    changed naming => { root.viewport-changed(); }
+    public function begin(existing: bool) {
+        root.existing = existing;
+        root.naming = existing || root.can-return-to-picking;
+        root.aliases-open = root.aliases != "";
+        root.expanded = -1; form.content-y = 0px; picker.reset();
+        if root.enabled { root.focus-panel(); }
+        root.viewport-changed();
+    }
+    function next() {
+        if root.ready && !root.composing && root.members.length >= 2 {
+            root.naming = true; form.content-y = 0px; name-field.focus();
+        }
+    }
+    function previous() {
+        if !root.ready || root.composing { return; }
+        root.expanded = -1;
+        if root.can-return-to-picking { root.return-to-picking(); }
+        else { root.naming = false; picker.focus-query(); }
+    }
+    pure function member-top(i: int) -> length {
+        return root.member-y + i * 48px + (root.expanded >= 0 && root.expanded < i ? 78px : 0px);
+    }
+    public function selected-visible(i: int) -> bool {
+        return root.mode == 1 && (root.naming
+            ? (i < (root.selected.length > 4 ? 3 : 4) && -form.content-y < 70px)
+                || (root.member-top(i) + 48px > -form.content-y && root.member-top(i) < -form.content-y + form.height)
+            : picker.selected-visible(i));
+    }
     public function reset-activity() { overview.reset-activity(); }
     public function member-visible(history: bool, row: int, member: int) -> bool {
         return root.mode != 1 && overview.member-visible(history, row, member);
     }
-    public function dismiss-menu() -> bool { return overview.dismiss-menu(); }
-    focus-on-click: false; focus-on-tab-navigation: false;
-    public function focus-panel() { if root.mode == 1 { root.focus(); } else { overview.focus(); } }
-    public function focus-name() { name-field.focus(); }
-    public function icon-visible(index: int) -> bool {
-        return root.visible && root.mode == 1 && index * 44px + 44px > -apps.content-y && index * 44px < -apps.content-y + apps.height;
+    public function dismiss-menu() -> bool {
+        if root.mode != 1 { return overview.dismiss-menu(); }
+        if root.expanded >= 0 { root.expanded = -1; return true; }
+        if root.naming { root.previous(); return true; }
+        return picker.clear-query();
     }
-    private property <length> source-scroll-y: apps.content-y;
-    changed source-scroll-y => { root.viewport-changed(); }
-    changed filter => { apps.content-y = 0px; }
+    focus-on-click: false; focus-on-tab-navigation: false;
+    public function focus-panel() {
+        if root.mode != 1 { overview.focus(); }
+        else if root.naming { name-field.focus(); }
+        else { picker.focus-query(); }
+    }
+    out property <bool> name-focused: name-field.editing;
+    // From search the window can still be one row high during the first key
+    // event. Handle Return before the scroll view clips its text input.
+    capture-key-pressed(event) => {
+        if root.mode == 1 && root.naming && !root.composing && event.text == Key.Return
+            && (name-field.editing || alias-field.editing) {
+            if !event.repeat && root.can-save { root.save(); }
+            return accept;
+        }
+        return reject;
+    }
+    public function icon-visible(index: int) -> bool {
+        return root.mode == 1 && !root.naming && picker.icon-visible(index);
+    }
     SurfaceBackground { width: parent.width; height: parent.height; }
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: 65px;
         TouchArea { enabled: root.enabled; pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.drag(); } } }
-        if root.mode != 1: Image { x: 24px; y: 20px; width: 32px; height: 32px; source: @image-url("assets/logo.png"); image-fit: contain; }
-        Text { x: root.mode == 1 ? 24px : 65px; y: 21px; text: "启动组合"; font-size: 20px; font-weight: 600; color: Theme.fg; }
-        ActionButton { x: parent.width - 108px; y: 22px; width: 92px; height: 28px; text: "返回 · Esc"; icon-key: "back"; show-icon-label: true; text-size: 12px; flat: true; enabled: root.enabled && !root.busy; activated => { root.close(); } }
+        Image { x: 24px; y: 20px; width: 32px; height: 32px; source: @image-url("assets/logo.png"); image-fit: contain; }
+        Text { x: 65px; y: 21px; text: root.mode != 1 ? "启动组合" : root.existing ? "编辑组合" : "新建组合"; font-size: 20px; font-weight: 600; color: Theme.fg; }
+        if root.mode == 1: Rectangle {
+            x: (parent.width - 260px) / 2; y: 21px; width: 260px; height: 28px;
+            Rectangle { x: 100px; y: 14px; width: 46px; height: 1px; background: Theme.border;
+                Rectangle { x: 0px; width: parent.width * root.progress; height: 1px; background: Theme.accent; }
+            }
+            for title[i] in ["选择应用", "命名与保存"]: Rectangle {
+                x: i * 158px; width: 104px; height: 28px;
+                private property <bool> active: (i == 1) == root.naming;
+                Rectangle {
+                    x: 0px; y: 2px; width: 24px; height: 24px; border-radius: 12px;
+                    border-color: parent.active ? Theme.primary : i == 0 ? Theme.accent : Theme.accent-line;
+                    border-width: 1px; background: parent.active ? Theme.primary : transparent;
+                    animate background { duration: Theme.reduce-motion ? 0ms : 145ms; }
+                    if i == 0 && root.naming: Glyph { width: 16px; height: 16px; icon-key: "check"; }
+                    if i == 1 || !root.naming: Text { text: i + 1; font-size: 13px; color: (i == 1) == root.naming ? Theme.primary-ink : Theme.muted; }
+                }
+                Text { x: 32px; height: 28px; vertical-alignment: center; text: title; font-size: 13px;
+                    color: parent.active ? Theme.fg : Theme.muted; font-weight: parent.active ? 600 : 400; }
+            }
+        }
+        if root.mode != 1 || !root.naming: ActionButton { x: parent.width - 108px; y: 22px; width: 92px; height: 28px; text: "返回 · Esc"; icon-key: "back"; show-icon-label: true; text-size: 12px; flat: true; enabled: root.enabled && !root.busy; activated => { root.close(); } }
     }
     overview := GroupOverview {
         y: 65px; width: parent.width; height: parent.height - self.y;
@@ -75,94 +155,125 @@ export component LaunchGroupsPanel inherits FocusScope {
         activate-member(run, group, id) => { root.activate-member(run, group, id); }
         viewport-changed => { root.viewport-changed(); }
     }
-    Rectangle {
-        visible: root.mode == 1;
-        x: 0px; y: 74px; width: parent.width; height: parent.height - 128px;
-        name-field := SettingField { x: 24px; y: 0px; width: parent.width - 48px; text <=> root.name; label: "组合名称"; placeholder: "输入组合名称（如：开黑、剪辑、办公）"; enabled: root.enabled && !root.busy; accepted => { if root.can-save { root.save(); } } }
-        SettingField { x: 24px; y: 47px; width: parent.width - 48px; text <=> root.aliases; label: "组合别名（可选）"; placeholder: "别名（可选，逗号分隔，如：kh, work）"; enabled: root.enabled && !root.busy; accepted => { if root.can-save { root.save(); } } }
-        source := Rectangle { x: 24px; y: 103px; width: (parent.width - 64px) / 2; height: max(0px, parent.height - self.y - 53px);
-            Text { x: 0px; y: 0px; text: "应用库"; font-size: 14px; font-weight: 600; color: Theme.fg; }
-            SettingField { x: 0px; y: 28px; width: parent.width; text <=> root.filter; label: "搜索要添加的应用"; placeholder: "搜索应用，拖到右侧"; enabled: root.enabled && !root.busy; }
-            if root.filter != "" && root.sources.length == 0: SettingHint {
-                x: 0px; y: 75px; width: parent.width; text: "没有匹配的应用。更换搜索词，或清空搜索以查看应用库。";
-            }
-            apps := ContentScroll { x: 0px; y: 75px; width: parent.width; height: parent.height - 75px; content-height: root.sources.length * 44px; enabled: root.enabled;
-                Rectangle { x: 0px; y: 0px; width: apps.visible-width; height: apps.content-height;
-                    for app[index] in root.sources: Rectangle { y: index * 44px; width: parent.width; height: 44px;
-                        Rectangle { width: parent.width; height: parent.height; background: touch.has-hover ? Theme.hover : transparent; border-radius: 6px; }
-                        LauncherIcon { x: 7px; y: 10px; width: Theme.group-icon-size; height: Theme.group-icon-size; item: app; }
-                        Text { x: 41px; y: 12px; width: parent.width - 95px; text: app.name; font-size: 13px; color: Theme.fg; overflow: elide; }
-                        touch := TouchArea {
-                            enabled: root.enabled && !root.busy;
-                            pointer-event(event) => {
-                                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-                                    root.dragging-id = app.id; root.dragging-name = app.name;
-                                    root.drag-x = source.x + self.mouse-x;
-                                    root.drag-y = 74px + source.y + apps.y + index * 44px + apps.content-y + self.mouse-y;
-                                }
-                                if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
-                                    if source.x + self.mouse-x >= target.x && source.x + self.mouse-x <= target.x + target.width
-                                        && apps.y + index * 44px + apps.content-y + self.mouse-y >= 0px
-                                        && apps.y + index * 44px + apps.content-y + self.mouse-y <= target.height {
-                                        root.add(app.id);
-                                    }
-                                    root.dragging-id = "";
-                                }
-                            }
-                            moved => { if self.pressed { root.drag-x = source.x + self.mouse-x; root.drag-y = 74px + source.y + apps.y + index * 44px + apps.content-y + self.mouse-y; } }
-                        }
-                        ActionButton { x: parent.width - 49px; y: (parent.height - self.height) / 2; width: 46px; height: 30px; text: "添加 " + app.name; icon-key: "plus"; enabled: root.enabled && !root.busy; activated => { root.add(app.id); } }
-                    }
-                }
-            }
-        }
-        target := Rectangle { x: parent.width / 2 + 8px; y: source.y; width: source.width; height: source.height;
-            border-radius: 8px; background: root.dragging-id != "" ? Theme.selected : Theme.field;
-            DashedBorder { width: parent.width; height: parent.height; color: Theme.accent-line; }
-            Text { x: 10px; y: 9px; text: "组合成员 · " + root.members.length; font-size: 14px; font-weight: 600; color: Theme.fg; }
-            if root.members.length == 0: ContentScroll {
-                x: 12px; y: 48px; width: parent.width - 24px; height: max(0px, parent.height - self.y - 12px);
-                content-height: guide.preferred-height; enabled: root.enabled;
-                guide := VerticalLayout {
-                    // Keep wrapping independent of whether the scrollbar is visible.
-                    x: 0px; y: 0px; width: parent.width - 12px; height: self.preferred-height; spacing: 14px;
-                    for step[index] in [
-                        "给组合起个名字，例如「开黑」",
-                        "点左侧 + 或拖入至少 2 个应用，例如游戏和语音软件",
-                        "保存后搜索「开黑」，一键启动组合"
-                    ]: HorizontalLayout {
-                        spacing: 8px;
-                        Text { width: 14px; text: index + 1; color: Theme.accent; font-size: 13px; font-weight: 600; }
-                        Text { text: step; color: Theme.fg; font-size: 13px; wrap: word-wrap; }
-                    }
-                    SettingHint { text: "小贴士：已运行的应用会自动跳过，部分游戏入口可指定实际运行程序。"; font-size: 11px; }
-                }
-            }
-            if root.members.length > 0: SettingHint { x: 10px; y: 34px; width: parent.width - 20px; font-size: 11px; text: root.members.length == 20 ? "已达 20 项上限" : "还能添加 " + (20 - root.members.length) + " 项，相同应用只保留一份"; }
-            members := ContentScroll { visible: root.members.length > 0; x: 7px; y: 77px; width: parent.width - 14px; height: parent.height - 84px; content-height: root.members.length * 71px; enabled: root.enabled;
-                Rectangle { x: 0px; y: 0px; width: members.visible-width; height: members.content-height;
-                    for member[index] in root.members: Rectangle { y: index * 71px; width: parent.width; height: 68px;
-                        Text { x: 4px; y: 3px; width: parent.width - 43px; text: member.name; font-size: 13px; color: Theme.fg; overflow: elide; }
-                        ActionButton { x: parent.width - 35px; y: 0px; width: 32px; height: 26px; text: "×"; flat: true; enabled: root.enabled && !root.busy; activated => { root.remove(member.id); } }
-                        Text { x: 4px; y: 28px; width: parent.width - 8px; text: member.status; font-size: 10px; color: Theme.muted; overflow: elide; }
-                        ActionButton { x: 4px; y: 44px; width: 100px; height: 23px; text: member.review ? "选择运行程序" : "修改运行检测"; text-size: 10px; flat: true; enabled: root.enabled && !root.busy; activated => { root.detect(member.id); } }
-                        if member.admin-supported || member.launch-as-admin: ActionButton {
-                            x: 110px; y: 44px; width: 106px; height: 23px;
-                            text: "以管理员身份启动"; text-size: 10px;
-                            accessible-label: "以管理员身份启动 " + member.name;
-                            checkable: true; checked: member.launch-as-admin;
-                            enabled: root.enabled && !root.busy && !root.run-busy;
-                            activated => { root.admin-launch-changed(member.id, !member.launch-as-admin); }
-                        }
-                    }
-                }
-            }
-        }
-        if root.can-return-to-picking: ActionButton { x: 24px; y: parent.height - 40px; width: 94px; height: 34px; text: "返回勾选"; enabled: root.enabled && !root.busy; activated => { root.return-to-picking(); } }
-        if root.members.length == 1: Text { x: root.can-return-to-picking ? 128px : 24px; y: parent.height - 30px; width: max(0px, parent.width - self.x - 254px); text: "从应用库添加至少两个应用后保存"; font-size: 11px; color: Theme.muted; overflow: elide; }
-        ActionButton { x: parent.width - 242px; y: parent.height - 40px; width: 100px; height: 34px; text: root.busy ? "处理中…" : "仅保存"; enabled: root.can-save; activated => { root.save(); } }
-        ActionButton { x: parent.width - 132px; y: parent.height - 40px; width: 108px; height: 34px; text: "保存并启动"; primary: true; enabled: root.can-save; activated => { root.save-and-run(); } }
+    picker := GroupPicker {
+        visible: root.mode == 1 && !root.naming; enabled: self.visible && root.ready;
+        x: 26px - root.progress * 14px; y: 73px; width: root.width - 52px; height: root.body-height;
+        opacity: 1 - root.progress * 0.6;
+        sources: root.sources; selected: root.selected; frequent: root.frequent;
+        filter <=> root.filter; composing: root.composing;
+        add(id) => { root.add(id); } remove(id) => { root.remove(id); }
+        next => { root.next(); } viewport-changed => { root.viewport-changed(); }
     }
-    if root.mode == 1: SettingHint { x: 24px; y: parent.height - 43px; width: parent.width - 48px; text: root.notice; font-size: 11px; }
-    if root.dragging-id != "": Rectangle { x: min(root.width - 170px, max(0px, root.drag-x + 8px)); y: min(root.height - 38px, max(0px, root.drag-y)); width: 160px; height: 32px; border-radius: 6px; background: Theme.selected; border-width: 1px; border-color: Theme.accent-line; Text { x: 8px; y: 7px; width: parent.width - 16px; text: root.dragging-name; color: Theme.fg; font-size: 12px; overflow: elide; } }
+    form := ContentScroll {
+        visible: root.mode == 1 && root.naming; enabled: self.visible && root.ready;
+        x: (root.width - root.form-width) / 2 + (1 - root.progress) * 14px; y: 73px;
+        width: root.form-width + 12px; height: root.body-height;
+        opacity: 0.4 + root.progress * 0.6;
+        content-height: root.member-top(root.members.length) + 6px;
+        Rectangle {
+            x: 0px; y: 0px; width: root.form-width; height: form.content-height;
+            for k in [0,1,2,3]: Rectangle {
+                visible: k < root.selected.length;
+                x: root.form-width / 2 + (k - (min(root.selected.length, 4) - 1) / 2) * (75px - 23px * root.progress) - 22px;
+                y: 15px; width: 44px; height: 44px; border-radius: 9px;
+                if k < root.selected.length && (k < 3 || root.selected.length == 4): LauncherIcon {
+                    width: 44px; height: 44px; item: root.selected[k];
+                }
+                if k == 3 && root.selected.length > 4: Text {
+                    text: "+" + (root.selected.length - 3); color: Theme.accent; font-size: 16px;
+                }
+            }
+            Text { y: 74px; width: parent.width; horizontal-alignment: center; text: "给组合起个名字"; font-weight: 600; font-size: 20px; color: Theme.fg; }
+            Text { x: 0px; y: 121px; text: "组合名称"; font-size: 14px; color: Theme.fg; }
+            Text { y: 121px; width: parent.width; horizontal-alignment: right; text: root.name-length + " / 32"; font-size: 13px; color: Theme.muted; }
+            name-field := SettingField {
+                x: 0px; y: 147px; width: parent.width; height: 43px; enabled: form.enabled;
+                text <=> root.name; label: "组合名称"; placeholder: "例如，开黑、专注工作";
+                accepted => { if root.can-save { root.save(); } }
+            }
+            Text {
+                x: 0px; y: 197px; width: parent.width; font-size: 13px; overflow: elide;
+                text: root.name == "" ? "保存后，搜索组合名称就能一起打开这些应用。"
+                    : root.validation != "" ? root.validation : "保存后，在 Velo 中搜索「" + root.name + "」即可启动。";
+                color: root.name != "" && root.validation != "" ? Theme.danger : Theme.muted;
+            }
+            ActionButton {
+                x: 0px; y: 217px; width: 120px; height: 30px; flat: true; text-size: 13px; label-color: Theme.accent;
+                text: root.aliases-open ? "收起搜索别名" : root.aliases == "" ? "添加搜索别名" : "编辑搜索别名";
+                icon-key: root.aliases-open ? "chevron" : "plus"; show-icon-label: true; enabled: form.enabled;
+                activated => { root.aliases-open = !root.aliases-open; if root.aliases-open { alias-field.focus(); } }
+            }
+            alias-slot := Rectangle {
+                x: 0px; y: 251px; width: parent.width; height: root.aliases-open ? 54px : 0px; clip: true;
+                animate height { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
+                alias-field := SettingField {
+                    x: 0px; y: 0px; width: parent.width; height: 41px; enabled: form.enabled && root.aliases-open;
+                    text <=> root.aliases; label: "搜索别名"; placeholder: "用逗号分隔，例如 kh, game";
+                    accepted => { if root.can-save { root.save(); } }
+                }
+            }
+            Rectangle { x: 0px; y: root.member-y - 46px; width: parent.width; height: 1px; background: Theme.border; }
+            Text { x: 0px; y: root.member-y - 30px; text: "组合成员   " + root.members.length; font-size: 15px; font-weight: 600; color: Theme.fg; }
+            ActionButton { x: parent.width - 78px; y: root.member-y - 37px; width: 78px; text: "修改成员"; flat: true;
+                label-color: Theme.accent; text-size: 13px; enabled: form.enabled; activated => { root.previous(); } }
+            for member[i] in root.members: Rectangle {
+                x: 0px; y: root.member-top(i); width: parent.width; height: root.expanded == i ? 126px : 48px;
+                if i < root.selected.length: LauncherIcon { x: 4px; y: 10px; width: 27px; height: 27px; item: root.selected[i]; }
+                Text { x: 43px; y: 13px; width: parent.width - 240px; text: member.name; color: Theme.fg; font-size: 14px; overflow: elide; }
+                if member.launch-as-admin: Text { x: parent.width - 188px; y: 15px; text: "管理员"; color: Theme.accent; font-size: 12px; }
+                if member.review: ActionButton {
+                    x: parent.width - 144px; y: 8px; width: 105px; text: "选择运行程序"; flat: true; text-size: 12px;
+                    enabled: form.enabled; activated => { root.detect(member.id); }
+                }
+                ActionButton {
+                    x: parent.width - 34px; y: 8px; width: 34px; flat: true; icon-key: "more"; checked: root.expanded == i;
+                    text: member.name + " 的启动设置"; enabled: form.enabled;
+                    activated => {
+                        root.expanded = root.expanded == i ? -1 : i;
+                        if root.expanded == i { form.ensure-visible(root.member-top(i), 126px); }
+                    }
+                }
+                if root.expanded == i: Rectangle {
+                    x: 0px; y: 48px; width: parent.width; height: 74px; background: Theme.surface; border-radius: 8px;
+                    Text { x: 12px; y: 7px; width: parent.width - 24px; text: member.status; font-size: 12px; color: Theme.muted; overflow: elide; }
+                    ActionButton { x: 12px; y: 32px; width: 116px; text: member.review ? "选择运行程序" : "修改运行检测";
+                        text-size: 12px; enabled: form.enabled; activated => { root.detect(member.id); } }
+                    if member.admin-supported || member.launch-as-admin: ActionButton {
+                        x: 140px; y: 32px; width: 160px; text: "以管理员身份启动"; text-size: 12px;
+                        checkable: true; checked: member.launch-as-admin; icon-key: member.launch-as-admin ? "check" : ""; show-icon-label: member.launch-as-admin;
+                        enabled: form.enabled; activated => { root.admin-launch-changed(member.id, !member.launch-as-admin); }
+                    }
+                }
+            }
+        }
+    }
+    if root.mode == 1 && root.notice != "": Text {
+        x: 26px; y: root.footer-y - 36px; width: root.width - 52px; text: root.notice; font-size: 12px; color: Theme.muted; overflow: elide;
+    }
+    if root.mode == 1: Rectangle {
+        x: 0px; y: root.footer-y; width: root.width; height: 70px;
+        Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+        if !root.naming: Text { x: 26px; y: 26px; font-size: 12px; color: Theme.muted;
+            text: "↑ ↓  选择　 Enter  勾选" + (root.members.length >= 2 && root.width >= 700px ? "　 Ctrl + Enter  下一步" : ""); }
+        if !root.naming: Text { x: parent.width - 289px; y: 25px; width: 133px; horizontal-alignment: right; font-size: 13px; color: Theme.muted;
+            text: root.members.length == 0 ? "尚未选择应用" : root.members.length == 1 ? "还需 1 个应用" : "已选 " + root.members.length + " 个应用"; }
+        if !root.naming: ActionButton {
+            x: parent.width - 140px; y: 16px; width: 114px; height: 38px; text: "下一步  →"; text-size: 14px;
+            enabled: root.ready && !root.composing && root.members.length >= 2; primary: self.enabled; opacity: self.enabled ? 1 : 0.55;
+            activated => { root.next(); }
+        }
+        if root.naming: ActionButton {
+            x: 21px; y: 16px; width: 130px; height: 38px; text: root.can-return-to-picking ? "返回勾选 · Esc" : "上一步 · Esc";
+            icon-key: "back"; show-icon-label: true; flat: true; text-size: 13px; enabled: root.ready; activated => { root.previous(); }
+        }
+        if root.naming: ActionButton {
+            x: parent.width - 255px; y: 16px; width: 118px; height: 38px; text: "保存并启动"; text-size: 14px;
+            enabled: root.can-save; opacity: self.enabled ? 1 : 0.55; activated => { root.save-and-run(); }
+        }
+        if root.naming: ActionButton {
+            x: parent.width - 127px; y: 16px; width: 101px; height: 38px; text: root.busy ? "处理中…" : "保存"; text-size: 14px;
+            enabled: root.can-save; primary: self.enabled; opacity: self.enabled ? 1 : 0.55; icon-key: "save"; show-icon-label: true;
+            activated => { root.save(); }
+        }
+    }
 }

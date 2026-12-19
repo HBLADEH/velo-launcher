@@ -97,6 +97,9 @@ export component SettingField inherits FocusScope {
     in property <bool> multiline: false;
     in property <bool> numeric: false;
     in property <bool> read-only: false;
+    in property <bool> search;
+    out property <bool> editing: edit.has-focus;
+    public function select-query() { edit.focus(); edit.select-all(); }
     out property <bool> has-preedit: edit.preedit-text != "";
     callback accepted();
     callback edited(string);
@@ -107,9 +110,10 @@ export component SettingField inherits FocusScope {
         background: Theme.field;
         animate border-color { duration: Theme.reduce-motion ? 0ms : 160ms; }
         TouchArea { enabled: root.enabled; clicked => { edit.focus(); } }
-        Text { x: 11px; y: 10px; text: root.text == "" ? root.placeholder : ""; color: Theme.muted; font-size: 13px; }
+        if root.search: Glyph { x: 11px; y: (parent.height - 18px) / 2; width: 18px; height: 18px; icon-key: "search"; colorize: Theme.muted; }
+        Text { x: root.search ? 37px : 11px; y: (parent.height - self.height) / 2; text: root.text == "" ? root.placeholder : ""; color: Theme.muted; font-size: 13px; }
         scroll := ContentScroll {
-            x: 11px; y: 10px; width: parent.width - 22px; height: parent.height - 20px;
+            x: root.search ? 37px : 11px; y: 10px; width: parent.width - self.x - (root.search ? 36px : 11px); height: parent.height - 20px;
             enabled: root.enabled; content-height: root.multiline ? max(self.height, edit.preferred-height) : self.height;
             edit := TextInput {
                 x: 0px; y: 0px; width: scroll.width; height: root.multiline ? max(scroll.height, self.preferred-height) : scroll.height;

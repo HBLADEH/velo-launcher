@@ -49,6 +49,11 @@ export component AppWindow inherits Window {
     public function group-icon-visible(history: bool, row: int, member: int) -> bool {
         return root.presented && root.groups-open && groups-panel.member-visible(history, row, member);
     }
+    in property <[LauncherItem]> group-selected;
+    in property <int> group-frequent;
+    pure callback group-validation(string, string) -> string;
+    pure callback group-name-length(string) -> int;
+    public function begin-group-editor(existing: bool) { groups-panel.begin(existing); }
     in property <[LauncherItem]> group-sources;
     in property <[GroupMemberRow]> group-members;
     in property <[GroupMemberRow]> group-results;
@@ -76,7 +81,7 @@ export component AppWindow inherits Window {
     callback group-detection-selected(string); callback group-picker-cancelled();
     callback group-activate(string, string, string);
     callback group-retry(); callback group-force(string); callback group-cancel();
-    callback group-filter-changed(); callback group-draft-changed();
+    callback group-filter-changed();
     callback group-return-to-picking();
     in property <[PreviewEntry]> preview-entries;
     in property <bool> import-busy: false;
@@ -225,7 +230,7 @@ export component AppWindow inherits Window {
     in property <bool> keep-open-on-blur: false;
     in property <bool> show-on-cursor-monitor: true;
     out property <bool> input-has-focus: launcher-header.input-has-focus;
-    out property <bool> has-preedit: launcher-header.has-preedit || alias-editor.has-preedit;
+    out property <bool> has-preedit: launcher-header.has-preedit || alias-editor.has-preedit || (root.groups-open && groups-panel.preedit);
     in property <bool> ctrl-numbers-visible;
     out property <bool> ctrl-numbers-eligible: root.file-active && root.native-focused
         && root.input-has-focus && root.input-text != "" && !root.is-home && !root.file-mode
@@ -338,6 +343,7 @@ export component AppWindow inherits Window {
         return group == 5 || group == 7 ? Theme.group-icon-size : group == 3 && root.grid-results ? Theme.grid-icon-size : Theme.app-icon-size;
     }
     public function icon-visible(group: int, index: int) -> bool {
+        if group == 8 { return root.presented && root.groups-open && groups-panel.selected-visible(index); }
         if group == 5 { return root.presented && root.groups-open && groups-panel.icon-visible(index); }
         if group == 4 { return root.presented && root.import-open && custom-panel.icon-visible(index); }
         if root.presented && root.layout-editing && group >= 0 && group < root.layout-icon-ranges.length {
@@ -362,11 +368,7 @@ export component AppWindow inherits Window {
     public function focus-and-select-query() {
         if launcher-header.interactive { launcher-header.focus-and-select-query(); }
     }
-    public function focus-group-name() {
-        if root.presented && root.groups-open && root.group-mode == 1 && !root.native-dialog-active {
-            groups-panel.focus-name();
-        }
-    }
+    out property <bool> group-name-focused: groups-panel.name-focused;
     public function restore-result-scroll(position: length) {
         // The input-text change handler may run after a new result model and its scroll position are set.
         root.keep-restored-scroll = true;
@@ -550,8 +552,6 @@ export component AppWindow inherits Window {
         root.icon-viewport-changed();
     }
     changed group-filter => { root.group-filter-changed(); }
-    changed group-name => { root.group-draft-changed(); }
-    changed group-aliases => { root.group-draft-changed(); }
     changed presented => { root.icon-viewport-changed(); }
     changed file-active => { root.file-presentation-changed(root.file-active); }
     changed search-only-home => { root.layout-changed(); }
@@ -816,6 +816,9 @@ export component AppWindow inherits Window {
             groups-panel := LaunchGroupsPanel {
                 width: parent.width; height: parent.height;
                 enabled: root.presented && root.groups-open && !root.native-dialog-active;
+                selected: root.group-selected; frequent: root.group-frequent;
+                validation: root.group-validation(root.group-name, root.group-aliases);
+                name-length: root.group-name-length(root.group-name);
                 groups: root.group-items; activity: root.group-activity; sources: root.group-sources; members: root.group-members;
                 name <=> root.group-name; aliases <=> root.group-aliases; filter <=> root.group-filter; mode <=> root.group-mode;
                 busy: root.group-busy; run-busy: root.group-run-busy; retryable: root.group-retryable; available: root.groups-available;
