@@ -1,0 +1,105 @@
+// Reuse the production controls. Only this example can leave the body unpainted.
+import { ContentScroll, LauncherItem, ResultRow, SurfaceBackground, Theme } from "../../ui/components.slint";
+import { LauncherFooter, LauncherHeader, LauncherHome, LauncherMetrics } from "../../ui/launcher-home.slint";
+export { LauncherItem } from "../../ui/components.slint";
+
+export global Demo {
+    in-out property <[LauncherItem]> pinned;
+    in-out property <[LauncherItem]> frequent;
+    in-out property <[LauncherItem]> tools;
+    in-out property <[LauncherItem]> results;
+    in-out property <string> query;
+    in-out property <string> selected;
+    in-out property <bool> home: true;
+    in-out property <bool> trace;
+    in-out property <bool> edit-marker;
+    in-out property <bool> presented <=> Theme.presented;
+    in-out property <bool> dark <=> Theme.dark;
+    callback edit(string);
+    in-out property <int> cursor: -1;
+    in-out property <int> sample-id;
+    callback drag();
+    callback toggle-theme();
+    callback sample(bool, float, float);
+}
+
+export component DemoLauncher inherits Rectangle {
+    in property <bool> material;
+    in property <bool> alternate;
+    in property <string> status;
+    private property <bool> shown: Demo.presented;
+    private property <string> query: Demo.query;
+    private property <length> body-height: root.height - header.height - LauncherMetrics.footer-height;
+    changed shown => { if self.shown { header.focus-input(); } else { parking.focus(); } }
+    changed query => { results.content-y = 0px; }
+    init => { if Demo.presented { header.focus-input(); } }
+    if !root.material: SurfaceBackground { width: parent.width; height: parent.height; }
+    parking := FocusScope { focus-on-click: false; focus-on-tab-navigation: false; }
+    header := LauncherHeader {
+        x: 0px; y: 0px; width: parent.width;
+        draggable: true; business-enabled: true;
+        input-text <=> Demo.query;
+        input-edited(text) => { Demo.edit(text); }
+        drag => { Demo.drag(); }
+        open-settings => { Demo.toggle-theme(); }
+    }
+    home := LauncherHome {
+        visible: Demo.home;
+        private property <float> entry: Demo.presented && Demo.home ? 1 : 0;
+        animate entry { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        opacity: self.entry;
+        x: 0px; y: header.height + (1 - self.entry) * 5px;
+        width: parent.width; height: root.body-height;
+        columns: LauncherMetrics.columns(root.width);
+        entered: Demo.presented && Demo.home;
+        pinned-items: Demo.pinned; frequent-items: Demo.frequent; system-items: Demo.tools;
+        selected-id: Demo.selected;
+        chosen(id) => { Demo.selected = id; header.focus-input(); }
+    }
+    results := ContentScroll {
+        reserve-scrollbar: true;
+        visible: !Demo.home && Demo.results.length > 0;
+        private property <float> entry: Demo.presented && !Demo.home ? 1 : 0;
+        animate entry { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        opacity: self.entry;
+        x: 0px; y: header.height + (1 - self.entry) * 5px;
+        width: parent.width; height: root.body-height;
+        content-height: Demo.results.length * 54px + 12px;
+        Rectangle {
+            x: 0px; y: 0px; width: results.visible-width; height: results.content-height;
+            for item[index] in Demo.results: ResultRow {
+                x: 12px; y: 6px + index * 54px; width: results.visible-width - 24px;
+                item: item; selected: Demo.selected == item.id; pinnable: false;
+                chosen(id) => { Demo.selected = id; header.focus-input(); }
+            }
+        }
+    }
+    if !Demo.home && Demo.results.length == 0: Text {
+        text: "没有匹配的应用"; color: Theme.muted; horizontal-alignment: center;
+    }
+    LauncherFooter {
+        x: 0px; y: parent.height - self.height; width: parent.width;
+        status: root.status + (Demo.home ? "   ·   10,000 个应用" : "   ·   " + Demo.results.length + " 个结果");
+        escape-label: Demo.home ? "退出" : "清空";
+        interactive: false;
+    }
+    // Two independent markers in the footer. The animated list and text field
+    // are sampled separately. Neither marker is present during manual use.
+    if Demo.trace: Rectangle {
+        x: 416px; y: 528px; width: 8px; height: 8px;
+        background: root.alternate ? #008060 : #0078d4;
+    }
+    if Demo.trace: Rectangle {
+        x: 416px; y: 500px; width: 8px; height: 8px;
+        background: Demo.edit-marker ? #cc5500 : #6655cc;
+    }
+    // A property edge lets the Rust probe query focus and animation state.
+    private property <int> sample-id: Demo.sample-id;
+    changed sample-id => {
+        Demo.sample(header.input-has-focus, Demo.home ? home.opacity : results.opacity, results.content-y / 1px);
+    }
+    private property <int> cursor: Demo.cursor;
+    changed cursor => {
+        if self.cursor >= 0 { results.ensure-visible(6px + self.cursor * 54px, 54px); }
+    }
+}
