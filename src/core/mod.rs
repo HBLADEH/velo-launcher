@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod config;
 pub mod data;
+pub mod direct_open;
 pub mod file_search;
 pub mod group_run;
 pub mod history;

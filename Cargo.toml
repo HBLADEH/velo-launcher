@@ -23,6 +23,7 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["arbitrary_precision"] }
 sha2 = { version = "=0.10.9", default-features = false }
 tempfile = "=3.27.0"
+url = { version = "=2.5.8", default-features = false }
 slint = { version = "=1.18.1", default-features = false, features = [
     "std",
     "compat-1-18",
