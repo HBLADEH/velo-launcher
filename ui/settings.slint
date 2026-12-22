@@ -6,7 +6,7 @@ import { WorkspaceEditorState, WorkspaceSettings } from "workspace-settings.slin
 export { LicenseEntry } from "settings-controls.slint";
 
 export struct SettingsDraft {
-    startup: bool, keep-open-on-blur: bool, show-on-cursor-monitor: bool, space: bool, prefer-existing-window: bool, maximum: string,
+    startup: bool, keep-open-on-blur: bool, show-on-cursor-monitor: bool, space: bool, copy-calculation-collapses: bool, prefer-existing-window: bool, maximum: string,
     fullscreen: bool, everything: bool, everything-executable: string,
     theme: int, layout: int, fuzzy: bool, weight: string,
     show-pinned-projects: bool, show-frequent-projects: bool, show-system-shortcuts: bool,
@@ -384,6 +384,12 @@ export component SettingsPanel inherits FocusScope {
                         title: "按空格打开所选应用";
                         detail: root.draft.space ? "空格会立即打开选中的应用。" : "空格用于输入搜索词，例如 Visual Studio。";
                         SettingSwitch { label: "按空格打开所选应用"; checked <=> root.draft.space; enabled: root.enabled; }
+                    }
+                    Divider {}
+                    SettingRow {
+                        title: "复制计算结果后收起";
+                        detail: root.draft.copy-calculation-collapses ? "复制成功后隐藏启动器。" : "复制成功后保留窗口，便于继续编辑。";
+                        SettingSwitch { label: "复制计算结果后收起"; checked <=> root.draft.copy-calculation-collapses; enabled: root.enabled; }
                     }
                     Divider {}
                     maximum-row := SettingRow {

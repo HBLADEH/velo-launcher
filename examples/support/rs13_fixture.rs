@@ -264,6 +264,7 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
         show_on_cursor_monitor: false,
         prefer_existing_window: false,
         space: true,
+        copy_calculation_collapses: false,
         maximum: "8".into(),
         fullscreen: false,
         everything: false,

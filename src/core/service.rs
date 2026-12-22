@@ -131,6 +131,15 @@ pub enum Event {
         locate: bool,
         result: std::result::Result<(), launch::Failure>,
     },
+    DirectProbed {
+        generation: u64,
+        target: DirectTarget,
+        result: std::result::Result<(), launch::Failure>,
+    },
+    DirectOpened {
+        generation: u64,
+        result: std::result::Result<(), launch::Failure>,
+    },
     FileUtility {
         kind: &'static str,
         success: bool,
@@ -246,11 +255,26 @@ enum Work {
         locate: bool,
         owner: isize,
     },
+    DirectOpen {
+        target: DirectTarget,
+        generation: u64,
+        owner: isize,
+    },
+    DirectProbe {
+        target: DirectTarget,
+        generation: u64,
+    },
     FileUtility {
         kind: &'static str,
         executable: String,
     },
     Manage(Manage),
+}
+
+#[derive(Clone, Debug)]
+pub enum DirectTarget {
+    Url(String),
+    Folder(String),
 }
 #[derive(Clone)]
 pub struct Options {
@@ -788,6 +812,43 @@ impl Runtime {
                                     result,
                                 });
                             }
+                            Work::DirectOpen {
+                                target,
+                                generation,
+                                owner,
+                            } => {
+                                let result = shell::Apartment::new()
+                                    .map_err(|_| launch::Failure::Shell)
+                                    .and_then(|_apartment| match target {
+                                        DirectTarget::Url(url) => {
+                                            launch::shell_open_url(&url, None)
+                                        }
+                                        DirectTarget::Folder(path) => {
+                                            if !launch::ordinary_directory(&path) {
+                                                Err(launch::Failure::Unavailable)
+                                            } else {
+                                                launch::shell_open_path(&path, owner, None)
+                                            }
+                                        }
+                                    });
+                                action_state.event(Event::DirectOpened { generation, result });
+                            }
+                            Work::DirectProbe { target, generation } => {
+                                let result = match &target {
+                                    DirectTarget::Url(_) => Ok(()),
+                                    DirectTarget::Folder(path)
+                                        if launch::ordinary_directory(path) =>
+                                    {
+                                        Ok(())
+                                    }
+                                    DirectTarget::Folder(_) => Err(launch::Failure::Unavailable),
+                                };
+                                action_state.event(Event::DirectProbed {
+                                    generation,
+                                    target,
+                                    result,
+                                });
+                            }
                             Work::FileUtility { kind, executable } => {
                                 let success = shell::Apartment::new().is_ok_and(|_apartment| {
                                     if kind == "start" {
@@ -930,6 +991,16 @@ impl Runtime {
             owner,
         })
     }
+    pub fn open_direct(&self, target: DirectTarget, generation: u64, owner: isize) -> bool {
+        self.group_work(Work::DirectOpen {
+            target,
+            generation,
+            owner,
+        })
+    }
+    pub fn probe_direct(&self, target: DirectTarget, generation: u64) -> bool {
+        self.group_work(Work::DirectProbe { target, generation })
+    }
     pub fn file_utility(&self, start: bool, executable: String) -> bool {
         self.group_work(Work::FileUtility {
             kind: if start { "start" } else { "site" },
@@ -957,6 +1028,8 @@ impl Runtime {
                     | Event::GroupDetection { .. }
                     | Event::GroupSaved { .. }
                     | Event::FileOpened { .. }
+                    | Event::DirectProbed { .. }
+                    | Event::DirectOpened { .. }
                     | Event::FileUtility { .. }
                     | Event::WorkspaceFinished { .. }
             ) || matches!(event, Event::GroupRun(report) if report.done)

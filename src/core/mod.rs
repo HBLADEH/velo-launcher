@@ -1,5 +1,6 @@
 //! Immutable business snapshots and synchronous background data operations.
 
+pub mod calculator;
 pub mod catalog;
 pub mod config;
 pub mod data;

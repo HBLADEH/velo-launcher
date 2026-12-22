@@ -12,14 +12,16 @@ use crate::platform::windows::{interaction, preferences, updater};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use velo_slint::core::calculator;
 use velo_slint::core::config::Config;
+use velo_slint::core::direct_open::{self, Classification};
 use velo_slint::core::group_run::Report;
 use velo_slint::core::launch::{self, APPS_FOLDER_PREFIX, Action};
 use velo_slint::core::model::AppItem;
 use velo_slint::core::search_aliases::{AliasError, SearchAliases};
 use velo_slint::core::service::{
-    AliasSaveError, Event, IconTarget, InstallProgress, LaunchIntent, LaunchOutcome, Manage,
-    Options, Runtime, Snapshot, StaleAlias, WorkspaceUserRequest,
+    AliasSaveError, DirectTarget, Event, IconTarget, InstallProgress, LaunchIntent, LaunchOutcome,
+    Manage, Options, Runtime, Snapshot, StaleAlias, WorkspaceUserRequest,
 };
 use velo_slint::core::system_tools::{Prompt as SystemPrompt, needs_confirmation};
 use velo_slint::core::update::DownloadProgress;
@@ -98,6 +100,8 @@ pub struct Controller {
     hotkey_override: bool,
     observer: Option<crate::measurement::Observer>,
     files: Rc<crate::file_search_ui::Controller>,
+    direct_generation: Cell<u64>,
+    direct_busy: Cell<bool>,
 }
 
 impl Controller {
@@ -191,6 +195,8 @@ impl Controller {
             runtime,
             telemetry_timer,
             files,
+            direct_generation: Cell::new(0),
+            direct_busy: Cell::new(false),
             snapshot: RefCell::new(None),
             choices: RefCell::default(),
             lengths: Cell::new([0; 3]),
@@ -237,6 +243,10 @@ impl Controller {
         let weak = Rc::downgrade(&controller);
         app.on_input_edited(move |_| {
             if let Some(controller) = weak.upgrade() {
+                controller
+                    .direct_generation
+                    .set(controller.direct_generation.get().wrapping_add(1));
+                controller.direct_busy.set(false);
                 if controller.group_run.borrow().is_some() {
                     controller.advance_group_view();
                 }
@@ -979,6 +989,52 @@ impl Controller {
                         }
                     }
                 }
+                Event::DirectProbed {
+                    generation,
+                    target,
+                    result,
+                } => {
+                    if generation != self.direct_generation.get() || !self.direct_busy.get() {
+                        continue;
+                    }
+                    match result {
+                        Ok(()) => {
+                            let Some(app_owner) = owner(&app) else {
+                                self.direct_busy.set(false);
+                                continue;
+                            };
+                            if !self
+                                .runtime
+                                .borrow()
+                                .open_direct(target, generation, app_owner)
+                            {
+                                self.direct_busy.set(false);
+                                app.set_selection_notice("正在打开其他操作，请稍后重试".into());
+                            }
+                        }
+                        Err(_) => {
+                            self.direct_busy.set(false);
+                            app.set_selection_notice(
+                                "目录不存在或不是本地普通目录，请检查后重试".into(),
+                            );
+                        }
+                    }
+                }
+                Event::DirectOpened { generation, result } => {
+                    if generation != self.direct_generation.get() {
+                        continue;
+                    }
+                    self.direct_busy.set(false);
+                    match result {
+                        Ok(()) => {
+                            app.invoke_clear_input();
+                            app.invoke_hide_requested();
+                        }
+                        Err(_) => app.set_selection_notice(
+                            "无法打开目标，请检查权限或默认浏览器后重试".into(),
+                        ),
+                    }
+                }
                 event @ (Event::FileSearch { .. }
                 | Event::FileOpened { .. }
                 | Event::FileUtility { .. }) => self.files.receive(event),
@@ -1273,6 +1329,60 @@ impl Controller {
         if app.get_alias_open() {
             return;
         }
+        if id == "direct:calculator" {
+            if self.direct_busy.replace(true) {
+                return;
+            }
+            let query = app.get_input_text().to_string();
+            match calculator::evaluate(&query) {
+                Ok(value) => {
+                    let copied =
+                        owner(&app).is_some_and(|hwnd| interaction::copy_text(hwnd, &value));
+                    app.set_selection_notice(
+                        if copied {
+                            format!("已复制 {value}")
+                        } else {
+                            "复制失败，请重试".into()
+                        }
+                        .into(),
+                    );
+                    if copied
+                        && self
+                            .snapshot
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|snapshot| snapshot.config.copy_calculation_collapses)
+                    {
+                        app.invoke_hide_requested();
+                    }
+                }
+                Err(error) => app.set_selection_notice(format!("计算失败：{error:?}").into()),
+            }
+            self.direct_busy.set(false);
+            return;
+        }
+        if id == "direct:url" || id == "direct:folder" {
+            if self.direct_busy.replace(true) {
+                return;
+            }
+            let query = app.get_input_text().to_string();
+            let target = if id == "direct:url" {
+                direct_open::web_address(&query).map(DirectTarget::Url)
+            } else {
+                direct_open::folder_path(&query).map(DirectTarget::Folder)
+            };
+            let Some(target) = target else {
+                self.direct_busy.set(false);
+                app.set_selection_notice("输入已变化，请重新确认".into());
+                return;
+            };
+            let generation = self.direct_generation.get();
+            if !self.runtime.borrow().probe_direct(target, generation) {
+                self.direct_busy.set(false);
+                app.set_selection_notice("正在打开其他操作，请稍后重试".into());
+            }
+            return;
+        }
         if self.picking.borrow().is_none() {
             self.choose(id, Action::Launch);
             return;
@@ -1315,6 +1425,11 @@ impl Controller {
         }
         let query = app.get_input_text();
         let picking = app.get_picking_members();
+        let direct_item = if !picking && !app.get_file_mode() {
+            direct_item(query.as_str())
+        } else {
+            None
+        };
         let show_members = picking && (app.get_picking_viewing() || normalize(&query).is_empty());
         let home = !picking && normalize(&query).is_empty();
         let editor = self.groups.borrow().clone();
@@ -1362,6 +1477,8 @@ impl Controller {
             }
             self.lengths.set(groups.each_ref().map(|group| group.len()));
             groups.into_iter().flatten().collect::<Vec<_>>()
+        } else if let Some(item) = direct_item {
+            vec![Arc::new(item)]
         } else {
             let Ok(results) = snapshot.catalog.search(
                 &query,
@@ -1416,6 +1533,9 @@ impl Controller {
         self.update_build_group(&app);
         if !preserve_selection {
             app.set_selection_notice("".into());
+        }
+        if !picking && !home && direct_open::classify_apps(&query) == Classification::Unsupported {
+            app.set_selection_notice("不支持此网址或路径格式，请修改后重试".into());
         }
         app.invoke_layout_changed();
         self.dirty.set(false);
@@ -1711,6 +1831,7 @@ impl Controller {
             keep_open_on_blur: c.keep_open_on_blur,
             show_on_cursor_monitor: c.show_on_cursor_monitor,
             space: c.space_launch,
+            copy_calculation_collapses: c.copy_calculation_collapses,
             prefer_existing_window: c.prefer_existing_window,
             maximum: c.max_results.to_string().into(),
             fullscreen: c.disable_hotkey_fullscreen,
@@ -1777,6 +1898,7 @@ impl Controller {
         config.keep_open_on_blur = draft.keep_open_on_blur;
         config.show_on_cursor_monitor = draft.show_on_cursor_monitor;
         config.space_launch = draft.space;
+        config.copy_calculation_collapses = draft.copy_calculation_collapses;
         config.prefer_existing_window = draft.prefer_existing_window;
         config.disable_hotkey_fullscreen = draft.fullscreen;
         config.theme = match draft.theme {
@@ -2494,6 +2616,42 @@ fn launcher_model(items: &[Arc<AppItem>]) -> ModelRc<LauncherItem> {
     launcher_model_with(items, |_, _| {})
 }
 
+fn direct_item(query: &str) -> Option<AppItem> {
+    if query.starts_with('=') {
+        let subtitle = match calculator::evaluate(query) {
+            Ok(value) => format!("{value} · 回车复制"),
+            Err(error) => format!("计算失败：{error:?}"),
+        };
+        return Some(AppItem {
+            id: "direct:calculator".into(),
+            name: "计算结果".into(),
+            path: query.into(),
+            description: subtitle,
+            source: "Direct".into(),
+            ..Default::default()
+        });
+    }
+    match direct_open::classify_apps(query) {
+        Classification::Url => Some(AppItem {
+            id: "direct:url".into(),
+            name: "用浏览器打开网址".into(),
+            path: query.into(),
+            description: direct_open::web_address(query).unwrap_or_default(),
+            source: "Direct".into(),
+            ..Default::default()
+        }),
+        Classification::FolderCandidate => Some(AppItem {
+            id: "direct:folder".into(),
+            name: "打开本地文件夹".into(),
+            path: query.into(),
+            description: "确认后检查本地目录".into(),
+            source: "Direct".into(),
+            ..Default::default()
+        }),
+        _ => None,
+    }
+}
+
 fn launcher_model_with(
     items: &[Arc<AppItem>],
     decorate: impl Fn(&AppItem, &mut LauncherItem),
@@ -2505,7 +2663,7 @@ fn launcher_model_with(
                 let mut row = LauncherItem {
                     id: item.id.as_str().into(),
                     name: item.name.as_str().into(),
-                    subtitle: if item.is_launch_group() {
+                    subtitle: if item.source == "Direct" || item.is_launch_group() {
                         item.description.as_str()
                     } else {
                         item.path.as_str()
