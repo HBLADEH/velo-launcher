@@ -1,0 +1,241 @@
+{
+  "schema": 1,
+  "scope": "optional_task_12_only",
+  "status": "proposed",
+  "cases": [
+    {
+      "id": "D01",
+      "check": "O1",
+      "context": "apps",
+      "input": "https://example.org/docs?q=Velo#FAQ",
+      "classification": "url",
+      "probe": "none",
+      "dispatch": "browser"
+    },
+    {
+      "id": "D02",
+      "check": "O1",
+      "context": "apps",
+      "input": "HTTPS://example.org/Aa/文档",
+      "classification": "url",
+      "probe": "none",
+      "dispatch": "browser"
+    },
+    {
+      "id": "D03",
+      "check": "O1",
+      "context": "apps",
+      "input": "http://example.org/",
+      "classification": "url",
+      "probe": "none",
+      "dispatch": "browser"
+    },
+    {
+      "id": "D04",
+      "check": "O1",
+      "context": "apps",
+      "input": "example.org",
+      "classification": "search",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D05",
+      "check": "O1",
+      "context": "apps",
+      "input": "录制",
+      "classification": "search",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D06",
+      "check": "O2",
+      "context": "apps",
+      "input": "D:\\剪辑 A\\素材",
+      "classification": "folder_candidate",
+      "probe": "local_directory",
+      "dispatch": "folder"
+    },
+    {
+      "id": "D07",
+      "check": "O2",
+      "context": "apps",
+      "input": "\"D:\\剪辑 A\\素材\"",
+      "classification": "folder_candidate",
+      "probe": "local_directory",
+      "dispatch": "folder"
+    },
+    {
+      "id": "D08",
+      "check": "O2",
+      "context": "apps",
+      "input": "C:\\",
+      "classification": "folder_candidate",
+      "probe": "local_directory",
+      "dispatch": "folder"
+    },
+    {
+      "id": "D09",
+      "check": "O2",
+      "context": "apps",
+      "input": "D:\\不存在",
+      "classification": "folder_candidate",
+      "probe": "missing",
+      "dispatch": "none"
+    },
+    {
+      "id": "D10",
+      "check": "O2",
+      "context": "apps",
+      "input": "D:\\演示\\note.txt",
+      "classification": "folder_candidate",
+      "probe": "file",
+      "dispatch": "none"
+    },
+    {
+      "id": "D11",
+      "check": "O2",
+      "context": "apps",
+      "input": "D:\\演示\\App.exe",
+      "classification": "folder_candidate",
+      "probe": "file",
+      "dispatch": "none"
+    },
+    {
+      "id": "D12",
+      "check": "O2",
+      "context": "apps",
+      "input": "D:\\演示\\App.lnk",
+      "classification": "folder_candidate",
+      "probe": "file",
+      "dispatch": "none"
+    },
+    {
+      "id": "D13",
+      "check": "O3",
+      "context": "apps",
+      "input": "Z:\\共享",
+      "classification": "folder_candidate",
+      "probe": "mapped_network_drive",
+      "dispatch": "none"
+    },
+    {
+      "id": "D14",
+      "check": "O3",
+      "context": "apps",
+      "input": "D:\\演示\\链接位置",
+      "classification": "folder_candidate",
+      "probe": "reparse_point",
+      "dispatch": "none"
+    },
+    {
+      "id": "D15",
+      "check": "O3",
+      "context": "apps",
+      "input": "\\\\example.invalid\\docs",
+      "classification": "unsupported",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D16",
+      "check": "O3",
+      "context": "apps",
+      "input": "\\\\?\\C:\\Data",
+      "classification": "unsupported",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D17",
+      "check": "O3",
+      "context": "apps",
+      "input": "file:///C:/Data",
+      "classification": "unsupported",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D18",
+      "check": "O3",
+      "context": "apps",
+      "input": "https://account@example.org/",
+      "classification": "unsupported",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D19",
+      "check": "O3",
+      "context": "apps",
+      "input": "https://",
+      "classification": "unsupported",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D20",
+      "check": "O3",
+      "context": "apps",
+      "input": "https://example.org/\nabc",
+      "classification": "unsupported",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D21",
+      "check": "O3",
+      "context": "apps",
+      "input": "https://example.org/a b",
+      "classification": "unsupported",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D22",
+      "check": "O4",
+      "context": "file_mode",
+      "input": "https://example.org",
+      "classification": "bypass",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D23",
+      "check": "O4",
+      "context": "group_picker",
+      "input": "C:\\Data",
+      "classification": "bypass",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D24",
+      "check": "O4",
+      "context": "ime",
+      "input": "C:\\Data",
+      "classification": "bypass",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D25",
+      "check": "O4",
+      "context": "dialog",
+      "input": "https://example.org",
+      "classification": "bypass",
+      "probe": "none",
+      "dispatch": "none"
+    },
+    {
+      "id": "D26",
+      "check": "O5",
+      "context": "everything_off",
+      "input": "https://example.org/docs?token=synthetic",
+      "classification": "url",
+      "probe": "none",
+      "dispatch": "browser"
+    }
+  ]
+}

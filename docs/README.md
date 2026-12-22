@@ -14,6 +14,7 @@
 
 ## 开发与贡献
 
+- [Velo v0.15 版本计划](plans/velo-v0.15/README.md)（评审稿）· [分阶段提示词与手动验收](plans/velo-v0.15/CODEX-PROMPTS.md) · [验收矩阵](plans/velo-v0.15/acceptance.md)
 - [贡献指南](../CONTRIBUTING.md)：Issue、Pull Request、验证与文档约定。
 - [开发说明](development.md)：工具链、构建、预览、测试、清理与打包。
 - [Rust 工程说明](rust-engineering.md)：模块职责、线程边界、生命周期、隔离与兼容数据。
