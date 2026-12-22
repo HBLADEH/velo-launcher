@@ -8,20 +8,33 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model, VecModel};
-use velo_slint::core::group_run::{Report, State};
+use velo_slint::core::group_run::{Report, Retry, State};
 use velo_slint::core::launch_groups::{
-    Collection, Detection, Draft, DraftTicket, Group, MAX_GROUPS, Member, RunningRule,
-    supports_admin_launch,
+    Collection, Detection, Draft, DraftTicket, Group, Leaf, MAX_GROUPS, Member, RunningRule,
+    Target, supports_admin_launch,
 };
 use velo_slint::core::model::AppItem;
 use velo_slint::core::normalize::normalize;
 use velo_slint::core::service::{AliasSaveError, GroupSave, Snapshot};
 
 use crate::{
-    AppWindow, Confirmation, GroupActivity, GroupCard, GroupMemberRow, LauncherItem, confirmations,
+    AppWindow, Confirmation, GroupActivity, GroupCard, GroupMemberRow, GroupTargets, LauncherItem,
+    confirmations,
 };
 
+#[path = "group_editor/targets.rs"]
+mod targets;
+
 const ACTIVITY_LIMIT: usize = 20;
+
+fn validation_message(error: &velo_slint::core::DataError) -> String {
+    if error.operation == "validate launch groups"
+        && let Some(source) = std::error::Error::source(error)
+    {
+        return source.to_string();
+    }
+    "请检查组合名称、引用或成员数量".into()
+}
 
 fn aliases(text: &str) -> impl Iterator<Item = &str> {
     text.split([',', '，'])
@@ -90,7 +103,8 @@ struct PendingSave {
     group: Group,
     intent: SaveIntent,
     presentation: u64,
-    publication: Option<(Arc<Collection>, Instant)>,
+    deadline: Instant,
+    publication: Option<Arc<Collection>>,
 }
 
 impl PendingSave {
@@ -100,8 +114,8 @@ impl PendingSave {
         visible: bool,
         now: Instant,
     ) -> Option<bool> {
-        let (published, deadline) = self.publication.as_ref()?;
-        if !visible || now >= *deadline {
+        let published = self.publication.as_ref()?;
+        if !visible || now >= self.deadline {
             return Some(false);
         }
         latest
@@ -112,13 +126,12 @@ impl PendingSave {
 }
 
 pub enum Command {
-    Save(u64, Group),
-    Delete(String),
+    Save(u64, Group, Arc<Collection>),
+    Delete(String, Arc<Collection>),
     Detection(DraftTicket, PathBuf),
     Run {
         id: String,
-        only: Vec<String>,
-        force: Option<String>,
+        retry: Option<Retry>,
     },
     Activate {
         run_id: u64,
@@ -132,8 +145,8 @@ pub enum Command {
 
 enum Confirm {
     Close,
-    Delete(String),
-    Force(String),
+    Delete(String, Arc<Collection>),
+    Force(u64, String, u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,15 +165,18 @@ pub struct Controller {
     confirmations: Rc<confirmations::Controller>,
     snapshot: RefCell<Option<Arc<Snapshot>>>,
     draft: RefCell<Draft>,
+    draft_base: RefCell<Option<Arc<Collection>>>,
     result_draft: Cell<Option<ResultDraft>>,
     submit: Box<dyn Fn(Command) -> bool>,
     foreground: fn(&AppWindow) -> bool,
     detection: RefCell<Option<PendingDetection>>,
+    folder_picker: Cell<Option<DraftTicket>>,
     pending_save: RefCell<Option<PendingSave>>,
     save_sequence: Cell<u64>,
     presentation: Cell<u64>,
     // Only the latest run can dispatch actions. Older rows are display snapshots.
     report: RefCell<Option<Report>>,
+    report_base: RefCell<std::sync::Weak<Collection>>,
     activity: Rc<VecModel<GroupActivity>>,
 }
 
@@ -176,17 +192,21 @@ impl Controller {
             confirmations,
             snapshot: RefCell::default(),
             draft: RefCell::default(),
+            draft_base: RefCell::default(),
             result_draft: Cell::default(),
             submit: Box::new(submit),
             foreground,
             detection: RefCell::default(),
+            folder_picker: Cell::default(),
             pending_save: RefCell::default(),
             save_sequence: Cell::default(),
             presentation: Cell::default(),
             report: RefCell::default(),
+            report_base: RefCell::default(),
             activity: Rc::new(VecModel::default()),
         });
         let weak = Rc::downgrade(&this);
+        this.connect_targets(app);
         app.set_group_activity(this.activity.clone().into());
         app.on_groups_requested(move || {
             if let Some(this) = weak.upgrade() {
@@ -264,23 +284,23 @@ impl Controller {
         let weak = Rc::downgrade(&this);
         app.on_group_delete(move |id| {
             if let Some(this) = weak.upgrade() {
-                let mut confirmation = confirmations::question(
-                    "删除启动组合？",
-                    "此操作会删除组合及其启动配置。应用文件和其他组合会保留。",
-                    "删除组合",
-                    "delete",
-                );
-                if let Some(group) = this.snapshot.borrow().as_ref().and_then(|snapshot| {
-                    snapshot
-                        .groups
-                        .groups
-                        .iter()
-                        .find(|group| group.id == id.as_str())
-                }) {
+                let Some(base) = this.snapshot.borrow().as_ref().map(|s| s.groups.clone()) else {
+                    return;
+                };
+                let preview = match base.deletion_preview(&id) {
+                    Ok(preview) => preview,
+                    Err(error) => {
+                        this.notice(&validation_message(&error));
+                        return;
+                    }
+                };
+                let mut confirmation =
+                    confirmations::question("删除启动组合？", preview, "删除组合", "delete");
+                if let Some(group) = base.find(&id) {
                     confirmation.subject = group.name.as_str().into();
                 }
                 confirmation.destructive = true;
-                this.ask(Confirm::Delete(id.into()), confirmation);
+                this.ask(Confirm::Delete(id.into(), base), confirmation);
             }
         });
         let weak = Rc::downgrade(&this);
@@ -297,13 +317,14 @@ impl Controller {
         });
         let weak = Rc::downgrade(&this);
         app.on_group_picker_cancelled(move || {
-            if let Some(this) = weak.upgrade()
-                && matches!(
+            if let Some(this) = weak.upgrade() {
+                this.folder_picker.take();
+                if matches!(
                     *this.detection.borrow(),
                     Some(PendingDetection::Choosing { .. })
-                )
-            {
-                this.detection.borrow_mut().take();
+                ) {
+                    this.detection.borrow_mut().take();
+                }
             }
         });
         let weak = Rc::downgrade(&this);
@@ -315,16 +336,20 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(&this);
-        app.on_group_retry(move || {
-            if let Some(this) = weak.upgrade() {
-                this.retry(None);
+        app.on_group_retry(move |run, token| {
+            if let Some(this) = weak.upgrade()
+                && let Ok(run) = run.parse()
+            {
+                this.retry(run, &token, None);
             }
         });
         let weak = Rc::downgrade(&this);
-        app.on_group_force(move |id| {
-            if let Some(this) = weak.upgrade() {
+        app.on_group_force(move |run, id| {
+            if let Some(this) = weak.upgrade()
+                && let Ok(run) = run.parse()
+            {
                 this.ask(
-                    Confirm::Force(id.into()),
+                    Confirm::Force(run, id.into(), this.presentation.get()),
                     confirmations::question(
                         "仍然打开应用？",
                         "无法确认该应用是否已运行。继续打开可能创建重复窗口。",
@@ -343,10 +368,11 @@ impl Controller {
         let weak = Rc::downgrade(&this);
         app.on_group_run(move |id| {
             if let Some(this) = weak.upgrade()
+                && this.draft.borrow().group().is_none()
+                && this.pending_save.borrow().is_none()
                 && !(this.submit)(Command::Run {
                     id: id.into(),
-                    only: Vec::new(),
-                    force: None,
+                    retry: None,
                 })
             {
                 this.notice("正在处理启动或保存，请稍候");
@@ -378,7 +404,14 @@ impl Controller {
                                 group
                                     .members
                                     .iter()
-                                    .map(|m| member_tile(&m.app_id, &m.display_name))
+                                    .map(|m| {
+                                        member_tile(
+                                            &m.app_id,
+                                            m.reference()
+                                                .and_then(|id| snapshot.groups.find(id))
+                                                .map_or(&m.display_name, |g| &g.name),
+                                        )
+                                    })
                                     .collect::<Vec<_>>(),
                             ))
                             .into(),
@@ -447,6 +480,8 @@ impl Controller {
             .ok_or("无法创建组合标识，请重试")?;
         let mut draft = self.draft.borrow_mut();
         // Preselection is a change from the empty baseline and needs confirmation.
+        self.draft_base
+            .replace(self.snapshot.borrow().as_ref().map(|s| s.groups.clone()));
         draft.open(Group {
             id,
             ..Group::default()
@@ -480,16 +515,17 @@ impl Controller {
         Ok(())
     }
 
-    pub fn edit_current_draft(&self) -> Result<(), &'static str> {
+    pub fn edit_current_draft(&self, naming: bool) -> Result<(), &'static str> {
         if self.result_draft.get() != Some(ResultDraft::Picking) {
             return Err("当前没有勾选中的组合草稿");
         }
-        if self.with_members(|members| members.len()) < 2 {
+        if self.with_members(|members| members.len()) < if naming { 2 } else { 1 } {
             return Err("请至少勾选两个应用");
         }
         let app = self.result_creation_available()?;
         self.result_draft.set(Some(ResultDraft::Editing));
         app.set_group_can_return_to_picking(true);
+        app.global::<GroupTargets>().set_start_naming(naming);
         app.set_group_mode(1);
         // Select the naming step before show_groups assigns keyboard focus.
         app.invoke_begin_group_editor(false);
@@ -504,6 +540,11 @@ impl Controller {
             return Err("当前组合草稿没有勾选页面");
         }
         let app = self.editing_app().ok_or("正在处理组合，请稍候")?;
+        if self.with_members(|members| members.iter().any(|m| !m.is_app()))
+            || app.global::<GroupTargets>().get_active()
+        {
+            return Err("混合成员请在编辑器内修改");
+        }
         self.result_draft.set(Some(ResultDraft::Picking));
         Self::hide_result_editor(&app);
         Ok(())
@@ -604,8 +645,11 @@ impl Controller {
             };
             group
         };
+        app.global::<GroupTargets>().set_start_naming(false);
         app.set_group_name(group.name.as_str().into());
         app.set_group_aliases(group.aliases.join("，").into());
+        self.draft_base
+            .replace(self.snapshot.borrow().as_ref().map(|s| s.groups.clone()));
         self.draft.borrow_mut().open(group);
         self.detection.borrow_mut().take();
         app.set_group_mode(1);
@@ -627,6 +671,10 @@ impl Controller {
             return;
         };
         let query = app.get_group_filter();
+        if app.global::<GroupTargets>().get_groups_tab() {
+            self.group_sources(&app, &snapshot.groups, &query);
+            return;
+        }
         let mut frequent = 0;
         let items: Vec<_> = if query.trim().is_empty() {
             let mut items: Vec<_> = snapshot
@@ -702,6 +750,12 @@ impl Controller {
                     .members
                     .iter()
                     .map(|member| {
+                        if !member.is_app() {
+                            return targets::row(
+                                member,
+                                snapshot.as_ref().map(|s| s.groups.as_ref()),
+                            );
+                        }
                         let item = snapshot.as_ref().and_then(|snapshot| {
                             snapshot
                                 .catalog
@@ -720,6 +774,7 @@ impl Controller {
                             id: member.app_id.as_str().into(),
                             name: member.display_name.as_str().into(),
                             status: status.into(),
+                            member_kind: "应用".into(),
                             review: item.is_some() && running_program.is_none(),
                             admin_supported: item.is_some_and(supports_admin_launch),
                             launch_as_admin: member.launch_as_admin,
@@ -729,11 +784,27 @@ impl Controller {
                     .collect()
             })
             .unwrap_or_default();
+        if let (Some(group), Some(snapshot)) = (draft.group(), snapshot.as_ref()) {
+            targets::summary(&app, &snapshot.groups, group);
+        }
         drop(snapshot);
         drop(draft);
         let selected = rows
             .iter()
-            .map(|row| member_tile(&row.id, &row.name))
+            .map(|row| {
+                let mut tile = member_tile(&row.id, &row.name);
+                tile.subtitle = row.member_kind.clone();
+                if row.member_kind != "应用" {
+                    tile.fallback = row
+                        .member_kind
+                        .chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_string()
+                        .into();
+                }
+                tile
+            })
             .collect::<Vec<_>>();
         app.set_group_selected(Rc::new(VecModel::from(selected)).into());
         app.set_group_members(Rc::new(VecModel::from(rows)).into());
@@ -768,6 +839,7 @@ impl Controller {
         if self.draft.borrow_mut().set_launch_as_admin(id, enabled) {
             row.launch_as_admin = enabled;
             rows.set_row_data(index, row);
+            self.refresh_summary(&app);
             self.notice("启动权限已修改，保存组合后生效");
         }
     }
@@ -793,7 +865,7 @@ impl Controller {
         if merged.duplicate > 0 {
             Err("此应用已经在组合中")
         } else if merged.overflow > 0 {
-            Err("每个组合最多 20 个应用")
+            Err("每个组合最多 20 项")
         } else if merged.stale {
             Err("组合草稿已关闭，请重新打开")
         } else {
@@ -817,7 +889,14 @@ impl Controller {
     }
 
     fn add(&self, id: &str) {
-        if self.editing_app().is_none() {
+        let Some(app) = self.editing_app() else {
+            return;
+        };
+        if app.global::<GroupTargets>().get_active() {
+            return;
+        }
+        if app.global::<GroupTargets>().get_groups_tab() {
+            self.toggle_group(id, true);
             return;
         }
         let message = match self.add_member(id) {
@@ -831,7 +910,14 @@ impl Controller {
     }
 
     fn remove(&self, id: &str) {
-        if self.editing_app().is_some() {
+        if let Some(app) = self.editing_app() {
+            if app.global::<GroupTargets>().get_active() {
+                return;
+            }
+            if app.global::<GroupTargets>().get_groups_tab() {
+                self.toggle_group(id, false);
+                return;
+            }
             self.draft.borrow_mut().remove(id);
             self.update_selection(id, false);
             self.notice("");
@@ -842,7 +928,11 @@ impl Controller {
         let Some(app) = self.editing_app() else {
             return;
         };
-        if !self.with_members(|members| members.iter().any(|member| member.app_id == id)) {
+        if !self.with_members(|members| {
+            members
+                .iter()
+                .any(|member| member.is_app() && member.app_id == id)
+        }) {
             return;
         }
         let ticket = self.draft.borrow().ticket();
@@ -930,6 +1020,14 @@ impl Controller {
         let Some(app) = self.editing_app() else {
             return;
         };
+        if app.global::<GroupTargets>().get_active()
+            || app.get_confirmation_open()
+            || !app.get_presented()
+            || app.get_has_preedit()
+            || app.get_native_composing()
+        {
+            return;
+        }
         let Some(group) = self.edited_group() else {
             return;
         };
@@ -944,7 +1042,8 @@ impl Controller {
         let unavailable = {
             let draft = self.draft.borrow();
             group.members.iter().find(|member| {
-                draft.is_new_member(&member.app_id)
+                member.is_app()
+                    && draft.is_new_member(&member.app_id)
                     && snapshot.catalog.group_candidate(&member.app_id).is_none()
             })
         };
@@ -955,8 +1054,17 @@ impl Controller {
             ));
             return;
         }
-        if snapshot.groups.with_group(group.clone()).is_err() {
-            self.notice("请检查名称、别名是否重复，以及成员数量（2–20 个）");
+        let Some(base) = self
+            .draft_base
+            .borrow()
+            .clone()
+            .filter(|base| Arc::ptr_eq(base, &snapshot.groups))
+        else {
+            self.notice("组合已变化，请重新打开编辑");
+            return;
+        };
+        if let Err(error) = snapshot.groups.with_group(group.clone()) {
+            self.notice(&validation_message(&error));
             return;
         }
         let request_id = self.save_sequence.get().wrapping_add(1);
@@ -968,10 +1076,11 @@ impl Controller {
             group: group.clone(),
             intent,
             presentation: self.presentation.get(),
+            deadline: Instant::now() + SAVE_SNAPSHOT_TIMEOUT,
             publication: None,
         }));
         app.set_group_busy(true);
-        if !(self.submit)(Command::Save(request_id, group)) {
+        if !(self.submit)(Command::Save(request_id, group, base)) {
             self.pending_save.take();
             app.set_group_busy(false);
             self.notice("其他操作正在进行，请稍后保存");
@@ -981,6 +1090,13 @@ impl Controller {
     pub fn interaction_left(&self) {
         self.presentation
             .set(self.presentation.get().wrapping_add(1));
+        if self
+            .app
+            .upgrade()
+            .is_some_and(|app| !app.get_native_dialog_active())
+        {
+            self.folder_picker.take();
+        }
         self.check_saved_snapshot();
     }
 
@@ -999,7 +1115,7 @@ impl Controller {
         let mut pending = pending;
         match result {
             Ok(GroupSave::Published(groups)) if pending.intent == SaveIntent::SaveAndRun => {
-                pending.publication = Some((groups, Instant::now() + SAVE_SNAPSHOT_TIMEOUT));
+                pending.publication = Some(groups);
                 self.pending_save.replace(Some(pending));
                 self.check_saved_snapshot();
                 self.schedule_save_timeout(request_id);
@@ -1021,6 +1137,7 @@ impl Controller {
                     return;
                 }
                 let message = match error.operation {
+                    "stale launch group" => "组合已变化，请重新打开编辑",
                     "validate launch group member" => "应用入口已失效，请移除后重新添加",
                     "validate launch groups" | "validate launch group" => {
                         "请检查名称、别名是否重复，以及成员数量（2–20 个）"
@@ -1038,7 +1155,7 @@ impl Controller {
         let deadline = pending
             .as_ref()
             .filter(|pending| pending.request_id == request_id)
-            .and_then(|pending| pending.publication.as_ref().map(|(_, deadline)| *deadline));
+            .and_then(|pending| pending.publication.as_ref().map(|_| pending.deadline));
         drop(pending);
         let Some(deadline) = deadline else { return };
         let weak = Rc::downgrade(self);
@@ -1101,8 +1218,7 @@ impl Controller {
         if run
             && (self.submit)(Command::Run {
                 id: pending.group.id,
-                only: Vec::new(),
-                force: None,
+                retry: None,
             })
         {
             return;
@@ -1131,6 +1247,10 @@ impl Controller {
             return;
         }
         if app.get_group_mode() == 1 {
+            if app.global::<GroupTargets>().get_active() {
+                self.close_target(&app);
+                return;
+            }
             if self.result_draft.get() == Some(ResultDraft::Editing) {
                 let weak = Rc::downgrade(self);
                 self.request_discard_result(move || {
@@ -1178,12 +1298,16 @@ impl Controller {
                 self.draft.borrow_mut().close();
                 app.set_group_mode(0);
             }
-            Confirm::Delete(id) => {
-                if (self.submit)(Command::Delete(id)) {
+            Confirm::Delete(id, base) => {
+                if (self.submit)(Command::Delete(id, base)) {
                     app.set_group_busy(true);
                 }
             }
-            Confirm::Force(id) => self.retry(Some(id)),
+            Confirm::Force(run, id, view) => {
+                if self.presentation.get() == view {
+                    self.retry(run, "", Some(id));
+                }
+            }
         }
     }
 
@@ -1192,6 +1316,15 @@ impl Controller {
             old.run_id > report.run_id || (old.run_id == report.run_id && old.done)
         }) {
             return;
+        }
+        if self
+            .report
+            .borrow()
+            .as_ref()
+            .is_none_or(|old| old.run_id != report.run_id)
+            && let Some(snapshot) = self.snapshot.borrow().as_ref()
+        {
+            self.report_base.replace(Arc::downgrade(&snapshot.groups));
         }
         if let Some(app) = self.app.upgrade() {
             app.set_group_run_busy(!report.done);
@@ -1212,13 +1345,22 @@ impl Controller {
         let group = snapshot
             .as_ref()
             .and_then(|s| s.groups.groups.iter().find(|g| g.id == report.group_id));
+        let same_collection = snapshot
+            .as_ref()
+            .is_some_and(|s| self.report_base.borrow().ptr_eq(&Arc::downgrade(&s.groups)));
+        let plan = snapshot
+            .as_ref()
+            .filter(|_| same_collection && report.done)
+            .and_then(|s| group.and_then(|g| s.groups.expand(g).ok()))
+            .unwrap_or_default();
+        let available = |entry: &velo_slint::core::group_run::Entry| {
+            plan.iter().any(|leaf| leaf.entry_id() == entry.id)
+        };
         let retryable = report.done
-            && group.is_some_and(|g| {
-                report
-                    .entries
-                    .iter()
-                    .any(|e| e.state.retryable() && g.members.iter().any(|m| m.app_id == e.app_id))
-            });
+            && report
+                .entries
+                .iter()
+                .any(|e| e.state.retryable() && available(e));
         app.set_group_retryable(retryable);
         app.set_group_results(
             Rc::new(VecModel::from(
@@ -1228,9 +1370,13 @@ impl Controller {
                     .map(|entry| {
                         let can_switch = report.done
                             && entry.state == State::AlreadyRunning
-                            && snapshot.as_ref().is_some_and(|s| {
-                                s.switch_member(&report.group_id, &entry.app_id).is_some()
-                            });
+                            && entry
+                                .id
+                                .app_id()
+                                .and_then(|id| snapshot.as_ref()?.switch_target(&plan, id))
+                                .is_some();
+                        let plain_submission =
+                            entry.state == State::Submitted && entry.id.app_id().is_none();
                         GroupMemberRow {
                             switch_run: if can_switch {
                                 report.run_id.to_string().into()
@@ -1238,7 +1384,16 @@ impl Controller {
                                 Default::default()
                             },
                             switch_group: report.group_id.as_str().into(),
-                            id: entry.app_id.as_str().into(),
+                            id: entry.id.app_id().unwrap_or_default().into(),
+                            retry_token: if report.done
+                                && entry.state.retryable()
+                                && available(entry)
+                            {
+                                entry.id.token().into()
+                            } else {
+                                Default::default()
+                            },
+                            member_kind: entry.id.label().into(),
                             name: entry.name.as_str().into(),
                             status: format!(
                                 "{}{}{}",
@@ -1247,8 +1402,16 @@ impl Controller {
                                 entry.message
                             )
                             .into(),
-                            detail: entry.message.into(),
-                            label: entry.state.label().into(),
+                            detail: if plain_submission {
+                                Default::default()
+                            } else {
+                                entry.message.into()
+                            },
+                            label: if plain_submission {
+                                entry.message.into()
+                            } else {
+                                entry.state.label().into()
+                            },
                             tone: match entry.state {
                                 State::Submitted => "sent",
                                 State::AlreadyRunning => "running",
@@ -1261,9 +1424,8 @@ impl Controller {
                             .into(),
                             review: report.done
                                 && entry.state == State::NeedsReview
-                                && group.is_some_and(|g| {
-                                    g.members.iter().any(|m| m.app_id == entry.app_id)
-                                }),
+                                && entry.id.app_id().is_some()
+                                && available(entry),
                             ..GroupMemberRow::default()
                         }
                     })
@@ -1286,7 +1448,7 @@ impl Controller {
                 report
                     .entries
                     .iter()
-                    .map(|e| member_tile(&e.app_id, &e.name))
+                    .map(|e| member_tile(e.id.app_id().unwrap_or_default(), &e.name))
                     .collect::<Vec<_>>(),
             ))
             .into(),
@@ -1302,6 +1464,8 @@ impl Controller {
             "使用次数保存失败，请检查数据目录权限"
         } else if group.is_none() {
             "组合已不可用，保留本次记录"
+        } else if !same_collection || report.entries.is_empty() {
+            "记录已失效，请重新运行组合"
         } else if !report.done {
             "正在检查应用的运行状态"
         } else if row.warning {
@@ -1340,15 +1504,21 @@ impl Controller {
                 report.done
                     && report.run_id == run_id
                     && report.group_id == group_id
-                    && report
-                        .entries
-                        .iter()
-                        .any(|entry| entry.app_id == id && entry.state == State::AlreadyRunning)
+                    && report.entries.iter().any(|entry| {
+                        entry.id.app_id() == Some(id) && entry.state == State::AlreadyRunning
+                    })
             })
         {
             return;
         }
         let item = self.snapshot.borrow().as_ref().and_then(|snapshot| {
+            if !self
+                .report_base
+                .borrow()
+                .ptr_eq(&Arc::downgrade(&snapshot.groups))
+            {
+                return None;
+            }
             snapshot.switch_member(group_id, id)?;
             snapshot.catalog.item(id).cloned()
         });
@@ -1366,36 +1536,55 @@ impl Controller {
         }
     }
 
-    fn retry(&self, force: Option<String>) {
+    fn retry(&self, run_id: u64, token: &str, force: Option<String>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if !app.get_groups_open()
+            || app.get_group_mode() != 2
+            || app.get_group_run_busy()
+            || app.get_native_dialog_active()
+            || app.get_confirmation_open()
+            || !(self.foreground)(&app)
+        {
+            return;
+        }
         let Some(report) = self.report.borrow().clone() else {
             return;
         };
-        if !report.done {
-            return;
-        }
         let mut only = report.retry_ids();
         only.retain(|id| {
-            self.snapshot.borrow().as_ref().is_some_and(|s| {
-                s.groups
-                    .groups
-                    .iter()
-                    .any(|g| g.id == report.group_id && g.members.iter().any(|m| m.app_id == *id))
-            }) && force.as_ref().is_none_or(|forced| {
-                forced == id
-                    && report
-                        .entries
-                        .iter()
-                        .any(|e| e.app_id == *id && e.state == State::NeedsReview)
-            })
+            (token.is_empty() || id.token() == token)
+                && force.as_deref().is_none_or(|app| id.app_id() == Some(app))
         });
-        if only.is_empty() {
+        let retry = Retry {
+            run_id,
+            only,
+            force,
+        };
+        let valid = self
+            .snapshot
+            .borrow()
+            .as_ref()
+            .filter(|s| self.report_base.borrow().ptr_eq(&Arc::downgrade(&s.groups)))
+            .and_then(|s| {
+                s.groups
+                    .find(&report.group_id)
+                    .and_then(|g| s.groups.expand(g).ok())
+            })
+            .is_some_and(|plan| {
+                retry
+                    .only
+                    .iter()
+                    .all(|id| plan.iter().any(|leaf| leaf.entry_id() == *id))
+            });
+        if !valid || !report.accepts(&report.group_id, &retry) {
             self.notice("组合成员已变化，请从启动列表重新启动");
             return;
         }
         if !(self.submit)(Command::Run {
             id: report.group_id,
-            only,
-            force,
+            retry: Some(retry),
         }) {
             self.notice("当前还有操作正在进行，请稍后重试");
         }
@@ -1446,10 +1635,11 @@ mod tests {
             group,
             intent: SaveIntent::SaveAndRun,
             presentation: 1,
+            deadline,
             publication: None,
         };
         assert_eq!(pending.ready_to_run(Some(&published), true, start), None);
-        pending.publication = Some((published.clone(), deadline));
+        pending.publication = Some(published.clone());
         assert_eq!(pending.ready_to_run(Some(&old), true, start), None);
         assert_eq!(
             pending.ready_to_run(Some(&published), true, start),

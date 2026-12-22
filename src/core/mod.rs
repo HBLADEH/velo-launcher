@@ -79,6 +79,11 @@ pub trait JsonDocument: Serialize + DeserializeOwned + Clone + Send + Sync + 'st
     fn normalize(value: &mut Value) -> Result<()>;
     fn validate(&self) -> Result<()>;
 
+    /// Runs inside the store writer lock, before atomic replacement.
+    fn before_commit(&self, _path: &std::path::Path, _current: &Self) -> Result<()> {
+        Ok(())
+    }
+
     fn decode(bytes: &[u8]) -> Result<Self> {
         let mut value =
             serde_json::from_slice(bytes).map_err(|e| DataError::new("decode JSON", e))?;

@@ -3,6 +3,7 @@ export { WorkspaceTile, WorkspaceWindow } from "workspace.slint";
 export { UpdateWindow } from "update.slint";
 export { FileEntry } from "file-search.slint";
 import { CustomPanel } from "custom.slint";
+export { GroupTargets } from "group-targets.slint";
 import { LaunchGroupsPanel } from "launch-groups.slint";
 import { GroupCard, GroupActivity, GroupMemberRow } from "group-overview.slint";
 export { GroupCard, GroupActivity, GroupMemberRow } from "group-overview.slint";
@@ -80,7 +81,7 @@ export component AppWindow inherits Window {
     callback group-admin-launch-changed(string, bool);
     callback group-detection-selected(string); callback group-picker-cancelled();
     callback group-activate(string, string, string);
-    callback group-retry(); callback group-force(string); callback group-cancel();
+    callback group-retry(string, string); callback group-force(string, string); callback group-cancel();
     callback group-filter-changed();
     callback group-return-to-picking();
     in property <[PreviewEntry]> preview-entries;
@@ -204,7 +205,7 @@ export component AppWindow inherits Window {
     callback build-group();
     callback picking-toggle-view();
     callback picking-cancel();
-    callback picking-next();
+    callback picking-next(); callback picking-continue();
     callback picking-escape();
     in-out property <string> input-text;
     // Hover stays local to each TouchArea. Only explicit actions change the keyboard target.
@@ -784,7 +785,7 @@ export component AppWindow inherits Window {
             build-group => { root.build-group(); }
             picking-toggle-view => { root.picking-toggle-view(); }
             picking-cancel => { root.picking-cancel(); }
-            picking-next => { root.picking-next(); }
+            picking-next => { root.picking-next(); } picking-continue => { root.picking-continue(); }
         }
 
         PageTransition {
@@ -830,7 +831,7 @@ export component AppWindow inherits Window {
                 composing: root.native-composing || root.has-preedit;
                 notice: root.group-notice; feedback: root.group-feedback;
                 can-return-to-picking: root.group-can-return-to-picking;
-                return-to-picking => { root.group-return-to-picking(); }
+                return-to-picking => { root.group-return-to-picking(); } tab-changed => { root.group-filter-changed(); }
                 pin-busy: root.management-busy;
                 pin-toggled(id) => { root.item-pin-toggled(id); }
                 close => { root.group-close(); } create => { root.group-new(); } edit(id) => { root.group-edit(id); } remove-group(id) => { root.group-delete(id); }
@@ -841,7 +842,7 @@ export component AppWindow inherits Window {
                 admin-launch-changed(id, enabled) => { root.group-admin-launch-changed(id, enabled); }
                 viewport-changed => { root.icon-viewport-changed(); }
                 activate-member(run, group, id) => { root.group-activate(run, group, id); }
-                retry => { root.group-retry(); } force(id) => { root.group-force(id); } cancel => { root.group-cancel(); }
+                retry(run, token) => { root.group-retry(run, token); } force(run, id) => { root.group-force(run, id); } cancel => { root.group-cancel(); }
                 drag => { root.drag-requested(); }
             }
         }

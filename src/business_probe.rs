@@ -519,7 +519,9 @@ impl Controller {
                 )?;
                 self.stage.set(10);
             }
-            10 => {
+            // The menu completes on a later event-loop turn. A busy desktop
+            // can deliver the next probe tick before its deferred close.
+            10 if !app.get_native_dialog_active() => {
                 self.assert(
                     app.get_picking_members()
                         && app.get_picking_count() == 1
@@ -1107,6 +1109,160 @@ impl Controller {
                         && self.group_count(&self.fixture_id(1)?) == 1
                         && self.group_count(&self.run_id.borrow()) == 4,
                     "switch_original_submits_once_and_learns_once",
+                )?;
+                app.invoke_desktop_event(desktop::Event::Open as i32);
+                self.stage.set(41);
+            }
+            41 if app.get_input_has_focus() && app.get_native_focused() => {
+                Self::query(app, "G2a Code");
+                app.invoke_build_group();
+                app.invoke_picking_continue();
+                self.assert(
+                    app.get_group_members().row_count() == 1 && !app.get_group_name_focused(),
+                    "single_app_continues_in_full_picker",
+                )?;
+                let ui = app.global::<crate::GroupTargets>();
+                ui.invoke_open(false, -1);
+                ui.set_value(r"D:\取消".into());
+                ui.invoke_cancel();
+                app.invoke_group_close();
+                app.invoke_confirmation_answered(true);
+                self.assert(
+                    !app.get_groups_open()
+                        && app.get_input_text() == "G2a Code"
+                        && !app.get_picking_members(),
+                    "discard_restores_single_app_search",
+                )?;
+                app.invoke_show_groups(true);
+                app.invoke_group_new();
+                self.stage.set(42);
+            }
+            42 => {
+                let ui = app.global::<crate::GroupTargets>();
+                app.set_dark_theme(false);
+                let base = self.group_id(GROUP).ok_or("missing saved office")?;
+                ui.set_groups_tab(true);
+                app.invoke_group_filter_changed();
+                app.invoke_group_add(base.into());
+                ui.set_groups_tab(false);
+                app.set_group_filter("G2a Code".into());
+                app.invoke_group_filter_changed();
+                let code = app
+                    .get_group_sources()
+                    .row_data(0)
+                    .ok_or("missing third fixture")?;
+                app.invoke_group_add(code.id);
+                ui.invoke_open(false, -1);
+                ui.set_value(r"D:\项目 目录".into());
+                ui.invoke_accept();
+                ui.invoke_open(true, -1);
+                ui.set_value("https://example.org/docs".into());
+                ui.invoke_accept();
+                self.assert(
+                    ui.get_count() == 5
+                        && app.get_group_members().row_count() == 4
+                        && ui.get_notes().contains("回退"),
+                    "mixed_four_direct_five_merged_upgrade_notice",
+                )?;
+                self.stage.set(43);
+            }
+            43 => {
+                self.picture(app, "business-mixed-picker.png")?;
+                crate::interaction_probe::click(
+                    app,
+                    app.get_viewport_width() - 82.0,
+                    app.get_viewport_height() - 35.0,
+                );
+                app.set_group_name("写代码".into());
+                app.set_dark_theme(true);
+                self.stage.set(44);
+            }
+            44 => {
+                self.assert(app.get_group_name_focused(), "mixed_naming_after_next")?;
+                self.picture(app, "business-mixed-name.png")?;
+                Self::press(app, Key::Return);
+                self.assert(app.get_group_busy(), "mixed_save_only_submitted")?;
+                self.stage.set(45);
+            }
+            45 if !app.get_group_busy() => {
+                let id = self.group_id("写代码").ok_or("missing mixed group")?;
+                let groups =
+                    storage::read::<Collection>(&self.directory.join("launch-groups.json"))
+                        .map_err(|_| "mixed disk read")?;
+                self.assert(
+                    groups.version == 2
+                        && groups.plan(&id).is_ok_and(|v| v.len() == 5)
+                        && self.group_count(&id) == 0
+                        && self.member_starts()? == [2, 2],
+                    "mixed_editor_committed_no_run",
+                )?;
+                app.invoke_show_groups(false);
+                Self::query(app, "写代码");
+                self.assert(app.get_selected_id() == id, "mixed_search_after_save")?;
+                app.invoke_show_groups(true);
+                app.invoke_group_edit(id.as_str().into());
+                let ui = app.global::<crate::GroupTargets>();
+                ui.invoke_open(true, 3);
+                self.assert(
+                    ui.get_value() == "https://example.org/docs",
+                    "mixed_existing_full_url",
+                )?;
+                ui.set_value("https://example.org/next".into());
+                ui.invoke_accept();
+                app.invoke_group_save();
+                self.stage.set(46);
+            }
+            46 if !app.get_group_busy() => {
+                let base = self.group_id(GROUP).ok_or("missing base")?;
+                app.invoke_group_edit(base.as_str().into());
+                let ui = app.global::<crate::GroupTargets>();
+                self.assert(ui.get_notes().contains("写代码"), "mixed_parent_impact")?;
+                let first = self.fixture_id(0)?;
+                app.invoke_group_admin_launch_changed(first.as_str().into(), true);
+                self.assert(
+                    ui.get_notes().contains("新增管理员请求") && ui.get_notes().contains(QUERY),
+                    "mixed_new_admin_impact",
+                )?;
+                app.invoke_group_admin_launch_changed(first.into(), false);
+                Self::press(app, Key::Escape);
+                ui.set_groups_tab(true);
+                app.invoke_group_filter_changed();
+                self.assert(
+                    app.get_group_sources().iter().any(|r| {
+                        r.name == "写代码" && r.unavailable && r.subtitle.contains("循环")
+                    }),
+                    "mixed_cycle_blocked",
+                )?;
+                self.stage.set(47);
+            }
+            47 => {
+                self.picture(app, "business-mixed-cycle.png")?;
+                app.invoke_group_close();
+                let base = self.group_id(GROUP).ok_or("missing base")?;
+                app.invoke_group_delete(base.as_str().into());
+                self.assert(
+                    app.get_confirmation_open() && app.get_confirmation().detail.contains("写代码"),
+                    "mixed_delete_displays_parent",
+                )?;
+                app.invoke_confirmation_answered(false);
+                self.assert(self.group_id(GROUP).is_some(), "mixed_delete_cancel")?;
+                app.invoke_group_delete(base.into());
+                app.invoke_confirmation_answered(true);
+                self.stage.set(48);
+            }
+            48 if !app.get_group_busy() => {
+                let groups =
+                    storage::read::<Collection>(&self.directory.join("launch-groups.json"))
+                        .map_err(|_| "mixed disk read after delete")?;
+                let remaining = groups
+                    .groups
+                    .iter()
+                    .find(|g| g.name == "写代码")
+                    .ok_or("mixed parent missing after delete")?;
+                self.assert(
+                    self.group_id(GROUP).is_none() && remaining.members.len() == 3
+                    && matches!(&remaining.members[2].target, velo_slint::core::launch_groups::Target::Url {url, ..} if url == "https://example.org/next"),
+                    "mixed_delete_keeps_three_including_edited_link",
                 )?;
                 self.timer.stop();
                 self.passed.set(true);

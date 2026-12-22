@@ -1,3 +1,4 @@
+import { GroupTargets, TargetForm } from "group-targets.slint";
 import { ActionButton, ContentScroll, Glyph, LauncherIcon, LauncherItem, SurfaceBackground, Theme } from "components.slint";
 import { GroupPicker } from "group-picker.slint";
 import { SettingField } from "settings-controls.slint";
@@ -25,28 +26,37 @@ export component LaunchGroupsPanel inherits FocusScope {
     in property <bool> can-return-to-picking;
     callback close(); callback create(); callback edit(string); callback remove-group(string);
     callback pin-toggled(string);
-    callback return-to-picking();
+    callback return-to-picking(); callback tab-changed();
     callback save(); callback save-and-run(); callback add(string); callback remove(string); callback detect(string);
     callback run(string);
     callback admin-launch-changed(string, bool);
     callback viewport-changed();
     callback activate-member(string, string, string);
-    callback retry(); callback force(string); callback cancel(); callback drag();
+    callback retry(string, string); callback force(string, string); callback cancel(); callback drag();
     in property <[LauncherItem]> selected;
     in property <int> frequent;
     in property <string> validation;
     in property <int> name-length;
-    out property <bool> preedit: root.mode == 1 && (root.naming ? name-field.has-preedit || alias-field.has-preedit : picker.preedit);
+    out property <bool> preedit: root.mode == 1 && (GroupTargets.active ? target-form.preedit : root.naming ? name-field.has-preedit || alias-field.has-preedit : picker.preedit);
+    private property <bool> adding: GroupTargets.active;
+    changed adding => {
+        if root.mode == 1 && root.ready {
+            if root.adding { target-form.focus-address(); } else { root.focus-panel(); }
+        }
+    }
     private property <bool> naming;
     private property <bool> existing;
     private property <bool> aliases-open;
     private property <int> expanded: -1;
     private property <bool> ready: root.enabled && root.mode == 1 && !root.busy && !root.run-busy;
-    private property <bool> can-save: root.ready && root.naming && !root.composing && root.name != "" && root.validation == "" && root.members.length >= 2;
+    private property <bool> can-save: root.ready && root.naming && !root.adding && GroupTargets.problem == "" && !root.composing && root.name != "" && root.validation == "" && root.members.length >= 2;
     private property <length> footer-y: root.height - 70px;
-    private property <length> body-height: root.footer-y - 87px - (root.notice == "" ? 0px : 30px);
+    private property <string> message: root.notice != "" ? root.notice : root.adding ? "" : GroupTargets.problem;
+    private property <length> body-height: root.footer-y - 87px - (root.message == "" ? 0px : 30px);
     private property <length> form-offset: form.content-y;
-    private property <length> member-y: 303px + alias-slot.height;
+    // Mixed groups use the space above the name for the target list and backup notice.
+    private property <length> name-y: GroupTargets.mixed ? 9px : 121px;
+    private property <length> member-y: root.name-y + 182px + alias-slot.height + notes.height;
     private property <length> form-width: min(570px, root.width - 80px);
     private property <float> progress: root.naming ? 1 : 0;
     animate progress { duration: Theme.reduce-motion ? 0ms : 195ms; easing: ease-out; }
@@ -54,29 +64,29 @@ export component LaunchGroupsPanel inherits FocusScope {
     changed naming => { root.viewport-changed(); }
     public function begin(existing: bool) {
         root.existing = existing;
-        root.naming = existing || root.can-return-to-picking;
+        root.naming = existing || GroupTargets.start-naming;
+        GroupTargets.groups-tab = false; root.tab-changed();
         root.aliases-open = root.aliases != "";
         root.expanded = -1; form.content-y = 0px; picker.reset();
         if root.enabled { root.focus-panel(); }
         root.viewport-changed();
     }
     function next() {
-        if root.ready && !root.composing && root.members.length >= 2 {
+        if root.ready && !root.composing && !root.adding && GroupTargets.problem == "" && root.members.length >= 2 {
             root.naming = true; form.content-y = 0px; name-field.focus();
         }
     }
     function previous() {
         if !root.ready || root.composing { return; }
         root.expanded = -1;
-        if root.can-return-to-picking { root.return-to-picking(); }
-        else { root.naming = false; picker.focus-query(); }
+        root.naming = false; picker.focus-query();
     }
     pure function member-top(i: int) -> length {
         return root.member-y + i * 48px + (root.expanded >= 0 && root.expanded < i ? 78px : 0px);
     }
     public function selected-visible(i: int) -> bool {
         return root.mode == 1 && (root.naming
-            ? (i < (root.selected.length > 4 ? 3 : 4) && -form.content-y < 70px)
+            ? (!GroupTargets.mixed && i < (root.selected.length > 4 ? 3 : 4) && -form.content-y < 70px)
                 || (root.member-top(i) + 48px > -form.content-y && root.member-top(i) < -form.content-y + form.height)
             : picker.selected-visible(i));
     }
@@ -86,6 +96,7 @@ export component LaunchGroupsPanel inherits FocusScope {
     }
     public function dismiss-menu() -> bool {
         if root.mode != 1 { return overview.dismiss-menu(); }
+        if root.adding { GroupTargets.cancel(); return true; }
         if root.expanded >= 0 { root.expanded = -1; return true; }
         if root.naming { root.previous(); return true; }
         return picker.clear-query();
@@ -93,6 +104,7 @@ export component LaunchGroupsPanel inherits FocusScope {
     focus-on-click: false; focus-on-tab-navigation: false;
     public function focus-panel() {
         if root.mode != 1 { overview.focus(); }
+        else if root.adding { target-form.focus-address(); }
         else if root.naming { name-field.focus(); }
         else { picker.focus-query(); }
     }
@@ -100,7 +112,8 @@ export component LaunchGroupsPanel inherits FocusScope {
     // From search the window can still be one row high during the first key
     // event. Handle Return before the scroll view clips its text input.
     capture-key-pressed(event) => {
-        if root.mode == 1 && root.naming && !root.composing && event.text == Key.Return
+        if root.mode == 1 && !root.composing && event.repeat && event.text == Key.Return { return accept; }
+        if root.mode == 1 && root.naming && !root.adding && !root.composing && event.text == Key.Return
             && (name-field.editing || alias-field.editing) {
             if !event.repeat && root.can-save { root.save(); }
             return accept;
@@ -121,7 +134,7 @@ export component LaunchGroupsPanel inherits FocusScope {
             Rectangle { x: 100px; y: 14px; width: 46px; height: 1px; background: Theme.border;
                 Rectangle { x: 0px; width: parent.width * root.progress; height: 1px; background: Theme.accent; }
             }
-            for title[i] in ["选择应用", "命名与保存"]: Rectangle {
+            for title[i] in ["选择成员", "命名与保存"]: Rectangle {
                 x: i * 158px; width: 104px; height: 28px;
                 private property <bool> active: (i == 1) == root.naming;
                 Rectangle {
@@ -136,7 +149,7 @@ export component LaunchGroupsPanel inherits FocusScope {
                     color: parent.active ? Theme.fg : Theme.muted; font-weight: parent.active ? 600 : 400; }
             }
         }
-        if root.mode != 1 || !root.naming: ActionButton { x: parent.width - 108px; y: 22px; width: 92px; height: 28px; text: "返回 · Esc"; icon-key: "back"; show-icon-label: true; text-size: 12px; flat: true; enabled: root.enabled && !root.busy; activated => { root.close(); } }
+        if root.mode != 1 || (!root.naming && !root.adding): ActionButton { x: parent.width - 108px; y: 22px; width: 92px; height: 28px; text: "返回 · Esc"; icon-key: "back"; show-icon-label: true; text-size: 12px; flat: true; enabled: root.enabled && !root.busy; activated => { root.close(); } }
     }
     overview := GroupOverview {
         y: 65px; width: parent.width; height: parent.height - self.y;
@@ -150,22 +163,27 @@ export component LaunchGroupsPanel inherits FocusScope {
         create => { root.create(); } edit(id) => { root.edit(id); }
         remove-group(id) => { root.remove-group(id); }
         pin-toggled(id) => { root.pin-toggled(id); }
-        run(id) => { root.run(id); } retry => { root.retry(); }
-        force(id) => { root.force(id); } cancel => { root.cancel(); }
+        run(id) => { root.run(id); } retry(run, token) => { root.retry(run, token); }
+        force(run, id) => { root.force(run, id); } cancel => { root.cancel(); }
         activate-member(run, group, id) => { root.activate-member(run, group, id); }
         viewport-changed => { root.viewport-changed(); }
     }
     picker := GroupPicker {
-        visible: root.mode == 1 && !root.naming; enabled: self.visible && root.ready;
+        visible: root.mode == 1 && !root.naming && !root.adding; enabled: self.visible && root.ready;
         x: 26px - root.progress * 14px; y: 73px; width: root.width - 52px; height: root.body-height;
         opacity: 1 - root.progress * 0.6;
         sources: root.sources; selected: root.selected; frequent: root.frequent;
         filter <=> root.filter; composing: root.composing;
         add(id) => { root.add(id); } remove(id) => { root.remove(id); }
-        next => { root.next(); } viewport-changed => { root.viewport-changed(); }
+        next => { root.next(); } tab-changed => { root.tab-changed(); } viewport-changed => { root.viewport-changed(); }
+    }
+    target-form := TargetForm {
+        visible: root.mode == 1 && root.adding; enabled: self.visible && root.ready;
+        x: (root.width - root.form-width) / 2; y: 73px; width: root.form-width; height: root.body-height;
+        composing: root.composing;
     }
     form := ContentScroll {
-        visible: root.mode == 1 && root.naming; enabled: self.visible && root.ready;
+        visible: root.mode == 1 && root.naming && !root.adding; enabled: self.visible && root.ready;
         x: (root.width - root.form-width) / 2 + (1 - root.progress) * 14px; y: 73px;
         width: root.form-width + 12px; height: root.body-height;
         opacity: 0.4 + root.progress * 0.6;
@@ -173,7 +191,7 @@ export component LaunchGroupsPanel inherits FocusScope {
         Rectangle {
             x: 0px; y: 0px; width: root.form-width; height: form.content-height;
             for k in [0,1,2,3]: Rectangle {
-                visible: k < root.selected.length;
+                visible: !GroupTargets.mixed && k < root.selected.length;
                 x: root.form-width / 2 + (k - (min(root.selected.length, 4) - 1) / 2) * (75px - 23px * root.progress) - 22px;
                 y: 15px; width: 44px; height: 44px; border-radius: 9px;
                 if k < root.selected.length && (k < 3 || root.selected.length == 4): LauncherIcon {
@@ -183,28 +201,28 @@ export component LaunchGroupsPanel inherits FocusScope {
                     text: "+" + (root.selected.length - 3); color: Theme.accent; font-size: 16px;
                 }
             }
-            Text { y: 74px; width: parent.width; horizontal-alignment: center; text: "给组合起个名字"; font-weight: 600; font-size: 20px; color: Theme.fg; }
-            Text { x: 0px; y: 121px; text: "组合名称"; font-size: 14px; color: Theme.fg; }
-            Text { y: 121px; width: parent.width; horizontal-alignment: right; text: root.name-length + " / 32"; font-size: 13px; color: Theme.muted; }
+            if !GroupTargets.mixed: Text { y: 74px; width: parent.width; horizontal-alignment: center; text: "给组合起个名字"; font-weight: 600; font-size: 20px; color: Theme.fg; }
+            Text { x: 0px; y: root.name-y; text: "组合名称"; font-size: 14px; color: Theme.fg; }
+            Text { y: root.name-y; width: parent.width; horizontal-alignment: right; text: root.name-length + " / 32"; font-size: 13px; color: Theme.muted; }
             name-field := SettingField {
-                x: 0px; y: 147px; width: parent.width; height: 43px; enabled: form.enabled;
+                x: 0px; y: root.name-y + 26px; width: parent.width; height: 43px; enabled: form.enabled;
                 text <=> root.name; label: "组合名称"; placeholder: "例如，开黑、专注工作";
                 accepted => { if root.can-save { root.save(); } }
             }
             Text {
-                x: 0px; y: 197px; width: parent.width; font-size: 13px; overflow: elide;
-                text: root.name == "" ? "保存后，搜索组合名称就能一起打开这些应用。"
+                x: 0px; y: root.name-y + 76px; width: parent.width; font-size: 13px; overflow: elide;
+                text: root.name == "" ? "保存后，搜索组合名称即可启动。"
                     : root.validation != "" ? root.validation : "保存后，在 Velo 中搜索「" + root.name + "」即可启动。";
                 color: root.name != "" && root.validation != "" ? Theme.danger : Theme.muted;
             }
             ActionButton {
-                x: 0px; y: 217px; width: 120px; height: 30px; flat: true; text-size: 13px; label-color: Theme.accent;
+                x: 0px; y: root.name-y + 96px; width: 120px; height: 30px; flat: true; text-size: 13px; label-color: Theme.accent;
                 text: root.aliases-open ? "收起搜索别名" : root.aliases == "" ? "添加搜索别名" : "编辑搜索别名";
                 icon-key: root.aliases-open ? "chevron" : "plus"; show-icon-label: true; enabled: form.enabled;
                 activated => { root.aliases-open = !root.aliases-open; if root.aliases-open { alias-field.focus(); } }
             }
             alias-slot := Rectangle {
-                x: 0px; y: 251px; width: parent.width; height: root.aliases-open ? 54px : 0px; clip: true;
+                x: 0px; y: root.name-y + 130px; width: parent.width; height: root.aliases-open ? 54px : 0px; clip: true;
                 animate height { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
                 alias-field := SettingField {
                     x: 0px; y: 0px; width: parent.width; height: 41px; enabled: form.enabled && root.aliases-open;
@@ -212,20 +230,31 @@ export component LaunchGroupsPanel inherits FocusScope {
                     accepted => { if root.can-save { root.save(); } }
                 }
             }
+            notes := Text {
+                x: 0px; y: root.name-y + 130px + alias-slot.height; width: parent.width;
+                height: self.text == "" ? 0px : self.preferred-height + 10px;
+                font-size: 13px; color: Theme.muted; text: GroupTargets.notes; wrap: word-wrap;
+            }
             Rectangle { x: 0px; y: root.member-y - 46px; width: parent.width; height: 1px; background: Theme.border; }
-            Text { x: 0px; y: root.member-y - 30px; text: "组合成员   " + root.members.length; font-size: 15px; font-weight: 600; color: Theme.fg; }
+            Text { x: 0px; y: root.member-y - 30px; text: "直接 " + root.members.length + " 项" + (GroupTargets.count >= 0 ? "   ·   合并后 " + GroupTargets.count + " 项" : ""); font-size: 15px; font-weight: 600; color: Theme.fg; }
             ActionButton { x: parent.width - 78px; y: root.member-y - 37px; width: 78px; text: "修改成员"; flat: true;
                 label-color: Theme.accent; text-size: 13px; enabled: form.enabled; activated => { root.previous(); } }
             for member[i] in root.members: Rectangle {
                 x: 0px; y: root.member-top(i); width: parent.width; height: root.expanded == i ? 126px : 48px;
                 if i < root.selected.length: LauncherIcon { x: 4px; y: 10px; width: 27px; height: 27px; item: root.selected[i]; }
-                Text { x: 43px; y: 13px; width: parent.width - 240px; text: member.name; color: Theme.fg; font-size: 14px; overflow: elide; }
+                Text { x: 43px; y: member.detail == "" ? 13px : 2px; width: parent.width - (member.member-kind == "应用" ? 240px : 124px); text: member.member-kind + " · " + member.name; color: Theme.fg; font-size: 14px; overflow: elide; }
+                if member.detail != "": Text { x: 43px; y: 24px; width: parent.width - 124px; text: member.detail;
+                    font-size: 12px; color: Theme.muted; overflow: elide; }
+                if member.member-kind == "网页" || member.member-kind == "文件夹": ActionButton {
+                    x: parent.width - 64px; width: 64px; y: 8px; text: "修改"; flat: true;
+                    enabled: form.enabled && !root.composing; activated => { root.expanded = -1; GroupTargets.open(member.member-kind == "网页", i); }
+                }
                 if member.launch-as-admin: Text { x: parent.width - 188px; y: 15px; text: "管理员"; color: Theme.accent; font-size: 12px; }
                 if member.review: ActionButton {
                     x: parent.width - 144px; y: 8px; width: 105px; text: "选择运行程序"; flat: true; text-size: 12px;
                     enabled: form.enabled; activated => { root.detect(member.id); }
                 }
-                ActionButton {
+                if member.member-kind == "应用": ActionButton {
                     x: parent.width - 34px; y: 8px; width: 34px; flat: true; icon-key: "more"; checked: root.expanded == i;
                     text: member.name + " 的启动设置"; enabled: form.enabled;
                     activated => {
@@ -233,7 +262,7 @@ export component LaunchGroupsPanel inherits FocusScope {
                         if root.expanded == i { form.ensure-visible(root.member-top(i), 126px); }
                     }
                 }
-                if root.expanded == i: Rectangle {
+                if root.expanded == i && member.member-kind == "应用": Rectangle {
                     x: 0px; y: 48px; width: parent.width; height: 74px; background: Theme.surface; border-radius: 8px;
                     Text { x: 12px; y: 7px; width: parent.width - 24px; text: member.status; font-size: 12px; color: Theme.muted; overflow: elide; }
                     ActionButton { x: 12px; y: 32px; width: 116px; text: member.review ? "选择运行程序" : "修改运行检测";
@@ -247,30 +276,42 @@ export component LaunchGroupsPanel inherits FocusScope {
             }
         }
     }
-    if root.mode == 1 && root.notice != "": Text {
-        x: 26px; y: root.footer-y - 36px; width: root.width - 52px; text: root.notice; font-size: 12px; color: Theme.muted; overflow: elide;
+    if root.mode == 1 && root.message != "": Text {
+        x: 26px; y: root.footer-y - 36px; width: root.width - 52px; text: root.message; font-size: 12px; color: Theme.muted; overflow: elide;
     }
     if root.mode == 1: Rectangle {
         x: 0px; y: root.footer-y; width: root.width; height: 70px;
         Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
-        if !root.naming: Text { x: 26px; y: 26px; font-size: 12px; color: Theme.muted;
+        if root.adding: ActionButton {
+            x: parent.width - 242px; y: 16px; height: 38px; width: 100px; text: "取消 · Esc"; flat: true;
+            enabled: root.ready && !root.composing; activated => { GroupTargets.cancel(); }
+        }
+        if root.adding: ActionButton {
+            x: parent.width - 128px; y: 16px; height: 38px; width: 102px; text: GroupTargets.index < 0 ? "添加" : "完成"; primary: true;
+            enabled: root.ready && !root.composing; activated => { GroupTargets.accept(); }
+        }
+        if !root.naming && !root.adding && root.can-return-to-picking && !GroupTargets.mixed: ActionButton {
+            x: 26px; y: 16px; width: 115px; height: 38px; text: "返回勾选"; flat: true;
+            enabled: root.ready && !root.composing; activated => { root.return-to-picking(); }
+        }
+        if !root.naming && !root.adding && (!root.can-return-to-picking || GroupTargets.mixed): Text { x: 26px; y: 26px; font-size: 12px; color: Theme.muted;
             text: "↑ ↓  选择　 Enter  勾选" + (root.members.length >= 2 && root.width >= 700px ? "　 Ctrl + Enter  下一步" : ""); }
-        if !root.naming: Text { x: parent.width - 289px; y: 25px; width: 133px; horizontal-alignment: right; font-size: 13px; color: Theme.muted;
-            text: root.members.length == 0 ? "尚未选择应用" : root.members.length == 1 ? "还需 1 个应用" : "已选 " + root.members.length + " 个应用"; }
-        if !root.naming: ActionButton {
+        if !root.naming && !root.adding: Text { x: parent.width - 289px; y: 25px; width: 133px; horizontal-alignment: right; font-size: 13px; color: Theme.muted;
+            text: root.members.length == 0 ? "尚未选择成员" : root.members.length == 1 ? "还需 1 项" : "已选 " + root.members.length + " 项"; }
+        if !root.naming && !root.adding: ActionButton {
             x: parent.width - 140px; y: 16px; width: 114px; height: 38px; text: "下一步  →"; text-size: 14px;
-            enabled: root.ready && !root.composing && root.members.length >= 2; primary: self.enabled; opacity: self.enabled ? 1 : 0.55;
+            enabled: root.ready && !root.composing && !root.adding && GroupTargets.problem == "" && root.members.length >= 2; primary: self.enabled; opacity: self.enabled ? 1 : 0.55;
             activated => { root.next(); }
         }
-        if root.naming: ActionButton {
-            x: 21px; y: 16px; width: 130px; height: 38px; text: root.can-return-to-picking ? "返回勾选 · Esc" : "上一步 · Esc";
+        if root.naming && !root.adding: ActionButton {
+            x: 21px; y: 16px; width: 130px; height: 38px; text: "上一步 · Esc";
             icon-key: "back"; show-icon-label: true; flat: true; text-size: 13px; enabled: root.ready; activated => { root.previous(); }
         }
-        if root.naming: ActionButton {
+        if root.naming && !root.adding: ActionButton {
             x: parent.width - 255px; y: 16px; width: 118px; height: 38px; text: "保存并启动"; text-size: 14px;
             enabled: root.can-save; opacity: self.enabled ? 1 : 0.55; activated => { root.save-and-run(); }
         }
-        if root.naming: ActionButton {
+        if root.naming && !root.adding: ActionButton {
             x: parent.width - 127px; y: 16px; width: 101px; height: 38px; text: root.busy ? "处理中…" : "保存"; text-size: 14px;
             enabled: root.can-save; primary: self.enabled; opacity: self.enabled ? 1 : 0.55; icon-key: "save"; show-icon-label: true;
             activated => { root.save(); }

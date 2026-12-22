@@ -72,6 +72,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .map_err(|_| "icon worker panicked")??;
     let commands = Rc::new(RefCell::new(Vec::new()));
     let capture = commands.clone();
+    let accepting = Rc::new(Cell::new(false));
+    let accepted = accepting.clone();
+    let delayed = RefCell::new(None);
+    let command_start = Cell::new(0);
     let confirmations = confirmations::Controller::connect(&app);
     let editor = group_editor::Controller::connect(
         &app,
@@ -79,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         AppWindow::get_presented,
         move |command| {
             capture.borrow_mut().push(command);
-            false
+            accepted.get()
         },
     );
     let applications: Vec<_> = ["游戏软件", "语音软件", "加速器软件"]
@@ -325,7 +329,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert!(app.get_group_members().row_data(0).unwrap().launch_as_admin);
                     click(app.get_viewport_width() - 76.0, 625.0);
                     let commands = step_commands.borrow();
-                    let Some(group_editor::Command::Save(request_id, group)) = commands.last()
+                    let Some(group_editor::Command::Save(request_id, group, _)) = commands.last()
                     else {
                         panic!("save must submit the drag draft");
                     };
@@ -365,6 +369,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Ok(r"C:\SyntheticApps\app0.exe".into()),
                     );
                     editor.report(velo_slint::core::group_run::Report {
+                        calls:Default::default(),
                         run_id: 1,
                         group_id: "group:synthetic".into(),
                         name: "开黑".into(),
@@ -375,7 +380,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .iter()
                             .enumerate()
                             .map(|(index, item)| velo_slint::core::group_run::Entry {
-                                app_id: item.id.clone(),
+                                id: velo_slint::core::group_run::EntryId::App(item.id.clone()),
                                 name: item.name.clone(),
                                 state: if index == 1 {
                                     velo_slint::core::group_run::State::AlreadyRunning
@@ -440,9 +445,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let second = &applications[1].id;
                     assert!(editor.can_begin_from_result(first).is_ok());
                     editor.begin_from_result(first).unwrap();
-                    assert!(editor.edit_current_draft().is_err());
+                    assert!(editor.edit_current_draft(true).is_err());
                     editor.toggle_picked(second).unwrap();
-                    editor.edit_current_draft().unwrap();
+                    editor.edit_current_draft(true).unwrap();
                     assert!(app.get_group_can_return_to_picking());
                     assert!(app.get_group_name().is_empty() && app.get_group_aliases().is_empty());
                     let members = app.get_group_members().iter().collect::<Vec<_>>();
@@ -450,7 +455,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.set_group_name("剪辑工作台".into());
                     app.set_group_aliases("后期".into());
                     editor.return_to_picking().unwrap();
-                    editor.edit_current_draft().unwrap();
+                    editor.edit_current_draft(true).unwrap();
                     assert!(app.get_group_can_return_to_picking());
                     assert_eq!(app.get_group_name(), "剪辑工作台");
                     assert_eq!(app.get_group_aliases(), "后期");
@@ -557,11 +562,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     use velo_slint::core::group_run::{Entry, Report, State};
                     for run_id in 2..=22 {
                         let mut report = Report {
+                            calls:Default::default(),
                             run_id, group_id: "group:synthetic".into(),
                             name: if run_id == 22 { "日常工作" } else { "在线会议" }.into(),
                             whole_group: true, done: false, history_saved: true,
                             entries: applications[..2].iter().map(|item| Entry {
-                                app_id: item.id.clone(), name: item.name.clone(), state: State::Checking, message: "",
+                                id: velo_slint::core::group_run::EntryId::App(item.id.clone()), name: item.name.clone(), state: State::Checking, message: "",
                             }).collect(),
                         };
                         editor.report(report.clone());
@@ -585,8 +591,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 18 => {
                     capture("dark-activity.png");
-                    app.invoke_group_retry();
-                    assert!(matches!(step_commands.borrow().last(), Some(group_editor::Command::Run {only, ..}) if only.as_slice() == std::slice::from_ref(&applications[1].id)));
+                    let before=step_commands.borrow().len();
+                    app.invoke_group_retry("21".into(),"".into());
+                    assert_eq!(step_commands.borrow().len(),before);
+                    app.invoke_group_retry("22".into(),"".into());
+                    assert!(matches!(step_commands.borrow().last(), Some(group_editor::Command::Run {retry:Some(retry), ..}) if retry.only.len()==1 && retry.only[0].app_id()==Some(&applications[1].id)));
                     app.set_group_notice("".into());
                     press(Key::DownArrow.into());
                     press(Key::Return.into());
@@ -594,6 +603,157 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.invoke_show_groups(false);
                     app.invoke_show_groups(true);
                     assert_eq!(app.get_group_mode(), 0);
+                }
+                19 => {
+                    use velo_slint::core::launch_groups::Target;
+                    use velo_slint::core::group_run::{Entry,Report,State};
+                    let base=Group{id:"group:office".into(),name:"基础办公".into(),
+                        members:applications[..2].iter().map(|a|Member::from_app(a).unwrap()).collect(),..Group::default()};
+                    let root=Group{id:"group:dev".into(),name:"开发验收".into(),members:vec![
+                        Member{target:Target::SubGroup{group_id:base.id.clone()},..Member::default()},
+                        Member::from_app(&applications[0]).unwrap(),Member::from_app(&applications[2]).unwrap(),
+                        Member{target:Target::Folder{member_id:"f".into(),path:"D:/missing".into()},display_name:"测试目录".into(),..Member::default()},
+                        Member{target:Target::Url{member_id:"u".into(),url:"https://example.org/".into()},display_name:"测试网页".into(),..Member::default()},
+                    ],..Group::default()};
+                    let groups=Collection::default().with_group(base).unwrap().with_group(root.clone()).unwrap();
+                    let plan=groups.plan(&root.id).unwrap();
+                    let library=ApplicationLibrary::empty();
+                    editor.snapshot(Arc::new(Snapshot{
+                        catalog:Arc::new(Catalog::new(&applications,&library,&[])),
+                        config:Arc::default(),history:Arc::default(),cache:Arc::default(),
+                        library:Arc::new(library),groups:Arc::new(groups),groups_available:true,enabled_workspace:None,
+                    }));
+                    let states=[State::Submitted,State::AlreadyRunning,State::Submitted,State::Failed,State::Submitted];
+                    let messages=["","","","目录不存在或不是本地普通目录，请检查后重试","已请求打开网页"];
+                    let entries=plan.iter().enumerate().map(|(i,leaf)|Entry{
+                        id:leaf.entry_id(),name:leaf.member.display_name.clone(),state:states[i],message:messages[i],
+                    }).collect();
+                    editor.report(Report{run_id:23,group_id:root.id,name:root.name,entries,done:true,whole_group:true,history_saved:true,calls:Default::default()});
+                    app.set_group_mode(2);
+                    app.set_group_notice("合成报告，未派发任何目标".into());
+                }
+                20 => {
+                    capture("mixed-report.png");
+                    let results=app.get_group_results();
+                    assert_eq!(results.row_count(),5);
+                    assert_eq!(results.row_data(1).unwrap().name,applications[1].name.as_str());
+                    assert_eq!(results.row_data(3).unwrap().member_kind,"目录");
+                    assert_eq!(results.row_data(4).unwrap().member_kind,"网页");
+                    assert_eq!(results.row_data(1).unwrap().switch_run,"23");
+                    assert!(results.row_data(4).unwrap().switch_run.is_empty());
+                    let folder=results.row_data(3).unwrap();
+                    app.invoke_group_retry("23".into(),folder.retry_token.clone());
+                    assert!(matches!(step_commands.borrow().last(),Some(group_editor::Command::Run{retry:Some(r),..}) if r.only.len()==1 && r.only[0].token()==folder.retry_token.as_str()));
+                }
+                21 => {
+                    app.set_dark_theme(false);
+                    app.set_group_mode(0);
+                    app.invoke_group_new();
+                    let ui=app.global::<GroupTargets>();
+                    click(123.0,94.0);
+                    assert!(ui.get_groups_tab());
+                    press(Key::DownArrow.into());
+                    press(Key::Return.into());
+                    assert_eq!(ui.get_count(),2);
+                    click(54.0,94.0);
+                    app.invoke_group_add(applications[2].id.as_str().into());
+                    click(221.0,94.0);
+                    assert!(ui.get_active() && !ui.get_web());
+                    ui.set_value(r"D:\项目 目录".into());
+                    press(Key::Escape.into());
+                    assert!(!ui.get_active() && app.get_group_members().row_count()==2);
+                    app.on_import_native_requested({
+                        let weak=app.as_weak();
+                        move |_| weak.unwrap().set_native_dialog_active(true)
+                    });
+                    ui.invoke_open(false,-1);
+                    ui.invoke_browse();
+                    app.set_native_dialog_active(false);
+                    app.invoke_group_picker_cancelled();
+                    ui.invoke_cancel();
+                    ui.invoke_open(false,-1);
+                    ui.invoke_selected(r"D:\旧回执".into());
+                    assert!(ui.get_value().is_empty());
+                    ui.invoke_browse();
+                    app.set_native_dialog_active(false);
+                    ui.invoke_selected(r"D:\项目 目录".into());
+                    ui.invoke_accept();
+                    ui.invoke_open(true,-1);
+                    ui.set_value("https://name@example.org/".into());
+                    ui.invoke_accept();
+                    assert!(ui.get_active() && !app.get_group_notice().is_empty());
+                    ui.set_value("https://example.org/docs".into());
+                    ui.invoke_accept();
+                    assert_eq!(app.get_group_members().row_count(),4);
+                    assert_eq!(ui.get_count(),5);
+                    assert!(ui.get_notes().contains("每次"));
+                    app.invoke_group_add(applications[0].id.as_str().into());
+                    assert_eq!(ui.get_count(),5);
+                    ui.invoke_remove_at(4);
+                    assert_eq!(app.get_group_members().row_count(),4);
+                    assert!(editor.return_to_picking().is_err());
+                }
+                22 => {
+                    capture("mixed-picker-light.png");
+                    click(app.get_viewport_width()-85.0,625.0);
+                    app.set_group_name("写代码".into());
+                    app.set_dark_theme(true);
+                }
+                23 => {
+                    use velo_slint::core::service::GroupSave;
+                    capture("mixed-naming-dark.png");
+                    assert!(app.get_group_name_focused());
+                    accepting.set(true);
+                    command_start.set(step_commands.borrow().len());
+                    click(app.get_viewport_width()-190.0,625.0);
+                    click(app.get_viewport_width()-190.0,625.0);
+                    let commands=step_commands.borrow();
+                    let [group_editor::Command::Save(request,group,base)]=&commands[command_start.get()..] else {panic!("expected one save")};
+                    let published=Arc::new(base.with_group(group.clone()).unwrap());
+                    editor.saved(request+1,Ok(GroupSave::Published(published.clone())));
+                    assert!(app.get_group_busy());
+                    editor.saved(*request,Ok(GroupSave::Published(published.clone())));
+                    delayed.replace(Some((*request,published,std::time::Instant::now())));
+                }
+                24 => {
+                    if app.get_group_busy() {
+                        assert!(delayed.borrow().as_ref().unwrap().2.elapsed()<Duration::from_secs(5));
+                        return;
+                    }
+                    let (request,groups,start)=delayed.take().unwrap();
+                    assert!(start.elapsed()>=Duration::from_millis(1950));
+                    assert_eq!(app.get_group_notice(),"已保存，请手动启动");
+                    let publish=|groups|editor.snapshot(Arc::new(Snapshot {
+                        catalog:Arc::new(Catalog::new(&applications,&ApplicationLibrary::empty(),&[])),
+                        config:Arc::default(),history:Arc::default(),cache:Arc::default(),
+                        library:Arc::new(ApplicationLibrary::empty()),groups,groups_available:true,enabled_workspace:None,
+                    }));
+                    publish(groups.clone());
+                    editor.check_saved_snapshot();
+                    editor.saved(request,Ok(velo_slint::core::service::GroupSave::Published(groups.clone())));
+                    assert_eq!(step_commands.borrow().len(),command_start.get()+1);
+                    assert!(!app.get_group_retryable());
+                    assert!(app.get_group_results().iter().all(|row|row.retry_token.is_empty() && row.switch_run.is_empty()));
+                    let id=&groups.groups.last().unwrap().id;
+                    for focus_lost in [true,false] {
+                        app.invoke_group_edit(id.as_str().into());
+                        command_start.set(step_commands.borrow().len());
+                        app.invoke_group_save_and_run();
+                        app.invoke_group_save_and_run();
+                        let (request,published)={
+                            let commands=step_commands.borrow();
+                            let [group_editor::Command::Save(request,group,base)]=&commands[command_start.get()..] else {panic!("one edit")};
+                            (*request,Arc::new(base.with_group(group.clone()).unwrap()))
+                        };
+                        if focus_lost { editor.interaction_left(); }
+                        publish(published.clone());
+                        for _ in 0..2 {
+                            editor.saved(request,Ok(velo_slint::core::service::GroupSave::Published(published.clone())));
+                            editor.check_saved_snapshot();
+                        }
+                        assert_eq!(step_commands.borrow()[command_start.get()..].iter().filter(|c| matches!(c,group_editor::Command::Run{..})).count(),usize::from(!focus_lost));
+                    }
+                    println!("event=mixed_editor direct=4 merged=5 late_picker=ignored double_click=1 timeout_ms=2000 late_dispatch=0 blur_dispatch=0 success_dispatch=1");
                 }
                 _ => {
                     let _ = slint::quit_event_loop();
@@ -608,24 +768,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(timer);
     app.hide()?;
     writer.join().map_err(|_| "screenshot writer panicked")??;
-    if stage.get() != 20 {
+    if stage.get() != 26 {
         return Err("editor check did not finish".into());
     }
     // Reference other command payloads so this shared adapter example also
     // type-checks every callback when clippy checks all targets.
     for command in commands.borrow().iter() {
         match command {
-            group_editor::Command::Save(_, group) => {
+            group_editor::Command::Save(_, group, base) => {
+                let _ = base;
                 assert!(!group.id.is_empty());
             }
-            group_editor::Command::Delete(id) => {
-                let _ = id;
+            group_editor::Command::Delete(id, base) => {
+                let _ = (id, base);
             }
             group_editor::Command::Detection(ticket, path) => {
                 let _ = (ticket, path);
             }
-            group_editor::Command::Run { id, only, force } => {
-                let _ = (id, only, force);
+            group_editor::Command::Run { id, retry } => {
+                let _ = (id, retry);
             }
             group_editor::Command::Activate {
                 run_id,
@@ -644,7 +805,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!(
-        "event=launch_group_editor_check passed=true renderer={renderer} synthetic=true empty_guide=true captures=14"
+        "event=launch_group_editor_check passed=true renderer={renderer} synthetic=true empty_guide=true captures=18"
     );
     Ok(())
 }

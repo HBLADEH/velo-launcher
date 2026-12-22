@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use super::catalog::Catalog;
 use super::config::Config;
 use super::data::{ApplicationLibrary, DataStore, History, IndexCache, IndexLoad, MAX_HOME_PINS};
-use super::group_run::Report;
+use super::group_run::{Report, Retry, State as MemberState};
 use super::icons::{self, Pixels};
 use super::indexer::{self, Generation, Ticket};
 use super::launch::Action;
@@ -171,7 +171,7 @@ pub enum GroupSave {
 }
 
 pub enum Manage {
-    DeleteGroup(String),
+    DeleteGroup(String, Arc<Collection>),
     Save(Box<Config>),
     SaveWorkspace(Box<WorkspaceConfig>),
     Pin(String, bool),
@@ -228,13 +228,13 @@ enum Work {
     MenuAvailability(u64, Arc<AppItem>),
     GroupDetection(DraftTicket, PathBuf),
     SaveGroup {
+        base: Arc<Collection>,
         request_id: u64,
         group: Group,
     },
     Group {
         id: String,
-        only: Vec<String>,
-        force: Option<String>,
+        retry: Option<Retry>,
         owner: isize,
         run_id: u64,
     },
@@ -458,31 +458,88 @@ impl LaunchOutcome {
 }
 
 impl Snapshot {
-    pub fn switch_member(&self, group_id: &str, app_id: &str) -> Option<&launch_groups::Member> {
-        let group = self
-            .groups
-            .groups
+    pub fn switch_member(&self, group_id: &str, app_id: &str) -> Option<launch_groups::Member> {
+        let plan = self.groups.expand(self.groups.find(group_id)?).ok()?;
+        self.switch_target(&plan, app_id).cloned()
+    }
+
+    pub fn switch_target<'a>(
+        &self,
+        plan: &'a [launch_groups::Leaf],
+        app_id: &str,
+    ) -> Option<&'a launch_groups::Member> {
+        let member = plan
             .iter()
-            .find(|g| self.groups_available && g.id == group_id)?;
-        let member = group.members.iter().find(|m| m.app_id == app_id)?;
-        window_switch::supported(self.catalog.item(app_id)?, Some(member)).then_some(member)
+            .map(|leaf| &leaf.member)
+            .find(|m| m.is_app() && m.app_id == app_id)?;
+        window_switch::supported(self.catalog.group_candidate(app_id)?, Some(member))
+            .then_some(member)
     }
 }
 
-// Only the serial action worker owns this bounded list. An old result row
-// cannot authorize a new target, even if a shortcut keeps its application ID.
+/// The serial worker keeps only the last completed plan. A deleted and recreated
+/// group must not inherit an old authorization, even with identical contents.
 struct ReportTargets {
-    run_id: u64,
-    group_id: String,
-    items: Vec<Arc<AppItem>>,
+    report: Report,
+    base: std::sync::Weak<Collection>,
+    plan: Vec<launch_groups::Leaf>,
+    items: Vec<Option<Arc<AppItem>>>,
 }
 
 impl ReportTargets {
     fn accepts(&self, run_id: u64, group_id: &str, ticket: &SwitchTicket) -> bool {
-        self.run_id == run_id
-            && self.group_id == group_id
-            && self.items.iter().any(|item| ticket.matches(item))
+        self.report.run_id == run_id
+            && self.report.group_id == group_id
+            && self
+                .report
+                .entries
+                .iter()
+                .zip(&self.items)
+                .any(|(entry, item)| {
+                    entry.state == MemberState::AlreadyRunning
+                        && item.as_ref().is_some_and(|item| ticket.matches(item))
+                })
     }
+
+    fn current(&self, snapshot: &Snapshot) -> bool {
+        self.base.ptr_eq(&Arc::downgrade(&snapshot.groups))
+            && self.plan.iter().zip(&self.items).all(|(leaf, old)| {
+                if !leaf.member.is_app() {
+                    return true;
+                }
+                let id = &leaf.member.app_id;
+                match (old, snapshot.catalog.group_candidate(id)) {
+                    (Some(a), Some(b)) => {
+                        a.path == b.path
+                            && a.exec_path == b.exec_path
+                            && a.arguments == b.arguments
+                            && a.working_directory == b.working_directory
+                    }
+                    (None, None) => true,
+                    _ => false,
+                }
+            })
+    }
+}
+
+fn selected_plan(
+    snapshot: &Snapshot,
+    id: &str,
+    retry: Option<&Retry>,
+    last: Option<&ReportTargets>,
+) -> Option<Vec<launch_groups::Leaf>> {
+    let mut plan = snapshot.groups.plan(id).ok()?;
+    if let Some(retry) = retry {
+        let last = last?;
+        if !last.report.accepts(id, retry) || !last.current(snapshot) {
+            return None;
+        }
+        plan.retain(|leaf| retry.only.contains(&leaf.entry_id()));
+        if plan.len() != retry.only.len() || !plan.iter().all(|leaf| last.plan.contains(leaf)) {
+            return None;
+        }
+    }
+    Some(plan)
 }
 
 struct LaunchRequest {
@@ -669,19 +726,31 @@ impl Runtime {
                                 })();
                                 action_state.event(Event::GroupDetection { ticket, result });
                             }
-                            Work::SaveGroup { request_id, group } => {
-                                let result = save_group(&action_state, group);
+                            Work::SaveGroup {
+                                request_id,
+                                group,
+                                base,
+                            } => {
+                                let result =
+                                    save_group_with_publish(&action_state, group, &base, |cache| {
+                                        action_state.publish(cache)
+                                    });
                                 action_state.event(Event::GroupSaved { request_id, result });
                             }
                             Work::Group {
                                 id,
-                                only,
-                                force,
+                                retry,
                                 owner,
                                 run_id,
                             } => {
-                                last_report =
-                                    run_group(&action_state, &id, &only, force, owner, run_id);
+                                last_report = run_group(
+                                    &action_state,
+                                    &id,
+                                    retry.as_ref(),
+                                    last_report.as_ref(),
+                                    owner,
+                                    run_id,
+                                );
                             }
                             Work::Launch(request, interactive) => {
                                 let result = run_action(
@@ -732,7 +801,7 @@ impl Runtime {
                             }
                             Work::Manage(request) => {
                                 let kind = match request {
-                                    Manage::DeleteGroup(_) => "group_delete",
+                                    Manage::DeleteGroup(..) => "group_delete",
                                     Manage::Save(_) => "settings",
                                     Manage::SaveWorkspace(_) => "workspace",
                                     Manage::Import(_) => "import",
@@ -1049,18 +1118,11 @@ impl Runtime {
             slot.take();
         }
     }
-    pub fn launch_group(
-        &self,
-        id: String,
-        only: Vec<String>,
-        force: Option<String>,
-        owner: isize,
-    ) -> Option<u64> {
+    pub fn launch_group(&self, id: String, retry: Option<Retry>, owner: isize) -> Option<u64> {
         let run_id = self.shared.group_run_id.fetch_add(1, Ordering::Relaxed) + 1;
         self.group_work(Work::Group {
             id,
-            only,
-            force,
+            retry,
             owner,
             run_id,
         })
@@ -1077,8 +1139,15 @@ impl Runtime {
             .is_some_and(|snapshot| snapshot.library.has_pin(id) || snapshot.groups.is_pinned(id))
     }
 
-    pub fn save_group(&self, request_id: u64, group: Group) -> bool {
-        self.group_work(Work::SaveGroup { request_id, group })
+    pub fn group_snapshot(&self) -> Option<Arc<Collection>> {
+        self.shared.groups.get()?.snapshot().ok()
+    }
+    pub fn save_group(&self, request_id: u64, group: Group, base: Arc<Collection>) -> bool {
+        self.group_work(Work::SaveGroup {
+            request_id,
+            group,
+            base,
+        })
     }
 
     pub fn manage(&self, request: Manage) -> bool {
@@ -1212,13 +1281,27 @@ impl Drop for HotkeyReservation<'_> {
     }
 }
 
+fn check_group_base(current: &Collection, base: &Collection) -> Result<()> {
+    if !std::ptr::eq(current, base) {
+        return Err(DataError::new("stale launch group", "collection changed"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn save_group(shared: &Shared, group: Group) -> Result<GroupSave> {
-    save_group_with_publish(shared, group, |cache| shared.publish(cache))
+    save_group_with_publish(
+        shared,
+        group,
+        shared.snapshot()?.unwrap().groups.as_ref(),
+        |cache| shared.publish(cache),
+    )
 }
 
 fn save_group_with_publish(
     shared: &Shared,
     group: Group,
+    base: &Collection,
     publish: impl Fn(Arc<IndexCache>) -> Result<()>,
 ) -> Result<GroupSave> {
     let _commit = shared
@@ -1239,6 +1322,7 @@ fn save_group_with_publish(
         .library
         .snapshot()?;
     let committed = groups.update(|current| {
+        check_group_base(current, base)?;
         let previous = current
             .groups
             .iter()
@@ -1266,6 +1350,17 @@ fn save_group_with_publish(
             }
         }
         if group.members.iter().any(|member| {
+            if !member.is_app() {
+                return false;
+            }
+            if member.launch_as_admin
+                && snapshot
+                    .catalog
+                    .item(&member.app_id)
+                    .is_some_and(|app| !launch_groups::supports_admin_launch(app))
+            {
+                return true;
+            }
             !previous.is_some_and(|existing| {
                 existing
                     .members
@@ -1400,12 +1495,15 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
         .snapshot()?
         .ok_or_else(|| DataError::new("commit application change", "not initialized"))?;
     let message = match request {
-        Manage::DeleteGroup(id) => {
+        Manage::DeleteGroup(id, base) => {
             shared
                 .groups
                 .get()
                 .ok_or_else(|| DataError::new("delete launch group", "groups unavailable"))?
-                .update(|current| current.without_group(&id))?;
+                .update(|current| {
+                    check_group_base(current, &base)?;
+                    current.without_group(&id)
+                })?;
             "启动组合已删除".into()
         }
         Manage::Save(mut config) => {
@@ -1996,22 +2094,26 @@ fn commit_index(
 fn run_group(
     shared: &Shared,
     id: &str,
-    only: &[String],
-    force: Option<String>,
+    retry: Option<&Retry>,
+    last: Option<&ReportTargets>,
     owner: isize,
     run_id: u64,
 ) -> Option<ReportTargets> {
-    let whole_group = only.is_empty() && force.is_none();
+    let whole_group = retry.is_none();
     let snapshot = shared.snapshot().ok().flatten();
-    let group = snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.groups.groups.iter().find(|group| group.id == id))
-        .cloned();
-    let Some(mut group) = group else {
+    let Some((snapshot, plan)) =
+        snapshot.and_then(|s| selected_plan(&s, id, retry, last).map(|plan| (s, plan)))
+    else {
         shared.event(Event::GroupRun(Box::new(Report {
+            calls: Default::default(),
             run_id,
             group_id: id.into(),
-            name: "启动组合不可用".into(),
+            name: if whole_group {
+                "启动组合不可用"
+            } else {
+                "记录已失效，请重新运行组合"
+            }
+            .into(),
             entries: Vec::new(),
             done: true,
             history_saved: true,
@@ -2019,29 +2121,26 @@ fn run_group(
         })));
         return None;
     };
-    if !only.is_empty() {
-        group.members.retain(|member| only.contains(&member.app_id));
-    }
-    let items = group
+    let group = Group {
+        id: id.into(),
+        name: snapshot.groups.find(id)?.name.clone(),
+        members: plan.iter().map(|leaf| leaf.member.clone()).collect(),
+        ..Group::default()
+    };
+    let items: Vec<_> = group
         .members
         .iter()
-        .map(|member| {
-            snapshot.as_ref().and_then(|snapshot| {
-                snapshot
-                    .catalog
-                    .item(&member.app_id)
-                    .filter(|item| !item.is_launch_group())
-                    .map(|item| item.as_ref().clone())
-            })
-        })
+        .map(|m| snapshot.catalog.group_candidate(&m.app_id).cloned())
         .collect();
     let mut report = group_launch::run(
         group_launch::Request {
+            calls: Default::default(),
             group,
-            items,
+            ids: plan.iter().map(launch_groups::Leaf::entry_id).collect(),
+            items: items.iter().map(|item| item.as_deref().cloned()).collect(),
             run_id,
             owner,
-            force,
+            force: retry.and_then(|r| r.force.clone()),
             whole_group,
         },
         &shared.pending_groups,
@@ -2081,21 +2180,13 @@ fn run_group(
             .is_ok()
     };
     report.history_saved = history_saved;
-    let targets = snapshot.map(|snapshot| ReportTargets {
-        run_id,
-        group_id: id.into(),
-        items: report
-            .entries
-            .iter()
-            .filter(|entry| report.done && entry.state == super::group_run::State::AlreadyRunning)
-            .filter_map(|entry| {
-                snapshot.switch_member(id, &entry.app_id)?;
-                snapshot.catalog.item(&entry.app_id).cloned()
-            })
-            .collect(),
-    });
-    shared.event(Event::GroupRun(Box::new(report)));
-    targets
+    shared.event(Event::GroupRun(Box::new(report.clone())));
+    Some(ReportTargets {
+        report,
+        base: Arc::downgrade(&snapshot.groups),
+        plan,
+        items,
+    })
 }
 
 fn run_action(
@@ -2124,8 +2215,9 @@ fn run_action(
                 LaunchIntent::ActivateOnly {
                     run_id, group_id, ..
                 } => {
-                    if !last_report.is_some_and(|report| report.accepts(*run_id, group_id, ticket))
-                    {
+                    if !last_report.is_some_and(|report| {
+                        report.current(&snapshot) && report.accepts(*run_id, group_id, ticket)
+                    }) {
                         return Ok(LaunchOutcome::Cancelled);
                     }
                     member = Some(
@@ -2147,7 +2239,7 @@ fn run_action(
                     &apartment,
                     request.owner,
                     item,
-                    member,
+                    member.as_ref(),
                     ticket,
                     &shared.stopping,
                 )
@@ -2457,6 +2549,159 @@ mod tests {
     }
 
     #[test]
+    fn nested_retry_is_bound_to_the_latest_failed_target_and_unchanged_sources() {
+        use launch_groups::{Member, Target};
+        let directory = tempfile::tempdir().unwrap();
+        let shared = shared(directory.path());
+        initialize(&shared).unwrap();
+        let missing = |name: &str| Member {
+            display_name: name.into(),
+            target: Target::Folder {
+                member_id: name.into(),
+                path: directory.path().join(name).to_string_lossy().into_owned(),
+            },
+            ..Member::default()
+        };
+        let child = Group {
+            id: "group:child".into(),
+            name: "基础".into(),
+            members: vec![missing("x"), missing("y")],
+            ..Group::default()
+        };
+        let root = Group {
+            id: "group:root".into(),
+            name: "开发".into(),
+            members: vec![
+                Member {
+                    target: Target::SubGroup {
+                        group_id: child.id.clone(),
+                    },
+                    ..Member::default()
+                },
+                missing("z"),
+            ],
+            ..Group::default()
+        };
+        save_group(&shared, child.clone()).unwrap();
+        let stale = shared.snapshot().unwrap().unwrap();
+        save_group(&shared, root.clone()).unwrap();
+        assert!(
+            save_group_with_publish(&shared, child.clone(), &stale.groups, |_| panic!(
+                "stale save published"
+            ))
+            .is_err()
+        );
+        let latest = shared.snapshot().unwrap().unwrap();
+        let last = run_group(&shared, &root.id, None, None, 0, 41).unwrap();
+        assert_eq!(last.report.calls, Default::default());
+        assert_eq!(last.report.retry_ids().len(), 3);
+        assert_eq!(last.report.history_ids().count(), 0);
+        let mut retry = Retry {
+            run_id: 41,
+            only: vec![last.report.entries[1].id.clone()],
+            force: None,
+        };
+        let select = |snapshot: &Snapshot, r: &Retry| {
+            selected_plan(snapshot, &root.id, Some(r), Some(&last))
+        };
+        let selected = select(&latest, &retry).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].member.display_name, "y");
+        retry.run_id = 40;
+        assert!(select(&latest, &retry).is_none());
+        retry.run_id = 41;
+        retry.force = Some("not-an-app".into());
+        assert!(select(&latest, &retry).is_none());
+        retry.force = None;
+        let mut changed = child.clone();
+        changed.members[1].target = Target::Folder {
+            member_id: "y".into(),
+            path: "D:/replacement".into(),
+        };
+        save_group(&shared, changed).unwrap();
+        let edited = shared.snapshot().unwrap().unwrap();
+        assert!(select(&edited, &retry).is_none());
+        assert!(
+            manage(
+                &shared,
+                Manage::DeleteGroup(root.id.clone(), latest.groups.clone())
+            )
+            .is_err()
+        );
+        manage(
+            &shared,
+            Manage::DeleteGroup(root.id.clone(), edited.groups.clone()),
+        )
+        .unwrap();
+        assert!(select(&shared.snapshot().unwrap().unwrap(), &retry).is_none());
+        assert!(run_group(&shared, &root.id, Some(&retry), Some(&last), 0, 42).is_none());
+        assert!(
+            shared
+                .store
+                .get()
+                .unwrap()
+                .history
+                .snapshot()
+                .unwrap()
+                .0
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn nested_switch_and_retry_expire_when_admin_permission_changes() {
+        use launch_groups::{Member, Target};
+        let directory = tempfile::tempdir().unwrap();
+        let shared = shared(directory.path());
+        initialize(&shared).unwrap();
+        let items = [group_app("left"), group_app("right")];
+        shared
+            .publish(Arc::new(IndexCache {
+                version: 1,
+                apps: Some(items.to_vec()),
+                ..IndexCache::default()
+            }))
+            .unwrap();
+        let mut child = Group {
+            id: "group:office".into(),
+            name: "办公".into(),
+            members: items.iter().map(|a| Member::from_app(a).unwrap()).collect(),
+            ..Group::default()
+        };
+        save_group(&shared, child.clone()).unwrap();
+        let root = Group {
+            id: "group:dev".into(),
+            name: "开发".into(),
+            members: vec![
+                Member {
+                    target: Target::SubGroup {
+                        group_id: child.id.clone(),
+                    },
+                    ..Member::default()
+                },
+                child.members[1].clone(),
+            ],
+            ..Group::default()
+        };
+        save_group(&shared, root.clone()).unwrap();
+        let snapshot = shared.snapshot().unwrap().unwrap();
+        assert!(snapshot.switch_member(&root.id, "left").is_some());
+        shared.group_cancelled.store(true, Ordering::Release);
+        let last = run_group(&shared, &root.id, None, None, 0, 1).unwrap();
+        let retry = Retry {
+            run_id: 1,
+            only: last.report.retry_ids(),
+            force: None,
+        };
+        assert!(selected_plan(&snapshot, &root.id, Some(&retry), Some(&last)).is_some());
+        child.members[0].launch_as_admin = true;
+        save_group(&shared, child).unwrap();
+        let changed = shared.snapshot().unwrap().unwrap();
+        assert!(changed.switch_member(&root.id, "left").is_none());
+        assert!(selected_plan(&changed, &root.id, Some(&retry), Some(&last)).is_none());
+    }
+
+    #[test]
     fn group_save_distinguishes_rejected_write_from_refresh_failure() {
         let directory = tempfile::tempdir().unwrap();
         let shared = shared(directory.path());
@@ -2506,14 +2751,19 @@ mod tests {
         drop(lock);
 
         let attempts = std::cell::Cell::new(0);
-        let result = save_group_with_publish(&shared, group.clone(), |cache| {
-            attempts.set(attempts.get() + 1);
-            if attempts.get() == 1 {
-                Err(DataError::new("publish catalog", "synthetic failure"))
-            } else {
-                shared.publish(cache)
-            }
-        })
+        let result = save_group_with_publish(
+            &shared,
+            group.clone(),
+            shared.snapshot().unwrap().unwrap().groups.as_ref(),
+            |cache| {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    Err(DataError::new("publish catalog", "synthetic failure"))
+                } else {
+                    shared.publish(cache)
+                }
+            },
+        )
         .unwrap();
         assert!(matches!(result, GroupSave::RefreshFailed));
         assert_eq!(attempts.get(), 2);
@@ -2576,7 +2826,13 @@ mod tests {
             original
         );
         assert_eq!(fs::read(path).unwrap(), original);
-        assert!(manage(&shared, Manage::DeleteGroup("group:missing".into())).is_err());
+        assert!(
+            manage(
+                &shared,
+                Manage::DeleteGroup("group:missing".into(), Arc::default())
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -2650,7 +2906,7 @@ mod tests {
             .unwrap();
         shared.publish(cache).unwrap();
         for run_id in 1..=2 {
-            let targets = run_group(&shared, &group.id, &[], None, 0, run_id).unwrap();
+            let targets = run_group(&shared, &group.id, None, None, 0, run_id).unwrap();
             let ticket = SwitchTicket::new(Arc::new(running.clone()));
             assert!(targets.accepts(run_id, &group.id, &ticket));
             assert!(!targets.accepts(run_id - 1, &group.id, &ticket));
@@ -2678,7 +2934,21 @@ mod tests {
         assert_eq!(history.0[&group.id].launch_count, 2);
         assert_eq!(history.0[&running.id].launch_count, 1);
         assert!(!history.0.contains_key(&missing.id));
-        run_group(&shared, &group.id, &[running.id], None, 0, 3);
+        assert!(
+            run_group(
+                &shared,
+                &group.id,
+                Some(&Retry {
+                    run_id: 2,
+                    only: vec![super::super::group_run::EntryId::App(running.id)],
+                    force: None
+                }),
+                None,
+                0,
+                3
+            )
+            .is_none()
+        );
         assert_eq!(store.history.snapshot().unwrap(), history);
         let snapshot = shared.snapshot().unwrap().unwrap();
         let home = snapshot.catalog.home(&snapshot.history, now()).unwrap();
@@ -2735,7 +3005,14 @@ mod tests {
         assert!(home.pinned.is_empty());
         assert_eq!(home.frequent[0].id, renamed.id);
         manage(&restarted, Manage::Pin(renamed.id.clone(), true)).unwrap();
-        manage(&restarted, Manage::DeleteGroup(renamed.id.clone())).unwrap();
+        manage(
+            &restarted,
+            Manage::DeleteGroup(
+                renamed.id.clone(),
+                restarted.snapshot().unwrap().unwrap().groups.clone(),
+            ),
+        )
+        .unwrap();
         let snapshot = restarted.snapshot().unwrap().unwrap();
         let home = snapshot.catalog.home(&snapshot.history, now()).unwrap();
         assert!(home.pinned.is_empty());

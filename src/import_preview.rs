@@ -88,7 +88,7 @@ pub struct Controller {
     confirmations: Rc<crate::confirmations::Controller>,
     draft: RefCell<Draft>,
     queued: Cell<bool>,
-    native_request: Cell<i32>,
+    native_request: Cell<Option<(i32, bool)>>,
     worker: RefCell<Option<SyncSender<InspectionJob>>>,
     observer: Option<Observer>,
     diagnostics: bool,
@@ -106,7 +106,7 @@ impl Controller {
             confirmations,
             draft: RefCell::default(),
             queued: Cell::new(false),
-            native_request: Cell::new(0),
+            native_request: Cell::default(),
             worker: RefCell::new(None),
             observer,
             diagnostics,
@@ -383,7 +383,11 @@ impl Controller {
         };
         if !app.get_presented()
             || !(app.get_import_open()
-                || (app.get_groups_open() && request == interaction::BROWSE_EXECUTABLE))
+                || (app.get_groups_open()
+                    && matches!(
+                        request,
+                        interaction::BROWSE_EXECUTABLE | interaction::BROWSE_FOLDER
+                    )))
             || app.get_native_dialog_active()
         {
             return;
@@ -422,7 +426,8 @@ impl Controller {
             return;
         };
         app.set_native_dialog_active(true);
-        self.native_request.set(request);
+        self.native_request
+            .set(Some((request, app.get_groups_open())));
         app.invoke_suspend_input();
         self.log("native_interaction_started", &format!("request={request}"));
         let weak = self.app.clone();
@@ -457,8 +462,10 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        let Some((request, for_group)) = self.native_request.take() else {
+            return;
+        };
         app.set_native_dialog_active(false);
-        let request = self.native_request.replace(0);
         self.log(
             "native_interaction_completed",
             &format!(
@@ -473,10 +480,22 @@ impl Controller {
             }
             app.set_import_notice(error);
         }
-        if request == interaction::BROWSE_EXECUTABLE && app.get_groups_open() {
-            if action == interaction::BROWSE && paths.row_count() == 1 {
-                if let Some(path) = paths.row_data(0) {
-                    app.invoke_group_detection_selected(path);
+        // The picker belongs to the page that opened it, even after hiding.
+        // A stale group receipt must never fall through to global import.
+        if for_group {
+            if app.get_groups_open()
+                && app.get_presented()
+                && paths.row_count() == 1
+                && let Some(path) = paths.row_data(0)
+            {
+                match (request, action) {
+                    (interaction::BROWSE_EXECUTABLE, interaction::BROWSE) => {
+                        app.invoke_group_detection_selected(path)
+                    }
+                    (interaction::BROWSE_FOLDER, interaction::BROWSE_FOLDER) => {
+                        app.global::<crate::GroupTargets>().invoke_selected(path)
+                    }
+                    _ => app.invoke_group_picker_cancelled(),
                 }
             } else {
                 app.invoke_group_picker_cancelled();

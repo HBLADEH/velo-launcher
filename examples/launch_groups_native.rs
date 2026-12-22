@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use velo_slint::core::{
     config::Config,
     data::ApplicationLibrary,
-    group_run::{Report, State},
-    launch_groups::{Group, Member},
+    group_run::{EntryId, Report, Retry, State},
+    launch_groups::{Group, Member, Target},
     library,
     service::{Event, GroupSave, Runtime},
     storage,
@@ -46,7 +46,7 @@ fn save(
     request_id: u64,
     group: &Group,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    assert!(runtime.save_group(request_id, group.clone()));
+    assert!(runtime.save_group(request_id, group.clone(), runtime.group_snapshot().unwrap()));
     let mut published = None;
     let mut committed = None;
     wait(runtime, |event| {
@@ -96,9 +96,9 @@ fn wait_for_helpers_to_exit(
     Err("private helpers did not launch and exit before the deadline".into())
 }
 
-fn wait_for_running_helpers(
-    paths: &[PathBuf; 2],
-    launches: [usize; 2],
+fn wait_for_running_helpers<const N: usize>(
+    paths: &[PathBuf; N],
+    launches: [usize; N],
     deadline: Instant,
 ) -> Result<(), Box<dyn std::error::Error>> {
     while Instant::now() < deadline {
@@ -191,13 +191,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     })?;
     save(&runtime, 1, &group)?;
-    let first = runtime
-        .launch_group(group.id.clone(), Vec::new(), None, 0)
-        .unwrap();
+    let first = runtime.launch_group(group.id.clone(), None, 0).unwrap();
     assert!(
-        runtime
-            .launch_group(group.id.clone(), Vec::new(), None, 0)
-            .is_none(),
+        runtime.launch_group(group.id.clone(), None, 0).is_none(),
         "a repeated trigger must not queue another batch"
     );
     let first = completion(&runtime, first)?;
@@ -214,9 +210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let history_path = data.join("history.json");
     let after_first = storage::read::<velo_slint::core::data::History>(&history_path)?;
     assert_eq!(after_first.0[&group.id].launch_count, 1);
-    let second = runtime
-        .launch_group(group.id.clone(), Vec::new(), None, 0)
-        .unwrap();
+    let second = runtime.launch_group(group.id.clone(), None, 0).unwrap();
     let second = completion(&runtime, second)?;
     assert!(
         second
@@ -227,13 +221,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let retry = runtime
         .launch_group(
             group.id.clone(),
-            vec![group.members[1].app_id.clone()],
-            None,
+            Some(Retry {
+                run_id: second.run_id,
+                only: vec![EntryId::App(group.members[1].app_id.clone())],
+                force: None,
+            }),
             0,
         )
         .unwrap();
     let retry = completion(&runtime, retry)?;
-    assert_eq!(retry.entries[0].state, State::AlreadyRunning);
+    assert!(
+        retry.entries.is_empty(),
+        "successful members cannot be retried"
+    );
     assert!(!retry.all_already_running());
     let deadline = Instant::now() + Duration::from_secs(10);
     while paths.iter().any(|path| marker(path) == 0) && Instant::now() < deadline {
@@ -264,7 +264,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let start_group = || {
         runtime
-            .launch_group(relaunch_group.id.clone(), Vec::new(), None, 0)
+            .launch_group(relaunch_group.id.clone(), None, 0)
             .unwrap()
     };
     assert!(
@@ -310,9 +310,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(failed.entries[1].state, State::Failed);
     assert!(!failed.all_already_running());
     let retry_ids = failed.retry_ids();
-    assert_eq!(retry_ids, [relaunch_group.members[1].app_id.clone()]);
+    assert_eq!(
+        retry_ids,
+        [EntryId::App(relaunch_group.members[1].app_id.clone())]
+    );
     let retried = runtime
-        .launch_group(relaunch_group.id.clone(), retry_ids, None, 0)
+        .launch_group(
+            relaunch_group.id.clone(),
+            Some(Retry {
+                run_id: failed.run_id,
+                only: retry_ids,
+                force: None,
+            }),
+            0,
+        )
         .ok_or("native retry was rejected")?;
     let retried = completion(&runtime, retried)?;
     assert_eq!(retried.entries.len(), 1);
@@ -326,9 +337,86 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(history.0[&relaunch_group.id].launch_count, 4);
     assert_eq!(history.0[&relaunch_group.members[0].app_id].launch_count, 2);
     assert_eq!(history.0[&relaunch_group.members[1].app_id].launch_count, 3);
+    // Exercise the product service and real Shell without opening a browser
+    // or leaving Explorer windows behind. The fourth row must fail before Shell.
+    for path in &paths {
+        std::fs::write(path.with_extension("wait-for-release"), b"")?;
+    }
+    let base = Group {
+        id: "group:office".into(),
+        name: "基础办公".into(),
+        members: group.members[..2].to_vec(),
+        ..Group::default()
+    };
+    save(&runtime, 3, &base)?;
+    let absent = directory
+        .join("absent")
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_string();
+    let root = Group {
+        id: "group:dev".into(),
+        name: "嵌套验收".into(),
+        members: vec![
+            Member {
+                target: Target::SubGroup {
+                    group_id: base.id.clone(),
+                },
+                ..Member::default()
+            },
+            group.members[0].clone(),
+            group.members[2].clone(),
+            Member {
+                target: Target::Folder {
+                    member_id: "dir".into(),
+                    path: absent,
+                },
+                display_name: "失效目录".into(),
+                ..Member::default()
+            },
+        ],
+        ..Group::default()
+    };
+    save(&runtime, 4, &root)?;
+    let mut calls = Vec::new();
+    for (round, expected) in [3, 1, 0].into_iter().enumerate() {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        if round == 1 {
+            let release = paths[2].with_extension("release");
+            std::fs::write(&release, b"")?;
+            wait_for_helpers_to_exit(&paths[2..], 2, deadline)?;
+            std::fs::remove_file(release)?;
+        }
+        let report = completion(
+            &runtime,
+            runtime
+                .launch_group(root.id.clone(), None, 0)
+                .ok_or("nested run rejected")?,
+        )?;
+        assert_eq!(report.entries.len(), 4);
+        assert_eq!(report.entries[3].state, State::Failed);
+        assert_eq!(report.calls.folders, 0);
+        assert_eq!(report.calls.apps, expected);
+        calls.push(report.calls.apps);
+        wait_for_running_helpers(&paths, [2, 2, if round == 0 { 2 } else { 3 }], deadline)?;
+    }
+    for path in &paths {
+        std::fs::write(path.with_extension("release"), b"")?;
+    }
+    wait_for_helpers_to_exit(&paths, 2, Instant::now() + Duration::from_secs(12))?;
+    let markers = paths.each_ref().map(|p| marker(p) - 1);
+    assert_eq!(markers, [1, 1, 2]);
+    let history = storage::read::<velo_slint::core::data::History>(&history_path)?;
+    assert!(!history.0.contains_key(&base.id));
+    assert_eq!(history.0[&root.id].launch_count, 3);
     runtime.stop();
     let evidence = serde_json::json!({
         "synthetic": true,
+        "nested_app_shell_calls": calls,
+        "nested_app_starts": markers,
+        "nested_missing_folder_shell_calls":0,
+        "nested_root_history":history.0[&root.id].launch_count,
+        "nested_child_history":0,
         "first_submitted": 2,
         "first_skipped": 1,
         "second_submitted": 0,

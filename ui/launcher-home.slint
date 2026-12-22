@@ -1,4 +1,4 @@
-import { ActionButton, ContentScroll, Glyph, HomeSection, LauncherItem, SurfaceBackground, Theme, VisibleIconRange } from "components.slint";
+import { ActionButton, ContentScroll, FooterHint, FooterKey, Glyph, HomeSection, LauncherItem, SurfaceBackground, Theme, VisibleIconRange } from "components.slint";
 export { VisibleIconRange } from "components.slint";
 
 export global LauncherMetrics {
@@ -162,27 +162,6 @@ export component LauncherHeader inherits Rectangle {
     }
 }
 
-component FooterHint inherits Text {
-    color: Theme.muted.mix(Theme.fg, 0.35);
-    font-size: 12px;
-    font-weight: 500;
-    vertical-alignment: center;
-    horizontal-stretch: 0;
-}
-
-component FooterKey inherits Rectangle {
-    in property <string> label;
-    in property <string> icon-key;
-    width: 20px; height: 22px;
-    border-radius: 4px; border-width: 1px; border-color: Theme.border;
-    background: Theme.field;
-    if root.icon-key == "": FooterHint { text: root.label; horizontal-alignment: center; }
-    if root.icon-key != "": Glyph {
-        width: 14px; height: 14px;
-        icon-key: root.icon-key; colorize: Theme.muted.mix(Theme.fg, 0.35);
-    }
-}
-
 export component LauncherFooter inherits Rectangle {
     in property <string> status;
     in property <string> update-hint;
@@ -208,7 +187,7 @@ export component LauncherFooter inherits Rectangle {
     callback build-group();
     callback picking-toggle-view();
     callback picking-cancel();
-    callback picking-next();
+    callback picking-next(); callback picking-continue();
 
     height: LauncherMetrics.footer-height;
     background: Theme.surface;
@@ -242,10 +221,13 @@ export component LauncherFooter inherits Rectangle {
             for key in (root.grid-navigation ? ["↑", "↓", "←", "→"] : ["↑", "↓"]): FooterKey { label: key; }
             FooterHint { text: "选择"; }
             FooterKey { icon-key: "enter"; }
-            if root.space-launch && !root.file-mode: FooterKey { width: 42px; label: "Space"; }
+            if root.space-launch && !root.file-mode: FooterKey { label: "Space"; }
             FooterHint { text: root.file-mode ? "打开" : "启动"; }
-            if root.file-mode: FooterHint { text: "Ctrl+↵ 定位"; }
-            FooterKey { width: 28px; label: "Esc"; }
+            if root.file-mode: FooterKey { label: "Ctrl"; }
+            if root.file-mode: FooterHint { text: "+"; }
+            if root.file-mode: FooterKey { icon-key: "enter"; }
+            if root.file-mode: FooterHint { text: "定位"; }
+            FooterKey { label: "Esc"; }
             FooterHint { text: root.escape-label; }
         }
         if root.can-build-group: ActionButton { width: 62px; height: 24px; text: "建组合"; text-size: 12px; radius: 12px; checked: true; enabled: root.interactive; activated => { root.build-group(); } }
@@ -260,14 +242,18 @@ export component LauncherFooter inherits Rectangle {
             width: root.picking-viewing ? 62px : 44px; height: 26px; text: root.picking-viewing ? "继续搜索" : "查看";
             text-size: 12px; enabled: root.interactive; activated => { root.picking-toggle-view(); }
         }
-        if root.picking-count < 2 || root.width >= 390px: FooterHint {
+        if root.picking-count == 0 || root.width >= 430px: FooterHint {
             text: root.picking-count < 2 ? "再选 " + (2 - root.picking-count) + " 项可继续" : root.picking-count == 20 ? "已达 20 项上限" : "还能选 " + (20 - root.picking-count) + " 项";
             font-size: root.width < 390px ? 10px : 12px; color: Theme.muted;
         }
         FooterHint { text: root.status; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
         if root.width >= 500px: ActionButton { width: 22px; height: 26px; text: "刷新索引"; icon-key: "refresh"; flat: true; enabled: root.interactive; spinning: root.refreshing; activated => { root.refresh(); } }
         ActionButton { width: 46px; height: 26px; text: "取消"; text-size: 12px; enabled: root.interactive; activated => { root.picking-cancel(); } }
-        ActionButton {
+        if root.picking-count == 1: ActionButton {
+            width: 104px; height: 26px; text: "到编辑器继续"; text-size: 12px;
+            enabled: root.interactive; activated => { root.picking-continue(); }
+        }
+        if root.picking-count != 1: ActionButton {
             width: 60px; height: 26px; text: "下一步"; text-size: 12px;
             primary: root.picking-count >= 2; opacity: root.picking-count < 2 ? 0.65 : 1;
             enabled: root.interactive && root.picking-count >= 2;

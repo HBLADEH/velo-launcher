@@ -10,14 +10,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{group_elevation, launch, processes, shell};
-use crate::core::group_run::{Entry, Report, State};
-use crate::core::launch_groups::{Group, Member, generic_host, supports_admin_launch};
+use crate::core::group_run::{Entry, EntryId, Report, State};
+use crate::core::launch_groups::{Group, Member, Target, generic_host, supports_admin_launch};
 use crate::core::library;
 use crate::core::model::{AppItem, identity};
 
 const STARTUP_GRACE: Duration = Duration::from_secs(15);
 
-pub(crate) type Pending = Mutex<BTreeMap<processes::FileIdentity, Dispatch>>;
+// Distinct catalogue entries can deliberately monitor the same executable.
+type PendingKey = (processes::FileIdentity, String);
+pub(crate) type Pending = Mutex<BTreeMap<PendingKey, Dispatch>>;
 
 pub(crate) struct Dispatch {
     run_id: u64,
@@ -33,8 +35,18 @@ impl Dispatch {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Calls {
+    apps: AtomicUsize,
+    folders: AtomicUsize,
+    urls: AtomicUsize,
+    brokers: AtomicUsize,
+}
+
 pub(crate) struct Request {
+    pub calls: Calls,
     pub group: Group,
+    pub ids: Vec<EntryId>,
     pub items: Vec<Option<AppItem>>,
     pub run_id: u64,
     pub owner: isize,
@@ -68,21 +80,61 @@ pub(crate) fn run(
                 cancelled,
                 confirm,
                 update,
-                group_elevation::run,
+                |sta, owner, targets| {
+                    group_elevation::run(sta, owner, targets, &request.calls.brokers)
+                },
             )
         },
         |request, index| {
-            let apartment = shell::Apartment::new();
-            if let (Ok(apartment), Some(item)) = (&apartment, &request.items[index]) {
-                let member = &request.group.members[index];
+            let Ok(apartment) = shell::Apartment::new() else {
+                return (State::Failed, "Windows Shell 初始化失败");
+            };
+            let member = &request.group.members[index];
+            if !member.is_app() {
+                return open_target(member, request, || {
+                    stopping.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire)
+                });
+            }
+            if let Some(item) = &request.items[index] {
                 execute(
-                    member, item, apartment, request, pending, stopping, cancelled,
+                    member, item, &apartment, request, pending, stopping, cancelled,
                 )
             } else {
                 (State::Failed, "应用入口不可用，请重新选择应用")
             }
         },
     )
+}
+
+fn open_target(member: &Member, request: &Request, cancelled: impl Fn() -> bool) -> Outcome {
+    use crate::core::direct_open::{folder_path, web_address};
+    match &member.target {
+        Target::Folder { path, .. } => {
+            let Some(path) = folder_path(path).filter(|p| launch::ordinary_directory(p)) else {
+                return (State::Failed, "目录不存在或不是本地普通目录，请检查后重试");
+            };
+            if cancelled() {
+                return (State::Cancelled, "尚未打开的目录已取消");
+            }
+            match launch::shell_open_path(&path, request.owner, Some(&request.calls.folders)) {
+                Ok(()) => (State::Submitted, "已请求打开目录"),
+                Err(_) => (State::Failed, "无法打开目录，请检查权限后重试"),
+            }
+        }
+        Target::Url { url, .. } => {
+            let Some(url) = web_address(url) else {
+                return (State::Failed, "网址无效");
+            };
+            if cancelled() {
+                return (State::Cancelled, "尚未打开的网页已取消");
+            }
+            match launch::shell_open_url(&url, Some(&request.calls.urls)) {
+                Ok(()) => (State::Submitted, "已请求打开网页"),
+                Err(_) => (State::Failed, "无法打开网页，请检查默认浏览器"),
+            }
+        }
+        _ => (State::Failed, "启动目标无效"),
+    }
 }
 
 fn coordinate(
@@ -94,6 +146,7 @@ fn coordinate(
     execute: impl Fn(&Request, usize) -> Outcome + Sync,
 ) -> Report {
     let report = Mutex::new(Report {
+        calls: Default::default(),
         run_id: request.run_id,
         group_id: request.group.id.clone(),
         name: request.group.name.clone(),
@@ -101,8 +154,9 @@ fn coordinate(
             .group
             .members
             .iter()
-            .map(|member| Entry {
-                app_id: member.app_id.clone(),
+            .zip(&request.ids)
+            .map(|(member, id)| Entry {
+                id: id.clone(),
                 name: member.display_name.clone(),
                 state: State::Queued,
                 message: "",
@@ -170,6 +224,12 @@ fn coordinate(
             entry.message = "启动任务未完成，请重新检查后重试";
         }
     }
+    final_report.calls = crate::core::group_run::DispatchCounts {
+        apps: request.calls.apps.into_inner(),
+        folders: request.calls.folders.into_inner(),
+        urls: request.calls.urls.into_inner(),
+        brokers: request.calls.brokers.into_inner(),
+    };
     final_report.done = true;
     final_report
 }
@@ -302,11 +362,15 @@ fn execute(
         Err(outcome) => return outcome,
     };
     let key = prepared.key;
-    match launch::execute_group(apartment, request.owner, item) {
+    if stopping.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+        complete(pending, key, request.run_id, false, None);
+        return (State::Cancelled, "尚未启动的成员已取消");
+    }
+    match launch::execute_group(apartment, request.owner, item, &request.calls.apps) {
         Ok(process) => {
             // An indirect launch may return a handle to a bootstrapper. Only
             // the monitored executable's exit can end its grace period early.
-            let process = process.filter(|process| processes::has_image(process, key));
+            let process = process.filter(|process| processes::has_image(process, key.0));
             complete(pending, key, request.run_id, true, process);
             (State::Submitted, "")
         }
@@ -318,7 +382,7 @@ fn execute(
 }
 
 struct Prepared {
-    key: processes::FileIdentity,
+    key: PendingKey,
     target: Option<(group_elevation::Target, File)>,
 }
 
@@ -379,7 +443,7 @@ fn elevation_target(
 
 fn complete(
     pending: &Pending,
-    key: processes::FileIdentity,
+    key: PendingKey,
     run_id: u64,
     keep: bool,
     process: Option<OwnedHandle>,
@@ -445,6 +509,7 @@ fn prepare(
     let Ok(key) = processes::file_identity(&program) else {
         return Err((State::NeedsConfiguration, "运行程序不可读取，请重新选择"));
     };
+    let key = (key, member.app_id.clone());
     let presence = processes::Snapshot::capture()
         .map_or(processes::Presence::Unknown, |snapshot| {
             snapshot.presence(&program)
@@ -483,7 +548,7 @@ fn prepare(
         return Err((State::NeedsReview, "待确认启动记录过多，请重启 Velo 后重试"));
     }
     locks.insert(
-        key,
+        key.clone(),
         Dispatch {
             run_id: request.run_id,
             since: Instant::now(),
@@ -500,6 +565,7 @@ mod tests {
 
     fn request(count: usize) -> Request {
         Request {
+            calls: Default::default(),
             group: Group {
                 id: "group:test".into(),
                 name: "合成组合".into(),
@@ -512,6 +578,9 @@ mod tests {
                     .collect(),
                 ..Group::default()
             },
+            ids: (0..count)
+                .map(|i| EntryId::App(format!("app-{i}")))
+                .collect(),
             items: vec![None; count],
             run_id: 7,
             owner: 0,
@@ -574,7 +643,7 @@ mod tests {
                 .iter()
                 .all(|entry| !matches!(entry.state, State::Queued | State::Checking))
         );
-        assert_eq!(report.retry_ids(), vec!["app-1"]);
+        assert_eq!(report.retry_ids(), vec![EntryId::App("app-1".into())]);
     }
 
     #[test]
@@ -705,6 +774,67 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_broker_is_one_batch_and_does_not_downgrade_or_block_ordinary_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let request = elevation_request(directory.path());
+        let pending = Mutex::new(BTreeMap::new());
+        let stopped = AtomicBool::new(false);
+        let mut batches = 0;
+        let report = coordinate(
+            request,
+            &stopped,
+            &stopped,
+            |_| {},
+            |req, update| {
+                run_elevated(
+                    req,
+                    &pending,
+                    &stopped,
+                    &stopped,
+                    |_, names| names.len() == 2,
+                    update,
+                    |_, _, targets| {
+                        assert_eq!(targets.len(), 2);
+                        batches += 1;
+                        Err(group_elevation::Failure::Cancelled)
+                    },
+                );
+            },
+            |_, index| {
+                assert_eq!(index, 2);
+                (State::Submitted, "")
+            },
+        );
+        assert_eq!(batches, 1);
+        assert_eq!(
+            report.entries.iter().map(|e| e.state).collect::<Vec<_>>(),
+            [State::Cancelled, State::Cancelled, State::Submitted]
+        );
+        assert!(pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn folder_recovery_checks_real_directory_before_dispatch_and_honors_late_cancel() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing");
+        let member = Member {
+            target: Target::Folder {
+                member_id: "f".into(),
+                path: path.to_string_lossy().into_owned(),
+            },
+            ..Member::default()
+        };
+        let req = request(1);
+        assert_eq!(open_target(&member, &req, || false).0, State::Failed);
+        std::fs::write(&path, b"not a directory").unwrap();
+        assert_eq!(open_target(&member, &req, || false).0, State::Failed);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(open_target(&member, &req, || true).0, State::Cancelled);
+        assert_eq!(req.calls.folders.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn only_the_current_batch_or_recent_dispatch_blocks_a_confirmed_absence() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("synthetic-not-executable.exe");
@@ -712,10 +842,10 @@ mod tests {
         let apartment = shell::Apartment::new().unwrap();
         let item = library::item(&path, &mut shell::ShortcutResolver(&apartment)).unwrap();
         let member = Member::from_app(&item).unwrap();
-        let key = processes::file_identity(&path).unwrap();
+        let key = (processes::file_identity(&path).unwrap(), item.id.clone());
         let request = request(0);
         let pending = Mutex::new(BTreeMap::from([(
-            key,
+            key.clone(),
             Dispatch {
                 run_id: request.run_id - 1,
                 since: Instant::now(),

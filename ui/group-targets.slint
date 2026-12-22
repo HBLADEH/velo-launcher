@@ -1,0 +1,72 @@
+import { ActionButton, ContentScroll, LauncherItem, Theme } from "components.slint";
+import { SettingField } from "settings-controls.slint";
+
+// Per-window adapter shared by the two steps. Only acceptance changes members.
+export global GroupTargets {
+    in-out property <bool> groups-tab;
+    in property <bool> start-naming;
+    in property <bool> mixed;
+    in property <int> count;
+    in property <string> problem;
+    in property <string> notes;
+    in property <bool> active;
+    in property <bool> web;
+    in property <int> index;
+    in-out property <string> label;
+    in-out property <string> value;
+    in property <[LauncherItem]> folders;
+    pure callback host(string) -> string;
+    callback open(bool, int);
+    callback accept();
+    callback cancel();
+    callback browse();
+    callback selected(string);
+    callback remove-at(int);
+}
+
+export component TargetForm inherits FocusScope {
+    in property <bool> composing;
+    out property <bool> preedit: address.has-preedit || title.has-preedit;
+    private property <string> host-name: GroupTargets.web ? GroupTargets.host(GroupTargets.value) : "";
+    public function focus-address() { address.focus(); }
+    capture-key-pressed(event) => {
+        if !root.composing && event.text == Key.Return && (address.editing || title.editing) {
+            if !event.repeat { GroupTargets.accept(); }
+            return accept;
+        }
+        return reject;
+    }
+    Text { x: 0px; y: 6px; text: (GroupTargets.index < 0 ? "添加" : "修改") + (GroupTargets.web ? "网页" : "文件夹");
+        font-size: 19px; font-weight: 600; color: Theme.fg; }
+    Text { x: 0px; y: 52px; text: GroupTargets.web ? "完整网址" : "本地绝对路径"; font-size: 14px; color: Theme.fg; }
+    if !GroupTargets.web: ActionButton {
+        x: parent.width - 110px; y: 42px; width: 110px; text: "选择文件夹…"; flat: true;
+        enabled: root.enabled && !root.composing; label-color: Theme.accent; activated => { GroupTargets.browse(); }
+    }
+    address := SettingField {
+        x: 0px; y: 80px; width: parent.width; height: 70px; multiline: true; enabled: root.enabled;
+        text <=> GroupTargets.value; label: GroupTargets.web ? "完整网址" : "文件夹路径";
+        placeholder: GroupTargets.web ? "https://example.org/docs" : "粘贴路径或选择文件夹";
+    }
+    Text { x: 0px; y: 160px; width: parent.width; overflow: elide; font-size: 13px; color: Theme.muted;
+        text: GroupTargets.web ? (root.host-name == "" ? "仅支持完整的 HTTP(S) 网址" : "主机 · " + root.host-name)
+            : "仅复制路径，原文件夹不受影响"; }
+    Text { x: 0px; y: 196px; text: "显示名称（选填）"; font-size: 14px; color: Theme.fg; }
+    title := SettingField { x: 0px; y: 222px; width: parent.width; height: 40px; enabled: root.enabled;
+        text <=> GroupTargets.label; label: "显示名称"; placeholder: GroupTargets.web ? "默认使用主机名" : "默认使用文件夹名"; }
+    if GroupTargets.web: Text { x: 0px; y: 281px; width: parent.width; wrap: word-wrap; color: Theme.muted; font-size: 13px;
+        text: "网址会随配置备份，请勿粘贴含凭据的链接。添加时不会打开网页。"; }
+    if !GroupTargets.web && GroupTargets.folders.length > 0: Rectangle {
+        x: 0px; y: 280px; width: root.width; height: max(0px, root.height - self.y);
+        Text { x: 0px; y: 0px; text: "从已有文件夹带入"; font-size: 13px; color: Theme.muted; }
+        list := ContentScroll {
+            x: 0px; y: 25px; width: parent.width; height: max(0px, parent.height - self.y);
+            enabled: root.enabled; content-height: GroupTargets.folders.length * 39px;
+            for folder[i] in GroupTargets.folders: ActionButton {
+                x: 0px; y: i * 39px; width: list.width - 10px; height: 34px;
+                text: folder.name + "  ·  " + folder.subtitle; text-size: 13px; enabled: root.enabled;
+                activated => { GroupTargets.value = folder.subtitle; GroupTargets.label = folder.name; address.focus(); }
+            }
+        }
+    }
+}

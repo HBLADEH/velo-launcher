@@ -1,3 +1,4 @@
+import { GroupTargets } from "group-targets.slint";
 import { ActionButton, ContentScroll, Glyph, LauncherIcon, LauncherItem, Theme } from "components.slint";
 import { SettingField } from "settings-controls.slint";
 
@@ -11,6 +12,12 @@ export component GroupPicker inherits FocusScope {
     callback add(string);
     callback remove(string);
     callback next();
+    callback tab-changed();
+    function switch-tab(groups: bool) {
+        GroupTargets.groups-tab = groups;
+        root.filter = ""; root.cursor = -1; apps.content-y = 0px;
+        root.tab-changed(); query.focus();
+    }
     callback viewport-changed();
     private property <int> cursor: -1;
     private property <length> source-offset: apps.content-y;
@@ -43,6 +50,7 @@ export component GroupPicker inherits FocusScope {
         return (i+1) * 48px > -basket.content-y && i * 48px < -basket.content-y + basket.height;
     }
     function toggle(app: LauncherItem) {
+        if app.unavailable { return; }
         if app.checked { root.remove(app.id); }
         else if root.count < 20 { root.add(app.id); }
         query.select-query();
@@ -68,11 +76,21 @@ export component GroupPicker inherits FocusScope {
         }
         return reject;
     }
-    Text { x: 0px; y: 7px; text: "想一起打开哪些应用？"; font-size: 19px; font-weight: 600; color: Theme.fg; }
-    Text { x: 215px; y: 13px; text: "选择至少 2 个应用，之后就能一键启动。"; font-size: 13px; color: Theme.muted; }
+    for title[i] in ["应用", "组合"]: ActionButton {
+        x: i * 70px; y: 4px; width: 64px; height: 34px; text: title;
+        checkable: true; checked: GroupTargets.groups-tab == (i == 1);
+        enabled: root.enabled && !root.composing; activated => {root.switch-tab(i == 1);}
+    }
+    for title[i] in ["添加文件夹", "添加网页"]: ActionButton {
+        x: 148px + i * 111px; y: 4px; width: 105px; height: 34px; text: title; text-size: 13px;
+        enabled: root.enabled && !root.composing && root.count < 20;
+        activated => { GroupTargets.open(i == 1, -1); }
+    }
+    if root.width >= 710px: Text { x: query.width + 22px; y: 12px; width: parent.width - self.x; horizontal-alignment: right;
+        text: "跨组合的相同目标会合并"; font-size: 13px; color: Theme.muted; overflow: elide; }
     query := SettingField {
         x: 0px; y: 52px; width: (root.width - 22px) * 0.53; height: 42px;
-        text <=> root.filter; label: "搜索应用"; placeholder: "搜索应用"; search: true; enabled: root.enabled;
+        text <=> root.filter; label: GroupTargets.groups-tab ? "搜索组合" : "搜索应用"; placeholder: self.label; search: true; enabled: root.enabled;
     }
     if root.filter != "": ActionButton {
         x: query.width - 36px; y: query.y + 5px; width: 31px; flat: true; text: "×"; text-size: 17px;
@@ -83,7 +101,7 @@ export component GroupPicker inherits FocusScope {
         content-height: root.row-top(root.sources.length) - (root.frequent > 0 && root.frequent == root.sources.length ? 32px : 0px);
         enabled: root.enabled;
         Text { x: 9px; y: 9px; font-size: 13px; color: Theme.muted;
-            text: root.sources.length == 0 ? (root.filter == "" ? "应用库中暂无可选应用" : "没有匹配的应用，请换个关键词")
+            text: GroupTargets.groups-tab ? (root.sources.length == 0 ? "没有匹配的组合" : "启动组合") : root.sources.length == 0 ? (root.filter == "" ? "应用库中暂无可选应用" : "没有匹配的应用，请换个关键词")
                 : root.filter != "" ? "搜索结果" : root.frequent > 0 ? "常用应用" : "应用库"; }
         if root.frequent > 0 && root.frequent < root.sources.length: Text {
             x: 9px; y: root.row-top(root.frequent) - 25px; text: "其他应用"; color: Theme.muted; font-size: 13px;
@@ -93,12 +111,16 @@ export component GroupPicker inherits FocusScope {
             background: app.checked ? (Theme.dark ? #2a333e : Theme.selected) : touch.has-hover ? Theme.hover : transparent;
             border-width: 1px; border-color: query.editing && root.cursor == i ? Theme.accent : transparent;
             animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
-            opacity: touch.enabled ? 1 : 0.5;
-            accessible-role: checkbox; accessible-label: app.name; accessible-checked: app.checked;
+            opacity: touch.enabled || app.unavailable ? 1 : 0.5;
+            accessible-role: checkbox; accessible-label: app.name + " " + app.subtitle; accessible-checked: app.checked;
             accessible-action-default => { if touch.enabled { root.toggle(app); } }
             LauncherIcon { x: 10px; y: 9px; width: 27px; height: 27px; item: app; }
-            Text { x: 49px; width: parent.width - 98px; height: parent.height; vertical-alignment: center;
+            Text { x: 49px; y: 0px; width: parent.width - 98px; height: app.subtitle == "" ? parent.height : 24px; vertical-alignment: center;
                 text: app.name; font-size: 14px; color: Theme.fg; overflow: elide; }
+            if app.subtitle != "": Text {
+                x: 49px; y: 23px; width: parent.width - 90px; font-size: 12px;
+                text: app.subtitle; color: app.unavailable ? (Theme.dark ? #ffadb5 : Theme.danger) : Theme.muted; overflow: elide;
+            }
             Rectangle {
                 x: parent.width - 35px; y: 10px; width: 24px; height: 24px; border-radius: 7px;
                 background: app.checked ? Theme.primary : transparent;
@@ -107,7 +129,7 @@ export component GroupPicker inherits FocusScope {
                     icon-key: app.checked ? "check" : "plus"; colorize: app.checked ? Theme.primary-ink : Theme.muted; }
             }
             touch := TouchArea {
-                enabled: root.enabled && (app.checked || root.count < 20);
+                enabled: root.enabled && !app.unavailable && (app.checked || root.count < 20);
                 mouse-cursor: pointer;
                 clicked => { root.cursor = -1; root.toggle(app); }
                 moved => {
@@ -131,9 +153,9 @@ export component GroupPicker inherits FocusScope {
         border-radius: 13px; background: root.over ? Theme.selected : Theme.surface;
         border-width: 1px; border-color: root.over ? Theme.accent : Theme.border;
         animate background, border-color { duration: Theme.reduce-motion ? 0ms : 140ms; }
-        Text { x: 17px; y: 15px; text: "已选应用   " + root.count; font-size: 15px; font-weight: 600; color: Theme.fg; }
-        if root.count >= 2: Text { x: parent.width - 130px; y: 17px; width: 112px; horizontal-alignment: right;
-            text: root.count == 20 ? "已达 20 个上限" : "最多 20 个"; font-size: 13px; color: Theme.muted; }
+        Text { x: 17px; y: 15px; text: "已选 " + root.count + " 项"; font-size: 15px; font-weight: 600; color: Theme.fg; }
+        if root.count >= 1 && GroupTargets.count >= 0: Text { x: parent.width - 130px; y: 17px; width: 112px; horizontal-alignment: right;
+            text: "合并后 " + GroupTargets.count + " 项"; font-size: 13px; color: Theme.muted; }
         Rectangle { x: 17px; y: 51px; width: parent.width - 34px; height: 1px; background: Theme.border; }
         if root.count == 0: Rectangle {
             width: parent.width; height: 146px; y: (parent.height - self.height) / 2 + 17px;
@@ -147,8 +169,8 @@ export component GroupPicker inherits FocusScope {
                 border-radius: 15px; border-color: Theme.accent; border-width: 1px; background: Theme.surface;
                 Glyph { x: 13px; y: 13px; width: 34px; height: 34px; icon-key: "apps"; colorize: Theme.accent; }
             }
-            Text { y: 88px; width: parent.width; horizontal-alignment: center; text: "选择要一起打开的应用"; color: Theme.fg; font-size: 15px; font-weight: 600; }
-            Text { y: 117px; width: parent.width; horizontal-alignment: center; text: "点击左侧应用，或把它拖到这里"; color: Theme.muted; font-size: 13px; }
+            Text { y: 88px; width: parent.width; horizontal-alignment: center; text: "选择要一起打开的成员"; color: Theme.fg; font-size: 15px; font-weight: 600; }
+            Text { y: 117px; width: parent.width; horizontal-alignment: center; text: "勾选左侧项目，或把它拖到这里"; color: Theme.muted; font-size: 13px; }
         }
         basket := ContentScroll {
             x: 10px; y: 57px; width: parent.width - 20px; height: parent.height - 65px;
@@ -157,9 +179,9 @@ export component GroupPicker inherits FocusScope {
                 x: 0px; y: i * 48px; width: basket.width - 5px; height: 48px;
                 LauncherIcon { x: 10px; y: 10px; width: 27px; height: 27px; item: item; }
                 Text { x: 49px; height: parent.height; width: parent.width - 90px; vertical-alignment: center;
-                    text: item.name; font-size: 14px; color: Theme.fg; overflow: elide; }
+                    text: item.subtitle + " · " + item.name; font-size: 14px; color: Theme.fg; overflow: elide; }
                 ActionButton { x: parent.width - 32px; width: 32px; y: 8px; text: "×"; text-size: 17px;
-                    enabled: root.enabled; accessible-label: "移除 " + item.name; flat: true; activated => { root.remove(item.id); } }
+                    enabled: root.enabled; accessible-label: "移除 " + item.name; flat: true; activated => { GroupTargets.remove-at(i); } }
             }
         }
     }

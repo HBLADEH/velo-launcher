@@ -167,6 +167,28 @@ export component LauncherIcon inherits Rectangle {
     }
 }
 
+export component FooterHint inherits Text {
+    color: Theme.muted.mix(Theme.fg, 0.35);
+    font-size: 12px;
+    font-weight: 500;
+    vertical-alignment: center;
+    horizontal-stretch: 0;
+}
+
+export component FooterKey inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-key;
+    width: root.label == "Space" ? 42px : root.label == "Ctrl" ? 32px : root.label == "Esc" ? 28px : 20px;
+    height: 22px;
+    border-radius: 4px; border-width: 1px; border-color: Theme.border;
+    background: Theme.field;
+    if root.icon-key == "": FooterHint { text: root.label; horizontal-alignment: center; }
+    if root.icon-key != "": Glyph {
+        width: 14px; height: 14px;
+        icon-key: root.icon-key; colorize: Theme.muted.mix(Theme.fg, 0.35);
+    }
+}
+
 export component ActionButton inherits Rectangle {
     in property <string> text;
     in property <string> icon-key;

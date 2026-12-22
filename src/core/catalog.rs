@@ -145,6 +145,10 @@ impl Catalog {
         self.items.values().filter(|item| !item.is_folder())
     }
 
+    pub fn folders(&self) -> impl Iterator<Item = &Arc<AppItem>> {
+        self.items.values().filter(|item| item.is_folder())
+    }
+
     pub fn alias_eligible(&self, id: &str) -> bool {
         self.items.get(id).is_some_and(|item| alias_eligible(item))
     }

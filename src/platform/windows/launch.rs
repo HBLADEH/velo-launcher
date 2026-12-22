@@ -2,6 +2,7 @@ use std::io::{self, ErrorKind};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{
     ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HWND,
 };
@@ -45,15 +46,16 @@ pub fn execute(
     if action == Action::Launch && item.path.starts_with("velo-action:") {
         return super::system_tools::action(owner, item, |_| Err(Failure::Cancelled));
     }
-    execute_shell(apartment, owner, item, action, false).map(drop)
+    execute_shell(apartment, owner, item, action, None).map(drop)
 }
 
 pub(super) fn execute_group(
     apartment: &Apartment,
     owner: isize,
     item: &AppItem,
+    calls: &AtomicUsize,
 ) -> Result<Option<OwnedHandle>, Failure> {
-    execute_shell(apartment, owner, item, Action::Launch, true)
+    execute_shell(apartment, owner, item, Action::Launch, Some(calls))
 }
 
 fn execute_shell(
@@ -61,8 +63,9 @@ fn execute_shell(
     owner: isize,
     item: &AppItem,
     action: Action,
-    track_process: bool,
+    calls: Option<&AtomicUsize>,
 ) -> Result<Option<OwnedHandle>, Failure> {
+    let track_process = calls.is_some();
     let windows = std::env::var_os("WINDIR").ok_or(Failure::Unavailable)?;
     let command = launch::command(item, action, Path::new(&windows), |path| {
         std::fs::metadata(path).map(|metadata| metadata.is_dir())
@@ -103,6 +106,9 @@ fn execute_shell(
         hProcess: null_mut(),
         ..Default::default()
     };
+    if let Some(calls) = calls {
+        calls.fetch_add(1, Ordering::Relaxed);
+    }
     // SAFETY: caller holds an STA; HWND remains owned by the UI until worker
     // completion. NOASYNC keeps Shell from retaining stack-backed strings.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
@@ -151,6 +157,32 @@ fn missing_apps_folder_target(path: &str) -> Result<bool, Failure> {
         .any(|code| status == windows::core::HRESULT::from_win32(code).0))
 }
 
+/// Only probe a syntactically validated drive path. Check ancestors before
+/// descending so a junction cannot lead the worker into a network share.
+pub fn ordinary_directory(path: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
+    let Some(root) = path.get(..3).and_then(|s| wide(s).ok()) else {
+        return false;
+    };
+    // SAFETY: root is the NUL-terminated drive root and lives across this call.
+    if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6) {
+        return false;
+    }
+    let mut current = std::path::PathBuf::from(&path[..3]);
+    for part in std::iter::once("").chain(path[3..].split('\\')) {
+        if !part.is_empty() {
+            current.push(part);
+        }
+        if !std::fs::symlink_metadata(&current)
+            .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn open_native(path: &str, owner: isize, locate: bool) -> Result<(), Failure> {
     let target = std::path::Path::new(path);
     if !target.is_absolute()
@@ -187,22 +219,28 @@ pub fn open_native(path: &str, owner: isize, locate: bool) -> Result<(), Failure
             Err(Failure::Shell)
         };
     }
-    let (executable, arguments) = (target.to_owned(), Vec::<u16>::new());
-    let path = wide(&executable.to_string_lossy()).map_err(|_| Failure::Shell)?;
+    shell_open_path(path, owner, None)
+}
+
+pub fn shell_open_path(
+    path: &str,
+    owner: isize,
+    calls: Option<&AtomicUsize>,
+) -> Result<(), Failure> {
+    let path = wide(path).map_err(|_| Failure::Shell)?;
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         hwnd: owner as HWND,
         lpFile: path.as_ptr(),
-        lpParameters: if arguments.is_empty() {
-            null()
-        } else {
-            arguments.as_ptr()
-        },
+        lpParameters: null(),
         nShow: SW_SHOWNORMAL,
         ..Default::default()
     };
-    // SAFETY: both owned strings stay alive until ShellExecuteExW returns;
+    if let Some(calls) = calls {
+        calls.fetch_add(1, Ordering::Relaxed);
+    }
+    // SAFETY: the owned path stays alive until ShellExecuteExW returns;
     // SEE_MASK_NOASYNC prevents Windows retaining their buffers.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         Err(Failure::Shell)
@@ -212,9 +250,16 @@ pub fn open_native(path: &str, owner: isize, locate: bool) -> Result<(), Failure
 }
 
 pub fn open_url(url: &str) -> Result<(), Failure> {
+    shell_open_url(url, None)
+}
+
+pub fn shell_open_url(url: &str, calls: Option<&AtomicUsize>) -> Result<(), Failure> {
     let url = wide(url).map_err(|_| Failure::Shell)?;
     // SAFETY: the read-only URL and verb remain live through the synchronous Shell call.
     let verb = wide("open").map_err(|_| Failure::Shell)?;
+    if let Some(calls) = calls {
+        calls.fetch_add(1, Ordering::Relaxed);
+    }
     let result = unsafe {
         ShellExecuteW(
             null_mut(),

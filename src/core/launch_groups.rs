@@ -1,5 +1,10 @@
-//! Launch-group data and editor drafts. Members reference the application
-//! catalogue; dragging never launches an app or creates a separate entry.
+//! Versioned group documents, graph validation and editor drafts.
+
+mod graph;
+#[cfg(test)]
+mod mixed_tests;
+mod wire;
+pub use graph::{Leaf, MemberKey};
 
 use std::collections::BTreeSet;
 use std::io;
@@ -38,6 +43,8 @@ pub struct RunningRule {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Member {
+    #[serde(skip)]
+    pub target: Target,
     pub app_id: String,
     pub display_name: String,
     pub running_rule: RunningRule,
@@ -47,7 +54,49 @@ pub struct Member {
     pub unknown: UnknownFields,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Target {
+    #[default]
+    App,
+    Folder {
+        member_id: String,
+        path: String,
+    },
+    Url {
+        member_id: String,
+        url: String,
+    },
+    SubGroup {
+        group_id: String,
+    },
+}
+
 impl Member {
+    pub fn is_app(&self) -> bool {
+        self.target == Target::App
+    }
+
+    pub fn reference(&self) -> Option<&str> {
+        match &self.target {
+            Target::SubGroup { group_id } => Some(group_id),
+            _ => None,
+        }
+    }
+
+    pub fn key(&self) -> Result<MemberKey> {
+        use super::direct_open::{folder_path, web_address};
+        Ok(match &self.target {
+            Target::App => MemberKey::App(self.app_id.clone()),
+            Target::SubGroup { group_id } => MemberKey::Group(group_id.clone()),
+            Target::Folder { path, .. } => {
+                MemberKey::Folder(folder_path(path).ok_or_else(|| invalid("请输入本地绝对目录"))?)
+            }
+            Target::Url { url, .. } => MemberKey::Url(
+                web_address(url).ok_or_else(|| invalid("请输入完整的 HTTP(S) 地址"))?,
+            ),
+        })
+    }
+
     pub fn is_eligible(item: &AppItem) -> bool {
         supports_entry(item) && has_member_identity(&item.id, &item.name)
     }
@@ -66,6 +115,25 @@ impl Member {
     }
 
     fn validate(&self) -> Result<()> {
+        if !self.is_app() {
+            if self.launch_as_admin
+                || self.running_rule != RunningRule::default()
+                || !self.app_id.is_empty()
+                || ["app_id", "running_rule", "launch_as_admin"]
+                    .iter()
+                    .any(|k| self.unknown.contains_key(*k))
+            {
+                return Err(invalid("只有应用可以设置运行检测或管理员权限"));
+            }
+            match &self.target {
+                Target::Folder { member_id, .. } | Target::Url { member_id, .. }
+                    if has_member_identity(member_id, &self.display_name) => {}
+                Target::SubGroup { group_id }
+                    if !group_id.is_empty() && self.display_name.is_empty() => {}
+                _ => return Err(invalid("成员缺少标识或名称")),
+            }
+            return Ok(());
+        }
         if !has_member_identity(&self.app_id, &self.display_name) {
             return Err(invalid("member identity and name required"));
         }
@@ -97,7 +165,7 @@ impl Member {
 }
 
 fn has_member_identity(id: &str, name: &str) -> bool {
-    !id.is_empty() && !name.trim().is_empty()
+    !id.trim().is_empty() && !name.trim().is_empty() && !id.contains('\0') && !name.contains('\0')
 }
 
 fn target(item: &AppItem) -> &str {
@@ -153,11 +221,11 @@ fn supports_entry(item: &AppItem) -> bool {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Group {
+pub struct Group<M = Member> {
     pub id: String,
     pub name: String,
     pub aliases: Vec<String>,
-    pub members: Vec<Member>,
+    pub members: Vec<M>,
     #[serde(flatten)]
     pub unknown: UnknownFields,
 }
@@ -169,7 +237,15 @@ impl Group {
             name: self.name.clone(),
             keywords: Some(self.aliases.clone()),
             source: LAUNCH_GROUP_SOURCE.into(),
-            description: format!("启动组合 · {} 个应用", self.members.len()),
+            description: format!(
+                "启动组合 · {} {}",
+                self.members.len(),
+                if self.members.iter().all(Member::is_app) {
+                    "个应用"
+                } else {
+                    "项"
+                }
+            ),
             pinned,
             ..AppItem::default()
         }
@@ -193,30 +269,38 @@ impl Group {
                 alias.trim().is_empty() || alias.chars().count() > 32 || alias.contains('\0')
             })
         {
-            return Err(invalid("invalid group name or aliases"));
+            return Err(invalid("请检查组合名称和别名"));
         }
         if !(2..=MAX_MEMBERS).contains(&self.members.len()) {
-            return Err(invalid("groups require two to twenty members"));
+            return Err(invalid(format!(
+                "「{}」有 {} 项，请保留 2–20 个直接成员",
+                self.name,
+                self.members.len()
+            )));
         }
         let mut ids = BTreeSet::new();
+        let mut stable = BTreeSet::new();
         for member in &self.members {
             member.validate()?;
-            if !ids.insert(&member.app_id) {
-                return Err(invalid("duplicate group member"));
+            if let Target::Folder { member_id, .. } | Target::Url { member_id, .. } = &member.target
+                && !stable.insert(member_id)
+            {
+                return Err(invalid("成员标识重复"));
+            }
+            if !ids.insert(member.key()?) {
+                return Err(invalid(format!("「{}」中存在重复成员", self.name)));
             }
         }
         Ok(())
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "wire::Document")]
 pub struct Collection {
     pub version: u32,
     pub groups: Vec<Group>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pinned: Vec<String>,
-    #[serde(flatten)]
     pub unknown: UnknownFields,
 }
 
@@ -238,22 +322,59 @@ impl JsonDocument for Collection {
         Ok(())
     }
 
+    fn before_commit(&self, path: &Path, current: &Self) -> Result<()> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && current == &Self::default() => {
+                return Ok(());
+            }
+            Err(e) => return Err(DataError::new("read current launch groups", e)),
+        };
+        if &Self::decode(&bytes)? != current {
+            return Err(invalid("组合文件已变化，请重新载入"));
+        }
+        if current.version == 1 && self.version == 2 {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            let directory = path.with_file_name("backups");
+            std::fs::create_dir_all(&directory)
+                .map_err(|e| DataError::new("create group backup directory", e))?;
+            let metadata = std::fs::symlink_metadata(&directory)
+                .map_err(|e| DataError::new("check group backup directory", e))?;
+            if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                return Err(invalid("备份目录不可用，已取消升级"));
+            }
+            super::storage::preserve_bytes(&directory, "launch-groups-v1", &bytes)?;
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<()> {
-        if self.version != 1 || self.groups.len() > MAX_GROUPS || self.pinned.len() > MAX_GROUPS {
-            return Err(invalid("unsupported version or group limit exceeded"));
+        if !matches!(self.version, 1 | 2)
+            || self.groups.len() > MAX_GROUPS
+            || self.pinned.len() > MAX_GROUPS
+        {
+            return Err(invalid("组合版本不支持或已超过 50 组"));
         }
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for group in &self.groups {
             group.validate()?;
+            if self.version == 1 && group.members.iter().any(|m| !m.is_app()) {
+                return Err(invalid("新版成员必须使用版本 2"));
+            }
             if !ids.insert(&group.id) {
                 return Err(invalid("duplicate group identity"));
             }
             for name in std::iter::once(&group.name).chain(&group.aliases) {
                 if !names.insert(normalize(name)) {
-                    return Err(invalid("duplicate group name or alias"));
+                    return Err(invalid("组合名称或别名重复"));
                 }
             }
+        }
+        for root in &self.groups {
+            self.expand(root)?;
         }
         let pins: BTreeSet<_> = self.pinned.iter().collect();
         if pins.len() != self.pinned.len() {
@@ -297,6 +418,9 @@ impl Collection {
 
     pub fn with_group(&self, group: Group) -> Result<Self> {
         let mut next = self.clone();
+        if group.members.iter().any(|m| !m.is_app()) {
+            next.version = 2;
+        }
         if let Some(existing) = next.groups.iter_mut().find(|old| old.id == group.id) {
             *existing = group;
         } else {
@@ -308,7 +432,13 @@ impl Collection {
 
     pub fn without_group(&self, id: &str) -> Result<Self> {
         let mut next = self.clone();
+        if !self.groups.iter().any(|g| g.id == id) {
+            return Err(invalid("组合已删除"));
+        }
         next.groups.retain(|group| group.id != id);
+        for group in &mut next.groups {
+            group.members.retain(|m| m.reference() != Some(id));
+        }
         next.pinned.retain(|pinned| pinned != id);
         next.validate()?;
         Ok(next)
@@ -392,7 +522,8 @@ impl Draft {
         }
         if let Some(group) = &mut self.group {
             for member in members {
-                if group.members.iter().any(|old| old.app_id == member.app_id) {
+                let key = member.key().ok();
+                if group.members.iter().any(|old| old.key().ok() == key) {
                     result.duplicate += 1;
                 } else if group.members.len() == MAX_MEMBERS {
                     result.overflow += 1;
@@ -407,11 +538,58 @@ impl Draft {
 
     pub fn remove(&mut self, app_id: &str) {
         if let Some(group) = &mut self.group {
-            group.members.retain(|member| member.app_id != app_id);
+            group
+                .members
+                .retain(|member| !member.is_app() || member.app_id != app_id);
             // A file already queued for inspection must not re-add a removed
             // member. Other late files can be explicitly dragged again.
             self.generation = self.generation.wrapping_add(1);
         }
+    }
+
+    pub fn remove_at(&mut self, index: usize) {
+        if let Some(group) = &mut self.group
+            && index < group.members.len()
+        {
+            group.members.remove(index);
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// Editing a local target preserves its stable identity and extension fields.
+    pub fn set_target(&mut self, index: Option<usize>, member: Member) -> Result<()> {
+        member.validate()?;
+        let key = member.key()?;
+        let group = self
+            .group
+            .as_mut()
+            .ok_or_else(|| invalid("组合草稿已关闭"))?;
+        if group
+            .members
+            .iter()
+            .enumerate()
+            .any(|(i, old)| Some(i) != index && old.key().ok().as_ref() == Some(&key))
+        {
+            return Err(invalid("该目标已经在组合中"));
+        }
+        if let Some(index) = index {
+            let old = group
+                .members
+                .get_mut(index)
+                .ok_or_else(|| invalid("成员已移除"))?;
+            match (&mut old.target, member.target) {
+                (Target::Folder { path, .. }, Target::Folder { path: new, .. }) => *path = new,
+                (Target::Url { url, .. }, Target::Url { url: new, .. }) => *url = new,
+                _ => return Err(invalid("成员类型已变化")),
+            }
+            old.display_name = member.display_name;
+        } else {
+            if group.members.len() >= MAX_MEMBERS {
+                return Err(invalid("每组最多 20 项"));
+            }
+            group.members.push(member);
+        }
+        Ok(())
     }
 
     pub fn set_running_rule(&mut self, app_id: &str, mut rule: RunningRule) {
@@ -419,7 +597,7 @@ impl Draft {
             group
                 .members
                 .iter_mut()
-                .find(|member| member.app_id == app_id)
+                .find(|member| member.is_app() && member.app_id == app_id)
         }) {
             for (key, value) in &member.running_rule.unknown {
                 rule.unknown
@@ -435,7 +613,7 @@ impl Draft {
             group
                 .members
                 .iter_mut()
-                .find(|member| member.app_id == app_id)
+                .find(|member| member.is_app() && member.app_id == app_id)
         }) else {
             return false;
         };
@@ -452,8 +630,8 @@ impl Draft {
     }
 }
 
-fn invalid(reason: &'static str) -> DataError {
-    DataError::new("validate launch groups", reason)
+fn invalid(reason: impl Into<String>) -> DataError {
+    DataError::new("validate launch groups", reason.into())
 }
 
 #[cfg(test)]
@@ -672,7 +850,7 @@ mod tests {
         let path = directory.path().join("launch-groups.json");
         for bytes in [
             b"{ invalid original\r\n".as_slice(),
-            br#"{"version":2,"groups":[],"future":"keep"}"#,
+            br#"{"version":3,"groups":[],"future":"keep"}"#,
             br#"{"version":1,"groups":null}"#,
         ] {
             std::fs::write(&path, bytes).unwrap();

@@ -51,6 +51,7 @@ pub(crate) fn run(
     _apartment: &shell::Apartment,
     owner: isize,
     targets: &[Target],
+    calls: &std::sync::atomic::AtomicUsize,
 ) -> Result<u32, Failure> {
     let executable = std::env::current_exe().map_err(|_| Failure::Shell)?;
     let path = shell_path(&executable);
@@ -69,6 +70,7 @@ pub(crate) fn run(
         nShow: SW_HIDE,
         ..Default::default()
     };
+    calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // SAFETY: the COM apartment is live. The caller retains the owner HWND,
     // and all NUL-terminated parameter buffers live through this Shell call.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {

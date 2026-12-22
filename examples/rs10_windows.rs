@@ -314,7 +314,7 @@ fn prepare_ui(directory: &Path, groups: bool) -> Result {
     if groups {
         let current = std::env::current_exe()?;
         let helper = current.with_file_name("launch_groups_helper.exe");
-        for name in ["RS10 启动验证", "RS10 组合乙"] {
+        for name in ["RS10 启动验证", "RS10 组合乙", "G2a Code"] {
             let executable = apps.join(format!("{name}.exe"));
             fs::copy(&helper, &executable)?;
             fs::write(executable.with_extension("wait-for-release"), b"")?;

@@ -493,17 +493,19 @@ impl Controller {
                     return false;
                 };
                 match command {
-                    crate::group_editor::Command::Save(request_id, group) => {
-                        controller.runtime.borrow().save_group(request_id, group)
-                    }
-                    crate::group_editor::Command::Delete(id) => {
-                        controller.runtime.borrow().manage(Manage::DeleteGroup(id))
-                    }
+                    crate::group_editor::Command::Save(request_id, group, base) => controller
+                        .runtime
+                        .borrow()
+                        .save_group(request_id, group, base),
+                    crate::group_editor::Command::Delete(id, base) => controller
+                        .runtime
+                        .borrow()
+                        .manage(Manage::DeleteGroup(id, base)),
                     crate::group_editor::Command::Detection(ticket, path) => {
                         controller.runtime.borrow().group_detection(ticket, path)
                     }
-                    crate::group_editor::Command::Run { id, only, force } => {
-                        controller.launch_group(id, only, force)
+                    crate::group_editor::Command::Run { id, retry } => {
+                        controller.launch_group(id, retry)
                     }
                     crate::group_editor::Command::Activate {
                         run_id,
@@ -587,7 +589,7 @@ impl Controller {
                             && run.presentation == self.group_presentation()
                     });
                     if current && group_foreground(&app) && !app.get_native_dialog_active() {
-                        self.confirm_group_elevation(name, members);
+                        self.confirm_group_elevation(run_id, name, members);
                     } else {
                         self.runtime.borrow().answer_system_prompt(false);
                     }
@@ -1073,6 +1075,11 @@ impl Controller {
         app.on_picking_escape(callback(Self::escape_picking));
         app.on_picking_cancel(callback(Self::cancel_picking));
         app.on_picking_next(callback(Self::edit_picked_members));
+        app.on_picking_continue(callback(|controller, app| {
+            if controller.picking_active(app) && app.get_picking_count() == 1 {
+                controller.open_picked_members(app, false);
+            }
+        }));
         app.on_group_return_to_picking(callback(Self::return_to_picking));
     }
 
@@ -1194,14 +1201,17 @@ impl Controller {
     }
 
     fn edit_picked_members(self: &Rc<Self>, app: &AppWindow) {
-        if !self.picking_active(app) || app.get_picking_count() < 2 {
-            return;
+        if self.picking_active(app) && app.get_picking_count() >= 2 {
+            self.open_picked_members(app, true);
         }
+    }
+
+    fn open_picked_members(self: &Rc<Self>, app: &AppWindow, naming: bool) {
         let Some(editor) = self.groups.borrow().clone() else {
             return;
         };
         app.set_picking_members(false);
-        if let Err(notice) = editor.edit_current_draft() {
+        if let Err(notice) = editor.edit_current_draft(naming) {
             app.set_picking_members(true);
             app.set_selection_notice(notice.into());
         }
@@ -1425,7 +1435,7 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.groups.groups.iter().any(|group| group.id == id))
         {
-            self.launch_group(id.into(), Vec::new(), None);
+            self.launch_group(id.into(), None);
             return;
         }
         self.choose_application(id, action, false);
@@ -1516,7 +1526,7 @@ impl Controller {
         true
     }
 
-    fn launch_group(&self, id: String, only: Vec<String>, force: Option<String>) -> bool {
+    fn launch_group(&self, id: String, retry: Option<velo_slint::core::group_run::Retry>) -> bool {
         if self.picking.borrow().is_some() {
             return false;
         }
@@ -1529,10 +1539,7 @@ impl Controller {
         let Some(owner) = owner(&app) else {
             return false;
         };
-        let run_id = self
-            .runtime
-            .borrow()
-            .launch_group(id.clone(), only, force, owner);
+        let run_id = self.runtime.borrow().launch_group(id.clone(), retry, owner);
         if let Some(run_id) = run_id {
             app.set_group_notice("".into());
             app.set_group_feedback("".into());
@@ -1570,6 +1577,27 @@ impl Controller {
             return;
         }
         let done = report.done;
+        if done && let Some(observer) = &self.observer {
+            use velo_slint::core::group_run::{EntryId, State};
+            let mut accepted = [0; 3];
+            for entry in &report.entries {
+                if entry.state == State::Submitted {
+                    accepted[match entry.id {
+                        EntryId::App(_) => 0,
+                        EntryId::Folder(_) => 1,
+                        EntryId::Url(_) => 2,
+                    }] += 1;
+                }
+            }
+            let calls = &report.calls;
+            observer.event(
+                "group_dispatch",
+                &format!(
+                    "run={} whole={} rows={} app_calls={} folder_calls={} url_calls={} broker_calls={} app_ok={} folder_ok={} url_ok={}",
+                    report.run_id,report.whole_group,report.entries.len(),calls.apps,calls.folders,calls.urls,calls.brokers,accepted[0],accepted[1],accepted[2]
+                ),
+            );
+        }
         let submitted = report.has_submissions();
         let all_running = report.all_already_running();
         let summary = report.summary();
@@ -1894,7 +1922,7 @@ impl Controller {
             });
     }
 
-    fn confirm_group_elevation(&self, name: String, members: Vec<String>) {
+    fn confirm_group_elevation(self: &Rc<Self>, run_id: u64, name: String, members: Vec<String>) {
         let detail = format!(
             "Windows 会在需要时为本批应用请求一次授权。普通应用照常启动。\n\n• {}",
             members.join("\n• ")
@@ -1903,12 +1931,23 @@ impl Controller {
             confirmations::question("以管理员身份启动应用？", detail, "继续授权", "lock");
         confirmation.subject = name.into();
         confirmation.cancel_label = "跳过提权".into();
-        let runtime = Rc::downgrade(&self.runtime);
+        let controller = Rc::downgrade(self);
         if !self
             .confirmations
             .show(confirmation, false, move |accepted| {
-                if let Some(runtime) = runtime.upgrade() {
-                    runtime.borrow().answer_system_prompt(accepted);
+                if let Some(this) = controller.upgrade()
+                    && let Some(run) = this
+                        .group_run
+                        .borrow()
+                        .as_ref()
+                        .filter(|run| run.run_id == run_id)
+                {
+                    let current = run.view == this.group_view.get()
+                        && run.presentation == this.group_presentation()
+                        && this.app.upgrade().is_some_and(|app| group_foreground(&app));
+                    this.runtime
+                        .borrow()
+                        .answer_system_prompt(accepted && current);
                 }
             })
         {

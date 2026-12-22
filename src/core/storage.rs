@@ -190,6 +190,7 @@ impl<T: JsonDocument> Store<T> {
             .map_err(|_| DataError::new("commit data", "commit lock poisoned"))?;
         let current = self.snapshot()?;
         let next = change(&current)?;
+        next.before_commit(&self.path, &current)?;
         write(&self.path, &next)?;
         let next = Arc::new(next);
         *self

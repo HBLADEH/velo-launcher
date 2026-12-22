@@ -40,16 +40,64 @@ impl State {
     }
 }
 
+/// Report identity never includes the directory or URL in the UI model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryId {
+    App(String),
+    Folder(String),
+    Url(String),
+}
+impl EntryId {
+    pub fn app_id(&self) -> Option<&str> {
+        if let Self::App(id) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::App(_) => "应用",
+            Self::Folder(_) => "目录",
+            Self::Url(_) => "网页",
+        }
+    }
+    pub fn token(&self) -> String {
+        match self {
+            Self::App(id) => format!("app:{id}"),
+            Self::Folder(id) => format!("folder:{id}"),
+            Self::Url(id) => format!("url:{id}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Retry {
+    pub run_id: u64,
+    pub only: Vec<EntryId>,
+    pub force: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
-    pub app_id: String,
+    pub id: EntryId,
     pub name: String,
     pub state: State,
     pub message: &'static str,
 }
 
+/// Shell calls include failures. A single broker call may cover multiple apps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DispatchCounts {
+    pub apps: usize,
+    pub folders: usize,
+    pub urls: usize,
+    pub brokers: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Report {
+    pub calls: DispatchCounts,
     pub run_id: u64,
     pub group_id: String,
     pub name: String,
@@ -71,16 +119,34 @@ impl Report {
         self.entries
             .iter()
             .filter(|entry| entry.state == State::Submitted)
-            .map(|entry| entry.app_id.as_str())
+            .filter_map(|entry| entry.id.app_id())
             .chain(group.then_some(self.group_id.as_str()))
     }
 
-    pub fn retry_ids(&self) -> Vec<String> {
+    pub fn retry_ids(&self) -> Vec<EntryId> {
         self.entries
             .iter()
             .filter(|entry| entry.state.retryable())
-            .map(|entry| entry.app_id.clone())
+            .map(|entry| entry.id.clone())
             .collect()
+    }
+
+    pub fn accepts(&self, group_id: &str, retry: &Retry) -> bool {
+        self.done
+            && self.group_id == group_id
+            && self.run_id == retry.run_id
+            && !retry.only.is_empty()
+            && retry.only.iter().all(|id| {
+                self.entries.iter().any(|e| {
+                    e.id == *id
+                        && e.state.retryable()
+                        && retry.force.as_ref().is_none_or(|app| {
+                            retry.only.len() == 1
+                                && e.state == State::NeedsReview
+                                && e.id.app_id() == Some(app)
+                        })
+                })
+            })
     }
 
     pub fn has_submissions(&self) -> bool {
@@ -172,13 +238,14 @@ mod tests {
     #[test]
     fn only_a_new_launch_request_counts_as_a_submission() {
         let mut report = Report {
+            calls: Default::default(),
             run_id: 1,
             group_id: "group:synthetic".into(),
             name: "Synthetic group".into(),
             entries: [State::AlreadyRunning, State::Pending, State::Failed]
                 .into_iter()
                 .map(|state| Entry {
-                    app_id: String::new(),
+                    id: EntryId::App(String::new()),
                     name: String::new(),
                     state,
                     message: "",
@@ -203,8 +270,45 @@ mod tests {
     }
 
     #[test]
+    fn mixed_history_counts_only_submitted_apps_and_one_whole_root() {
+        let mut report = Report {
+            calls: Default::default(),
+            run_id: 7,
+            group_id: "group:root".into(),
+            name: String::new(),
+            entries: [
+                EntryId::App("a".into()),
+                EntryId::Folder("f".into()),
+                EntryId::Url("u".into()),
+            ]
+            .into_iter()
+            .map(|id| Entry {
+                id,
+                name: String::new(),
+                state: State::Submitted,
+                message: "",
+            })
+            .collect(),
+            done: true,
+            history_saved: true,
+            whole_group: true,
+        };
+        assert_eq!(
+            report.history_ids().collect::<Vec<_>>(),
+            ["a", "group:root"]
+        );
+        report.entries[0].state = State::Failed;
+        assert_eq!(report.history_ids().collect::<Vec<_>>(), ["group:root"]);
+        report.whole_group = false;
+        assert_eq!(report.history_ids().count(), 0);
+        report.entries[0].state = State::Submitted;
+        assert_eq!(report.history_ids().collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
     fn all_running_requires_a_nonempty_completed_whole_group() {
         let mut report = Report {
+            calls: Default::default(),
             run_id: 1,
             group_id: "group:synthetic".into(),
             name: "Synthetic group".into(),
@@ -221,7 +325,7 @@ mod tests {
             State::AlreadyRunning,
         ] {
             report.entries = vec![Entry {
-                app_id: "first".into(),
+                id: EntryId::App("first".into()),
                 name: "First".into(),
                 state,
                 message: "",

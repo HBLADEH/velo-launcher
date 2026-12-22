@@ -1,9 +1,9 @@
-import { ActionButton, ContentScroll, Glyph, LauncherIcon, LauncherItem, Theme } from "components.slint";
+import { ActionButton, ContentScroll, FooterHint, FooterKey, Glyph, LauncherIcon, LauncherItem, Theme } from "components.slint";
 
 export struct GroupMemberRow {
     id: string, name: string, status: string, review: bool,
     admin-supported: bool, launch-as-admin: bool,
-    switch-run: string, switch-group: string,
+    member-kind: string, retry-token: string, switch-run: string, switch-group: string,
     label: string, detail: string, tone: string,
 }
 
@@ -54,7 +54,7 @@ component MemberTile inherits Rectangle {
         horizontal-alignment: center; vertical-alignment: top;
         wrap: word-wrap; overflow: elide;
     }
-    accessible-role: text; accessible-label: root.extra > 0 ? "另有 " + root.extra + " 个应用" : root.app.name;
+    accessible-role: text; accessible-label: root.extra > 0 ? "另有 " + root.extra + " 项" : root.app.name;
 }
 
 component Card inherits Rectangle {
@@ -81,7 +81,7 @@ component Card inherits Rectangle {
         color: Theme.fg; overflow: elide; vertical-alignment: center;
     }
     if !root.expanded: Text {
-        x: title.x; y: title.y + 33px; width: 90px; text: root.group.apps.length + " 个应用";
+        x: title.x; y: title.y + 33px; width: 90px; text: root.group.apps.length + " 项";
         color: Theme.muted; font-size: 13px;
     }
     if root.expanded: Rectangle {
@@ -146,8 +146,8 @@ component ActivityRow inherits Rectangle {
     in property <bool> compact;
     in property <bool> enabled;
     in property <bool> retryable;
-    callback toggle(); callback edit(); callback retry();
-    callback activate-member(string, string, string); callback force(string);
+    callback toggle(); callback edit(); callback retry(string, string);
+    callback activate-member(string, string, string); callback force(string, string);
     private property <length> rail: root.compact ? 68px : 86px;
     private property <length> pad: root.compact ? 14px : 20px;
     Text {
@@ -173,7 +173,7 @@ component ActivityRow inherits Rectangle {
             overflow: elide; vertical-alignment: center;
         }
         if root.expanded: Text {
-            x: name.x + name.width + 12px; y: 0px; height: Style.header; text: root.run.apps.length + " 个应用";
+            x: name.x + name.width + 12px; y: 0px; height: Style.header; text: root.run.apps.length + " 项";
             color: Theme.muted; font-size: 13px; vertical-alignment: center;
         }
         if !root.expanded: Rectangle {
@@ -205,7 +205,7 @@ component ActivityRow inherits Rectangle {
             height: parent.height - self.y;
             for entry[j] in root.run.results: Rectangle {
                 y: j * Style.result; width: parent.width; height: Style.result;
-                private property <bool> action: root.latest && (entry.review || entry.switch-run != "");
+                private property <bool> action: root.latest && (entry.retry-token != "" || entry.review || entry.switch-run != "");
                 Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
                 LauncherIcon {
                     x: 0px; y: (parent.height - self.height) / 2; width: 24px; height: 24px;
@@ -213,7 +213,7 @@ component ActivityRow inherits Rectangle {
                 }
                 Text {
                     x: 35px; y: entry.detail == "" ? 0px : 4px; width: result.x - self.x - 8px;
-                    height: entry.detail == "" ? parent.height : 23px; text: entry.name;
+                    height: entry.detail == "" ? parent.height : 23px; text: entry.member-kind + " · " + entry.name;
                     color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center;
                 }
                 if entry.detail != "": Text {
@@ -230,9 +230,10 @@ component ActivityRow inherits Rectangle {
                 if self.action: ActionButton {
                     x: parent.width - self.width; y: (parent.height - self.height) / 2;
                     width: 77px; height: 30px; text-size: 12px; enabled: root.enabled;
-                    text: entry.review ? "仍然打开" : "切回";
+                    text: entry.review ? "仍然打开" : entry.retry-token != "" ? "重试" : "切回";
                     activated => {
-                        if entry.review { root.force(entry.id); }
+                        if entry.review { root.force(root.run.run-id, entry.id); }
+                        else if entry.retry-token != "" { root.retry(root.run.run-id, entry.retry-token); }
                         else { root.activate-member(entry.switch-run, entry.switch-group, entry.id); }
                     }
                 }
@@ -246,13 +247,13 @@ component ActivityRow inherits Rectangle {
                 }
                 edit-btn := ActionButton {
                     x: parent.width - self.width - (root.retryable ? 130px : 0px); y: 11px; width: 96px; height: 34px;
-                    flat: true; text: "编辑组合"; text-size: 12px; icon-key: "edit"; show-icon-label: true;
+                    visible: root.latest; flat: true; text: "编辑组合"; text-size: 12px; icon-key: "edit"; show-icon-label: true;
                     enabled: root.enabled; activated => { root.edit(); }
                 }
                 if root.retryable: ActionButton {
                     x: parent.width - self.width; y: 11px; width: 122px; height: 34px;
                     primary: true; text: "重试未完成项"; text-size: 13px; enabled: root.enabled;
-                    activated => { root.retry(); }
+                    activated => { root.retry(root.run.run-id, ""); }
                 }
             }
         }
@@ -274,7 +275,7 @@ export component GroupOverview inherits FocusScope {
     in property <bool> show-result;
     callback create(); callback edit(string); callback remove-group(string);
     callback pin-toggled(string); callback run(string);
-    callback retry(); callback force(string); callback cancel();
+    callback retry(string, string); callback force(string, string); callback cancel();
     callback activate-member(string, string, string);
     callback viewport-changed();
 
@@ -497,7 +498,7 @@ export component GroupOverview inherits FocusScope {
             latest: i == 0; last: i == root.activity.length - 1; compact: root.compact;
             enabled: root.ready && log.enabled; retryable: self.latest && root.retryable;
             toggle => { root.toggle-run(i); } edit => { root.edit(run.id); }
-            retry => { root.retry(); } force(id) => { root.force(id); }
+            retry(run, token) => { root.retry(run, token); } force(run, id) => { root.force(run, id); }
             activate-member(token, group, id) => { root.activate-member(token, group, id); }
         }
     }
@@ -511,7 +512,7 @@ export component GroupOverview inherits FocusScope {
         }
         Text {
             y: parent.height / 2 + 20px; height: 48px; width: parent.width; horizontal-alignment: center;
-            text: root.history ? "启动组合后，可以在这里查看每个应用的启动结果。"
+            text: root.history ? "启动组合后，可以在这里查看每一项的启动结果。"
                 : root.available ? "点「新建组合」，选择两个或更多应用，以后就能一起打开。" : "原件已保留。请检查数据文件后重启，其他应用仍可使用。";
             color: Theme.muted; font-size: 13px; wrap: word-wrap;
         }
@@ -522,24 +523,31 @@ export component GroupOverview inherits FocusScope {
         Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
         Glyph { x: root.pad; y: (parent.height - 16px) / 2; width: 16px; height: 16px; icon-key: "info"; }
         Text {
-            x: root.pad + 23px; width: parent.width - self.x - root.pad - (root.run-busy ? 140px : root.notice != "" ? 106px : 248px);
+            x: root.pad + 23px; width: max(0px, actions.x - self.x - 12px);
             height: parent.height; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
             text: root.run-busy ? "正在检查并启动应用…" : root.notice != "" ? root.notice
                 : root.history ? "退出 Velo 后，记录会自动清空" : "已在运行的应用会自动跳过";
         }
-        if root.run-busy: ActionButton {
-            x: parent.width - self.width - root.pad; y: (parent.height - self.height) / 2; width: 130px;
-            text: "取消尚未启动项"; text-size: 12px; enabled: root.can-cancel; activated => { root.cancel(); }
-        }
-        if !root.run-busy && !root.history && root.show-result && root.activity.length > 0: ActionButton {
-            x: parent.width - self.width - root.pad; y: (parent.height - self.height) / 2; width: 92px;
-            text: "查看结果"; text-size: 12px; enabled: root.enabled;
-            activated => { root.reset-activity(); root.switch-tab(2); }
-        }
-        if !root.run-busy && root.notice == "": Text {
-            x: parent.width - self.width - root.pad; width: 246px; height: parent.height;
-            text: root.history ? "↑ ↓ 选择记录      Enter 展开或收起" : "↑ ↓ 选择     空格 查看成员     Enter 启动";
-            font-size: 12px; color: Theme.muted; horizontal-alignment: right; vertical-alignment: center;
+        actions := HorizontalLayout {
+            x: parent.width - self.width - root.pad; y: (parent.height - self.height) / 2;
+            width: self.preferred-width; height: self.preferred-height;
+            if root.run-busy: ActionButton {
+                width: 130px;
+                text: "取消尚未启动项"; text-size: 12px; enabled: root.can-cancel; activated => { root.cancel(); }
+            }
+            if !root.run-busy && !root.history && root.show-result && root.activity.length > 0: ActionButton {
+                width: 92px; text: "查看结果"; text-size: 12px; enabled: root.enabled;
+                activated => { root.reset-activity(); root.switch-tab(2); }
+            }
+            if !root.run-busy && root.notice == "": HorizontalLayout {
+                width: self.preferred-width; height: 22px; spacing: 4px;
+                for key in ["↑", "↓"]: FooterKey { label: key; }
+                FooterHint { text: root.history ? "选择记录" : "选择"; }
+                if !root.history: FooterKey { label: "Space"; }
+                if !root.history: FooterHint { text: "查看成员"; }
+                FooterKey { icon-key: "enter"; }
+                FooterHint { text: root.history ? "展开或收起" : "启动"; }
+            }
         }
     }
     if root.open-menu >= 0: Rectangle {
