@@ -68,6 +68,7 @@ struct GroupRunSession {
     groups_open: bool,
     presentation: u64,
     view: u64,
+    workspace_origin: bool,
 }
 
 struct AliasEditor {
@@ -135,6 +136,16 @@ impl Controller {
 
     pub(crate) fn workspace_user_action(&self, request: WorkspaceUserRequest) -> bool {
         self.runtime.borrow_mut().workspace_user(request)
+    }
+
+    pub(crate) fn workspace_groups(
+        &self,
+    ) -> Option<Arc<velo_slint::core::launch_groups::Collection>> {
+        self.runtime.borrow().group_snapshot()
+    }
+
+    pub(crate) fn launch_workspace_group(&self, id: &str) -> bool {
+        self.launch_group_internal(id.to_owned(), None, false)
     }
 
     pub fn connect(
@@ -598,6 +609,16 @@ impl Controller {
                             && run.view == self.group_view.get()
                             && run.presentation == self.group_presentation()
                     });
+                    let workspace_origin = self
+                        .group_run
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|run| run.run_id == run_id && run.workspace_origin);
+                    if current && workspace_origin && !app.get_presented() {
+                        app.invoke_desktop_event(
+                            velo_slint::platform::windows::desktop::Event::Open as i32,
+                        );
+                    }
                     if current && group_foreground(&app) && !app.get_native_dialog_active() {
                         self.confirm_group_elevation(run_id, name, members);
                     } else {
@@ -1647,13 +1668,33 @@ impl Controller {
     }
 
     fn launch_group(&self, id: String, retry: Option<velo_slint::core::group_run::Retry>) -> bool {
+        self.launch_group_internal(id, retry, true)
+    }
+
+    fn launch_group_internal(
+        &self,
+        id: String,
+        retry: Option<velo_slint::core::group_run::Retry>,
+        require_launcher_foreground: bool,
+    ) -> bool {
         if self.picking.borrow().is_some() {
             return false;
         }
         let Some(app) = self.app.upgrade() else {
             return false;
         };
-        if !group_foreground(&app) || app.get_native_dialog_active() {
+        if (require_launcher_foreground && !group_foreground(&app))
+            || app.get_native_dialog_active()
+        {
+            return false;
+        }
+        if !self
+            .runtime
+            .borrow()
+            .group_snapshot()
+            .is_some_and(|groups| groups.groups.iter().any(|group| group.id == id))
+        {
+            app.set_workspace_notice("绑定的启动组合已删除，请重新选择".into());
             return false;
         }
         let Some(owner) = owner(&app) else {
@@ -1672,6 +1713,7 @@ impl Controller {
                 groups_open,
                 presentation: self.group_presentation(),
                 view: self.group_view.get(),
+                workspace_origin: !require_launcher_foreground,
             }));
             app.set_group_run_busy(true);
             // The list owns its navigation. A background report must not replace it.

@@ -119,6 +119,7 @@ pub fn execute_user(
             };
             result.map(|_| Success::Opened).map_err(|_| Failure::Shell)
         }
+        Action::RunLaunchGroup { .. } => Err(Failure::Unavailable),
     }
 }
 

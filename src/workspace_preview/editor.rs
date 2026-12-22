@@ -40,6 +40,7 @@ pub(super) struct Editor {
     library_index: Cell<i32>,
     form: RefCell<WorkspaceActionDraft>,
     choices: RefCell<Vec<String>>,
+    group_ids: RefCell<Vec<String>>,
     confirm_delete: RefCell<Option<String>>,
     test_target: RefCell<Option<TestTarget>>,
 }
@@ -178,10 +179,10 @@ impl Controller {
         }
         model.set_draft(fields);
         model.set_draft_open(true);
+        self.refresh_editor(app, first_open);
         self.load_action_form(app, self.editor.library_index.get());
         self.editor.updating.set(false);
         self.refresh_exclusion(app);
-        self.refresh_editor(app, first_open);
         if first_open {
             self.log("workspace_editor_opened", "");
         }
@@ -518,6 +519,31 @@ impl Controller {
 
     fn refresh_editor(&self, app: &AppWindow, load_selection: bool) {
         let model = app.global::<WorkspaceEditorState>();
+        let groups = self
+            .business
+            .upgrade()
+            .and_then(|business| business.workspace_groups());
+        let group_ids = groups.as_ref().map_or_else(Vec::new, |groups| {
+            groups.groups.iter().map(|group| group.id.clone()).collect()
+        });
+        let group_labels = groups.map_or_else(Vec::new, |groups| {
+            groups
+                .groups
+                .iter()
+                .map(|group| {
+                    let (count, admin) = groups.summary(&group.id).unwrap_or((0, false));
+                    format!(
+                        "{} · 展开 {} 项{}",
+                        group.name,
+                        count,
+                        if admin { " · 含提权项" } else { "" }
+                    )
+                    .into()
+                })
+                .collect()
+        });
+        self.editor.group_ids.replace(group_ids);
+        model.set_launch_groups(rows(group_labels));
         let draft = self.editor.draft.borrow();
         let Some(dual) = draft.as_ref().map(|config| &config.dual) else {
             return;
@@ -649,7 +675,17 @@ impl Controller {
         let draft = self.editor.draft.borrow();
         let selected = draft.as_ref().map(|config| &config.dual).and_then(|dual| {
             let (id, action) = library_item(dual, index)?;
-            Some((form_for(action), references(dual, id)))
+            let mut form = form_for(action);
+            if let Action::RunLaunchGroup { group_id } = &action.action {
+                form.group_index = self
+                    .editor
+                    .group_ids
+                    .borrow()
+                    .iter()
+                    .position(|id| id == group_id)
+                    .map_or(-1, |index| index as i32);
+            }
+            Some((form, references(dual, id)))
         });
         let (form, refs) = selected.unwrap_or_else(|| {
             (
@@ -683,7 +719,8 @@ impl Controller {
                 return false;
             };
             let old = library_item(dual, selected);
-            let spec = match parse_form(&form, old.map(|(_, item)| item)) {
+            let group_ids = self.editor.group_ids.borrow();
+            let spec = match parse_form(&form, old.map(|(_, item)| item), &group_ids) {
                 Ok(spec) => spec,
                 Err(message) => {
                     app.set_workspace_notice(message.into());
@@ -774,13 +811,15 @@ impl Controller {
             .map(|config| &config.dual)
             .and_then(|dual| library_item(dual, self.editor.library_index.get()))
             .map(|(_, action)| action);
-        let action = match parse_form(&model.get_action(), old) {
+        let group_ids = self.editor.group_ids.borrow();
+        let action = match parse_form(&model.get_action(), old, &group_ids) {
             Ok(action) => action,
             Err(error) => {
                 app.set_workspace_notice(error.into());
                 return;
             }
         };
+        drop(group_ids);
         drop(draft);
         if matches!(&action.action, Action::RunScript(script) if script.review || script.digest.is_none())
         {
@@ -1149,6 +1188,7 @@ fn form_for(spec: &UserAction) -> WorkspaceActionDraft {
             form.kind = 3;
             form.content = target.as_str().into();
         }
+        Action::RunLaunchGroup { .. } => form.kind = 4,
     }
     form
 }
@@ -1156,6 +1196,7 @@ fn form_for(spec: &UserAction) -> WorkspaceActionDraft {
 fn parse_form(
     form: &WorkspaceActionDraft,
     old: Option<&UserAction>,
+    group_ids: &[String],
 ) -> Result<UserAction, &'static str> {
     let action = match form.kind {
         0 => Action::InsertText {
@@ -1230,6 +1271,13 @@ fn parse_form(
             }
             Action::RunScript(script)
         }
+        4 => Action::RunLaunchGroup {
+            group_id: usize::try_from(form.group_index)
+                .ok()
+                .and_then(|index| group_ids.get(index))
+                .cloned()
+                .ok_or("请选择仍然存在的启动组合")?,
+        },
         _ => Action::OpenTarget {
             target: form.content.trim().into(),
         },

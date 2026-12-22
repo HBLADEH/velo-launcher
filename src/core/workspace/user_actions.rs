@@ -24,6 +24,7 @@ pub enum Action {
     SendKeys { steps: Vec<KeyStep> },
     RunScript(Script),
     OpenTarget { target: String },
+    RunLaunchGroup { group_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +139,7 @@ impl Action {
             Self::SendKeys { .. } => "SendKeys",
             Self::RunScript(_) => "RunScript",
             Self::OpenTarget { .. } => "OpenTarget",
+            Self::RunLaunchGroup { .. } => "RunLaunchGroup",
         }
     }
 
@@ -147,6 +149,7 @@ impl Action {
             Self::SendKeys { .. } => "keyboard",
             Self::RunScript(_) => "terminal",
             Self::OpenTarget { .. } => "folder",
+            Self::RunLaunchGroup { .. } => "apps",
         }
     }
 
@@ -174,6 +177,13 @@ impl Action {
                         }))
                         || target.starts_with("https://")
                         || target.starts_with("http://"))
+            }
+            Self::RunLaunchGroup { group_id } => {
+                group_id.starts_with("group:")
+                    && (7..=80).contains(&group_id.len())
+                    && group_id[6..]
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
             }
         }
     }
@@ -212,5 +222,30 @@ mod tests {
             }
             .valid()
         );
+    }
+
+    #[test]
+    fn launch_group_actions_bind_only_stable_group_ids() {
+        let valid = Action::RunLaunchGroup {
+            group_id: "group:project_2026".into(),
+        };
+        assert!(
+            UserAction {
+                label: "运行项目".into(),
+                description: String::new(),
+                icon: String::new(),
+                action: valid.clone(),
+                unknown: UnknownFields::new(),
+            }
+            .valid()
+        );
+        for group_id in ["Project", "group:", "group:bad/id", "group:空格"] {
+            assert!(
+                !Action::RunLaunchGroup {
+                    group_id: group_id.into()
+                }
+                .valid()
+            );
+        }
     }
 }

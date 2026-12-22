@@ -652,13 +652,24 @@ impl Controller {
             .upgrade()
             .is_some_and(|business| match action {
                 Action::Builtin(action) => business.workspace_action(*action, verified, owner),
-                Action::User(action) => self.submit_user_action(
-                    &app,
-                    &business,
-                    action,
-                    verified.map(|(window, application)| (window, application, target.focus)),
-                    owner,
-                ),
+                Action::User(action) => {
+                    if let velo_slint::core::workspace::user_actions::Action::RunLaunchGroup {
+                        group_id,
+                    } = &action.action
+                    {
+                        self.hide("group_action", false);
+                        business.launch_workspace_group(group_id)
+                    } else {
+                        self.submit_user_action(
+                            &app,
+                            &business,
+                            action,
+                            verified
+                                .map(|(window, application)| (window, application, target.focus)),
+                            owner,
+                        )
+                    }
+                }
             });
         if submitted {
             app.set_workspace_notice("正在执行工作台动作".into());

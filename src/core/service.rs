@@ -1637,11 +1637,15 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
             layout.validate()?;
             workspace_actions::review_scripts(&mut layout.dual)?;
             let committed = store.config.snapshot()?;
-            if let Some(raw) = committed.unknown.get(WORKSPACE_KEY) {
+            let raw_workspace = committed.unknown.get(WORKSPACE_KEY);
+            if raw_workspace.is_some() {
                 WorkspaceConfig::read(&committed)?;
-                if WorkspaceConfig::needs_layout_backup(raw) {
-                    store.config.backup(&shared.directory.join("backups"))?;
-                }
+            }
+            if raw_workspace.is_some_and(WorkspaceConfig::needs_layout_backup)
+                || layout.has_launch_group_action()
+                    && !raw_workspace.is_some_and(WorkspaceConfig::raw_has_launch_group_action)
+            {
+                store.config.backup(&shared.directory.join("backups"))?;
             }
             let value = super::defaults(&layout)?;
             store.config.update(|current| {
@@ -3827,6 +3831,45 @@ mod tests {
         assert_eq!(
             fs::read(backup.join("config.json")).unwrap(),
             fs::read(path).unwrap()
+        );
+    }
+
+    #[test]
+    fn first_launch_group_workspace_action_backs_up_the_previous_config() {
+        use crate::core::workspace::user_actions::{Action as UserActionKind, UserAction};
+
+        let directory = tempfile::tempdir().unwrap();
+        let shared = shared(directory.path());
+        initialize(&shared).unwrap();
+        let path = directory.path().join("config.json");
+        let previous = fs::read(&path).unwrap();
+        let mut workspace = WorkspaceConfig::default();
+        workspace.dual.actions.insert(
+            "action:group-test".into(),
+            UserAction {
+                label: "运行测试组合".into(),
+                description: String::new(),
+                icon: String::new(),
+                action: UserActionKind::RunLaunchGroup {
+                    group_id: "group:test".into(),
+                },
+                unknown: crate::core::UnknownFields::new(),
+            },
+        );
+
+        manage(&shared, Manage::SaveWorkspace(Box::new(workspace))).unwrap();
+        let backups = directory.path().join("backups");
+        let backup = fs::read_dir(backups)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .find_map(|entry| {
+                let candidate = entry.path();
+                (candidate.is_file() && fs::read(&candidate).ok().as_deref() == Some(&previous))
+                    .then_some(candidate)
+            });
+        assert!(
+            backup.is_some(),
+            "the pre-feature config must be recoverable"
         );
     }
 

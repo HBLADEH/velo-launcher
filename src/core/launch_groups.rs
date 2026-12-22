@@ -385,6 +385,15 @@ impl JsonDocument for Collection {
 }
 
 impl Collection {
+    pub fn summary(&self, id: &str) -> Option<(usize, bool)> {
+        let root = self.groups.iter().find(|group| group.id == id)?;
+        let leaves = self.expand(root).ok()?;
+        Some((
+            leaves.len(),
+            leaves.iter().any(|leaf| leaf.member.launch_as_admin),
+        ))
+    }
+
     pub fn is_pinned(&self, id: &str) -> bool {
         self.pinned.iter().any(|pinned| pinned == id)
     }

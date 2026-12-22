@@ -89,6 +89,30 @@ fn read_layouts<'de, D: Deserializer<'de>>(
 }
 
 impl WorkspaceConfig {
+    pub fn has_launch_group_action(&self) -> bool {
+        self.dual.actions.values().any(|action| {
+            matches!(
+                &action.action,
+                crate::core::workspace::user_actions::Action::RunLaunchGroup { .. }
+            )
+        })
+    }
+
+    pub fn raw_has_launch_group_action(raw: &Value) -> bool {
+        raw.get("dual")
+            .and_then(|dual| dual.get("actions"))
+            .and_then(Value::as_object)
+            .is_some_and(|actions| {
+                actions.values().any(|action| {
+                    action
+                        .get("action")
+                        .and_then(|action| action.get("type"))
+                        .and_then(Value::as_str)
+                        == Some("run_launch_group")
+                })
+            })
+    }
+
     pub(crate) fn read_enabled(config: &crate::core::config::Config) -> Option<Self> {
         if config.unknown.get(KEY)?.get("enabled")?.as_bool()? {
             Self::read(config).ok()
@@ -245,5 +269,37 @@ mod tests {
             assert!(WorkspaceConfig::read_enabled(&config).is_none());
             assert_eq!(config.unknown[KEY], raw);
         }
+    }
+
+    #[test]
+    fn existing_workspace_config_reads_unchanged_and_group_action_round_trips() {
+        let old = json!({
+            "enabled": true,
+            "dual": {"global": {"columns": 3, "slots": ["launcher"]}}
+        });
+        let mut config = Config::default();
+        config.unknown.insert(KEY.into(), old.clone());
+        assert!(WorkspaceConfig::read_enabled(&config).is_some());
+        assert_eq!(config.unknown[KEY], old);
+
+        let mut workspace = WorkspaceConfig::read(&config).unwrap();
+        workspace.dual.actions.insert(
+            "action:group-test".into(),
+            crate::core::workspace::user_actions::UserAction {
+                label: "运行测试组合".into(),
+                description: String::new(),
+                icon: String::new(),
+                action: crate::core::workspace::user_actions::Action::RunLaunchGroup {
+                    group_id: "group:test".into(),
+                },
+                unknown: UnknownFields::new(),
+            },
+        );
+        assert!(workspace.has_launch_group_action());
+        let encoded = crate::core::defaults(&workspace).unwrap();
+        assert!(WorkspaceConfig::raw_has_launch_group_action(&encoded));
+        config.unknown.insert(KEY.into(), encoded);
+        let restored = WorkspaceConfig::read(&config).unwrap();
+        assert!(restored.has_launch_group_action());
     }
 }
