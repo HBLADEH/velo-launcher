@@ -267,6 +267,7 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
         copy_calculation_collapses: false,
         maximum: "8".into(),
         fullscreen: false,
+        double_tap: 0,
         everything: false,
         everything_executable: "".into(),
         theme: if dark { 2 } else { 1 },

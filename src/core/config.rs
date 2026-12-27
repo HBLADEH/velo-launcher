@@ -39,6 +39,7 @@ pub struct Config {
     pub version: i64,
     pub hotkey: String,
     pub disable_hotkey_fullscreen: bool,
+    pub double_tap: String,
     pub keep_open_on_blur: bool,
     pub show_on_cursor_monitor: bool,
     pub max_results: i64,
@@ -69,6 +70,7 @@ impl Default for Config {
             version: 1,
             hotkey: "Alt+Space".into(),
             disable_hotkey_fullscreen: false,
+            double_tap: "off".into(),
             keep_open_on_blur: false,
             show_on_cursor_monitor: true,
             max_results: 8,
@@ -105,6 +107,8 @@ impl JsonDocument for Config {
             Some("unsupported config version")
         } else if self.hotkey.trim().is_empty() {
             Some("empty hotkey")
+        } else if !["off", "ctrl", "alt"].contains(&self.double_tap.as_str()) {
+            Some("invalid double_tap mode")
         } else if !(1..=20).contains(&self.max_results) {
             Some("max_results outside 1..20")
         } else if !["system", "light", "dark"].contains(&self.theme.as_str()) {

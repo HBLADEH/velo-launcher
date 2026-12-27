@@ -126,6 +126,7 @@ pub struct Controller {
     state: RefCell<State>,
     native: Cell<Option<NativeWindow>>,
     service: Option<Service>,
+    double_tap: crate::platform::windows::double_tap::Client,
     desktop: Option<desktop::Service>,
     position: Cell<Option<geometry::LauncherPosition>>,
     layout_queued: Cell<bool>,
@@ -161,6 +162,14 @@ impl Controller {
             Err(error) => (None, Some(error.to_string())),
         };
         let weak = app.as_weak();
+        let double_tap = crate::platform::windows::double_tap::Client::new(move |event| {
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if event.current(app.get_disable_hotkey_fullscreen()) {
+                    app.invoke_double_tap_triggered();
+                }
+            });
+        });
+        let weak = app.as_weak();
         let desktop = desktop::Service::start(identity, move |event| {
             let _ = weak.upgrade_in_event_loop(move |app| app.invoke_desktop_event(event as i32));
         });
@@ -180,6 +189,7 @@ impl Controller {
             }),
             native: Cell::new(None),
             service,
+            double_tap,
             desktop,
             position: Cell::new(None),
             layout_queued: Cell::new(false),
@@ -223,6 +233,12 @@ impl Controller {
         app.on_global_hotkey(move |text| {
             if let Some(controller) = weak.upgrade() {
                 controller.global_hotkey(&text);
+            }
+        });
+        let weak = Rc::downgrade(&controller);
+        app.on_double_tap_triggered(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.double_tap_hotkey();
             }
         });
         let weak = Rc::downgrade(&controller);
@@ -733,6 +749,27 @@ impl Controller {
         }
     }
 
+    fn double_tap_hotkey(self: &Rc<Self>) {
+        if self.state.borrow().closing || self.state.borrow().visible || self.native.get().is_none()
+        {
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if !self.state.borrow().hotkey_available
+            || app.get_native_dialog_active()
+            || app.get_native_composing()
+            || app.get_has_preedit()
+            || app.get_workspace_recording()
+        {
+            return;
+        }
+        self.cancel_switch();
+        self.log("double_tap", "action=Show");
+        self.show("double_tap");
+    }
+
     fn desktop_event(self: &Rc<Self>, event: i32) {
         if self.state.borrow().closing {
             return;
@@ -997,6 +1034,10 @@ impl Controller {
 
     pub fn hotkey_client(&self) -> Option<hotkey::Client> {
         self.service.as_ref().map(Service::client)
+    }
+
+    pub fn double_tap_client(&self) -> crate::platform::windows::double_tap::Client {
+        self.double_tap.clone()
     }
 
     fn record(&self, enabled: bool) {

@@ -7,7 +7,7 @@ export { LicenseEntry } from "settings-controls.slint";
 
 export struct SettingsDraft {
     startup: bool, keep-open-on-blur: bool, show-on-cursor-monitor: bool, space: bool, copy-calculation-collapses: bool, prefer-existing-window: bool, maximum: string,
-    fullscreen: bool, everything: bool, everything-executable: string,
+    fullscreen: bool, double-tap: int, everything: bool, everything-executable: string,
     theme: int, layout: int, fuzzy: bool, weight: string,
     show-pinned-projects: bool, show-frequent-projects: bool, show-system-shortcuts: bool,
     program-files: bool, noise: bool, directories: string, refresh: string, updates: bool, telemetry-enabled: bool,
@@ -402,7 +402,7 @@ export component SettingsPanel inherits FocusScope {
             SettingPage {
                 current: root.tab == 1 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; title: "快捷键"; detail: "设置从任意应用呼出 Velo 的组合键。"; }
-                SettingGroup {
+                hotkey-group := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
                     Rectangle {
                         height: 91px;
@@ -424,9 +424,15 @@ export component SettingsPanel inherits FocusScope {
                         title: "全屏时禁止快捷键呼出"; detail: "仍可通过 Windows 托盘打开 Velo。";
                         SettingSwitch { label: "全屏时禁止快捷键呼出"; checked <=> root.draft.fullscreen; enabled: root.enabled; }
                     }
+                    Divider {}
+                    SettingRow {
+                        title: "双击修饰键呼出"; detail: root.draft.double-tap == 0 ? "关闭双击呼出。" : root.draft.double-tap == 1 ? "快速双击同一侧 Ctrl 呼出。" : "快速双击同一侧 Alt 呼出。";
+                        control-width: 138px; control-height: 36px;
+                        SettingSelect { width: parent.control-width; height: parent.control-height; enabled: root.enabled; label: "双击修饰键呼出"; options: ["关闭", "双击 Ctrl", "双击 Alt"]; descriptions: ["不监听 Ctrl 或 Alt", "两次短按同一侧 Ctrl", "两次短按同一侧 Alt"]; current-index <=> root.draft.double-tap; above: true; }
+                    }
                 }
                 hotkey-detail := SettingHint {
-                    x: 0px; y: 249px; width: parent.width; height: self.preferred-height;
+                    x: 0px; y: hotkey-group.y + hotkey-group.height + 12px; width: parent.width; height: self.preferred-height;
                     text: root.recording ? "Esc 取消录制，Tab 离开。" : root.hotkey-error != "" ? root.hotkey-error : "组合键可使用 Ctrl、Alt、Shift 或 Win。遇到系统保留或占用的快捷键时，Velo 会在保存时提示。";
                     color: root.hotkey-error != "" && !root.recording ? Theme.danger-ink : Theme.muted;
                 }

@@ -1,5 +1,6 @@
 pub mod context_menu;
 pub mod desktop;
+pub mod double_tap;
 pub mod everything;
 pub mod geometry;
 pub mod group_elevation;

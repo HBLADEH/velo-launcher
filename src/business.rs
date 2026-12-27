@@ -166,6 +166,7 @@ impl Controller {
                     .transpose()?;
                 Ok::<_, velo_slint::core::DataError>(Options {
                     hotkey,
+                    double_tap: lifecycle.double_tap_client(),
                     startup,
                     identity: identity.clone(),
                 })
@@ -671,6 +672,19 @@ impl Controller {
                     }
                     if config_changed {
                         self.preferences(&snapshot.config);
+                    }
+                    if first {
+                        let listener = self.lifecycle.double_tap_client();
+                        if let Err(error) = crate::platform::windows::double_tap::Mode::parse(
+                            &snapshot.config.double_tap,
+                        )
+                        .and_then(|mode| listener.prepare(mode))
+                        .and_then(|()| listener.finish(true))
+                        {
+                            app.set_platform_error(
+                                format!("双击呼出不可用，请重新保存设置。{error}").into(),
+                            );
+                        }
                     }
                     app.set_grid_results(snapshot.config.result_layout == "grid");
                     app.set_show_pinned_projects(snapshot.config.show_pinned_projects);
@@ -1877,6 +1891,11 @@ impl Controller {
             prefer_existing_window: c.prefer_existing_window,
             maximum: c.max_results.to_string().into(),
             fullscreen: c.disable_hotkey_fullscreen,
+            double_tap: match c.double_tap.as_str() {
+                "ctrl" => 1,
+                "alt" => 2,
+                _ => 0,
+            },
             everything: c.everything.enabled,
             everything_executable: c.everything.executable.as_str().into(),
             theme: match c.theme.as_str() {
@@ -1943,6 +1962,12 @@ impl Controller {
         config.copy_calculation_collapses = draft.copy_calculation_collapses;
         config.prefer_existing_window = draft.prefer_existing_window;
         config.disable_hotkey_fullscreen = draft.fullscreen;
+        config.double_tap = match draft.double_tap {
+            1 => "ctrl",
+            2 => "alt",
+            _ => "off",
+        }
+        .into();
         config.theme = match draft.theme {
             1 => "light",
             2 => "dark",

@@ -279,6 +279,7 @@ pub enum DirectTarget {
 #[derive(Clone)]
 pub struct Options {
     pub hotkey: hotkey::Client,
+    pub double_tap: crate::platform::windows::double_tap::Client,
     pub startup: Option<preferences::Startup>,
     pub identity: Identity,
 }
@@ -1354,6 +1355,15 @@ impl Drop for HotkeyReservation<'_> {
     }
 }
 
+struct DoubleTapReservation<'a>(&'a crate::platform::windows::double_tap::Client, bool);
+impl Drop for DoubleTapReservation<'_> {
+    fn drop(&mut self) {
+        if !self.1 && self.0.finish(false).is_err() {
+            eprintln!("event=double_tap_reservation_cleanup_failed");
+        }
+    }
+}
+
 fn check_group_base(current: &Collection, base: &Collection) -> Result<()> {
     if !std::ptr::eq(current, base) {
         return Err(DataError::new("stale launch group", "collection changed"));
@@ -1587,6 +1597,13 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 .options
                 .as_ref()
                 .ok_or_else(|| DataError::new("save settings", "platform not configured"))?;
+            let double_tap = crate::platform::windows::double_tap::Mode::parse(&config.double_tap)
+                .map_err(|e| DataError::new("validate double-tap mode", e))?;
+            options
+                .double_tap
+                .prepare(double_tap)
+                .map_err(|e| DataError::new("reserve double-tap listener", e))?;
+            let mut double_tap_reservation = DoubleTapReservation(&options.double_tap, false);
             options
                 .hotkey
                 .prepare(key)
@@ -1625,6 +1642,11 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 .finish(true)
                 .map_err(|e| DataError::new("commit global hotkey", e))?;
             reservation.1 = true;
+            options
+                .double_tap
+                .finish(true)
+                .map_err(|e| DataError::new("commit double-tap listener", e))?;
+            double_tap_reservation.1 = true;
             if let Some(startup) = startup {
                 startup.commit();
             }
@@ -3544,6 +3566,7 @@ mod tests {
         let startup = preferences::Startup::for_instance(&identity).unwrap();
         shared.options = Some(Options {
             hotkey: service.client(),
+            double_tap: crate::platform::windows::double_tap::Client::new(|_| {}),
             startup: Some(startup.clone()),
             identity,
         });
@@ -3561,8 +3584,10 @@ mod tests {
         let previous_settings_scan = shared.refresh.ticket();
         let bytes = fs::read(directory.path().join("config.json")).unwrap();
         let mut config = previous.config.as_ref().clone();
+        config.double_tap = "ctrl".into();
         config.hotkey = occupied.to_string();
         assert!(manage(&shared, Manage::Save(Box::new(config))).is_err());
+        assert!(!shared.options.as_ref().unwrap().double_tap.listening());
         assert!(other.bind(old).is_err());
         // An already-enabled old config still needs validation. Failure must
         // release the proposed hotkey and leave the last commit untouched.
@@ -3583,6 +3608,7 @@ mod tests {
             bytes
         );
         assert!(Arc::ptr_eq(&previous, &shared.snapshot().unwrap().unwrap()));
+        assert!(!shared.options.as_ref().unwrap().double_tap.listening());
         assert!(other.bind(old).is_err());
         other.bind(new).unwrap();
         other.bind(occupied).unwrap();
@@ -3593,10 +3619,12 @@ mod tests {
             .open(directory.path().join("config.json"))
             .unwrap();
         let mut config = previous.config.as_ref().clone();
+        config.double_tap = "alt".into();
         config.hotkey = new.to_string();
         config.launch_at_startup = true;
         config.everything.enabled = true;
         assert!(manage(&shared, Manage::Save(Box::new(config.clone()))).is_err());
+        assert!(!shared.options.as_ref().unwrap().double_tap.listening());
         assert!(other.bind(old).is_err());
         other.bind(new).unwrap();
         other.bind(occupied).unwrap();
