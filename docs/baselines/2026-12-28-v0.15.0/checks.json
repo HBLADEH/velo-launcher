@@ -1,0 +1,91 @@
+{
+  "femtovg": {
+    "receipt": {
+      "RecordedAtUtc": "2026-12-27T17:20:08.4607063Z",
+      "Renderer": "femtovg",
+      "ProductIdentity": true,
+      "ChecksPassed": true,
+      "SmokeTestPassed": true,
+      "VerificationScope": "desktop",
+      "ExecutableSHA256": "08F3DF46C52331F7B35D0B1457A29D8D2FC6D7A3284332D9A4E40C48B2BCB6A8",
+      "BuildIdentitySHA256": "D76D87DB51D16D882C075EC2A37AE580BB4C0BBC213D236986A9A9406A84B4DE",
+      "CargoMetadataSHA256": "1E052C85E6BBC7319CD2F8BC3036075B4138BAC6BA298F69100065B82018B440"
+    },
+    "bytes": 19442176,
+    "tests": {
+      "passed": 259,
+      "failed": 0,
+      "ignored": 3
+    },
+    "extra_desktop_passed": [
+      "tray_overflow",
+      "update_progress"
+    ],
+    "smoke_assertions": {
+      "input": 104,
+      "business": 98,
+      "pages": 131
+    },
+    "idle_60s": {
+      "private_bytes": 64094208.0,
+      "working_set": 84791296.0,
+      "threads": 18.0,
+      "handles": 510.0,
+      "cpu_delta_seconds": 0.03125
+    },
+    "license": {
+      "dependencies": 324,
+      "active": 258,
+      "reportSHA256": "B19FBE94EE2C9D746515194C2B77A4DC850D6AD0970976F66FF94F7A85A562D5"
+    },
+    "internalInstallerSHA256": "5D6D7F8F6F8FEA7DBD66347A8EA310A1F5213E3E233F9A2220FF40D28A3B28A3"
+  },
+  "software": {
+    "receipt": {
+      "RecordedAtUtc": "2026-12-27T17:26:23.7239971Z",
+      "Renderer": "software",
+      "ProductIdentity": true,
+      "ChecksPassed": true,
+      "SmokeTestPassed": true,
+      "VerificationScope": "desktop",
+      "ExecutableSHA256": "76DBFE896AA061567D7951B84416B9CC319754FCA12A913BAFF706AC4DD56FC2",
+      "BuildIdentitySHA256": "ADE9C37699A28CF3D3ACEA08E973D54D1D4FA111816C8398DF4DE2E76A6D08A2",
+      "CargoMetadataSHA256": "9132D13511FBBE06201AF14030644CA990C7575F433B31932D8D251672269615"
+    },
+    "bytes": 19943936,
+    "tests": {
+      "passed": 259,
+      "failed": 0,
+      "ignored": 3
+    },
+    "extra_desktop_passed": [
+      "tray_overflow",
+      "update_progress"
+    ],
+    "smoke_assertions": {
+      "input": 104,
+      "business": 98,
+      "pages": 131
+    },
+    "idle_60s": {
+      "private_bytes": 7847936.0,
+      "working_set": 42364928.0,
+      "threads": 16.0,
+      "handles": 388.0,
+      "cpu_delta_seconds": 0.0
+    },
+    "license": {
+      "dependencies": 322,
+      "active": 248,
+      "reportSHA256": "19137A0DCF1BE0B6903BA33A24C308BF88DBDD389429430821B45D9BDF93D975"
+    },
+    "internalInstallerSHA256": "8029A06F866650AD165129AD41CFAC7AA86372D12A8C2CF3A9B44647EC9ABE8C"
+  },
+  "inputs": {
+    "count": 307,
+    "sha256": "3c0f4543abfbdd32b8856aa06c0151dcff86d5c34f1d6d3b46c8052910d9f9bc",
+    "commit": "34815b5c909a7a33d882fac375c58c2a8fafdedd",
+    "dirty": true
+  },
+  "internalPortableSHA256": "BC8AEEB1E9D33A817F9C921CD400AF4A5B0BF9AF7DA40FCC1D394E47EF66CA85"
+}

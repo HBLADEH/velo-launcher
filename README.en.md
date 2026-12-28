@@ -28,6 +28,14 @@ Built with **Rust + Slint**, Velo runs its native interface and app logic in one
 
 > **[v0.14.1](docs/releases/0.14.1.md)** adds a launch list and recent group activity, shows memory usage in the tray menu and fixes an interruption in update progress when the launcher exits. Installers are currently unsigned.
 
+### [v0.15.0 development preview](docs/releases/0.15.0.md) (unreleased)
+
+- Open apps, project folders and documentation pages together in a [launch group](docs/user-guide.md#混合与嵌套组合). You can include other groups. Running a group again skips running apps and reopens folders and web pages.
+- In the [app search box](docs/user-guide.md#网址目录与算式), enter a full web address or a local folder path and press `Enter` to open it. Type `=(1280+320)*0.8` and press `Enter` to copy `1280`.
+- Bind a group to a [Workspace](docs/user-guide.md#工作台测试版) slot or gesture direction. Optionally [double-tap Ctrl or Alt](docs/user-guide.md#录制全局快捷键) to show Velo.
+
+[Back up your settings](docs/user-guide.md#备份与恢复配置) before trying this build. Saving a mixed group upgrades the group file format. Restore the old file if you return to v0.14.1.
+
 ## Screenshots
 
 Captured on Windows with the **v0.14.1 Software portable edition** and isolated demo data. Select an image in the table for the original. [Capture notes](docs/images/README.md)
@@ -125,9 +133,9 @@ An optional setting suppresses the hotkey while another app is fullscreen; tray 
 
 ## Anonymous usage statistics
 
-**Enabled by default, including on upgrades.** In v0.14.1, open **Settings → About → Privacy** (设置 → 关于 → 隐私). On the main branch, use **设置 → 关于 → 体验改善**. Select **查看上报内容** to preview the JSON. Turn off **匿名使用统计** and save settings, or set `DO_NOT_TRACK=1` (any nonempty value except `0` works) or `VELO_NO_TELEMETRY=1` before launch. GitHub Releases update checks are independent.
+**Enabled by default, including on upgrades.** In v0.14.1, open **Settings → About → Privacy** (设置 → 关于 → 隐私). In the v0.15.0 preview, use **设置 → 关于 → 体验改善**. Select **查看上报内容** to preview the JSON. Turn off **匿名使用统计** and save settings, or set `DO_NOT_TRACK=1` (any nonempty value except `0` works) or `VELO_NO_TELEMETRY=1` before launch. GitHub Releases update checks are independent.
 
-The production app first checks after at least 60 seconds. The main branch also checks the local date about once a minute so a new day can be counted without restarting. Each data directory records at most one successful POST per local day to `https://velo-telemetry.pjboy.org/v1/pulse`. The only fields are version `v`, `os` (`win10|win11|other`), `renderer` (`software|femtovg|other`), `dist` (`installer|portable|scoop|other`), enabled `flags` (`everything`, `groups`, `workbench`), and four 0/1 values in `period` (`d` day, `w` ISO week, `m` month, `n` first report). Velo generates no telemetry ID and sends no queries, app lists or paths. [Privacy and local deduplication (Chinese)](docs/user-guide.md#匿名使用统计)
+The production app first checks after at least 60 seconds. In v0.15.0 it also checks the local date about once a minute so a new day can be counted without restarting. Each data directory records at most one successful POST per local day to `https://velo-telemetry.pjboy.org/v1/pulse`. The only fields are version `v`, `os` (`win10|win11|other`), `renderer` (`software|femtovg|other`), `dist` (`installer|portable|scoop|other`), enabled `flags` (`everything`, `groups`, `workbench`), and four 0/1 values in `period` (`d` day, `w` ISO week, `m` month, `n` first report). Velo generates no telemetry ID and sends no queries, app lists or paths. [Privacy and local deduplication (Chinese)](docs/user-guide.md#匿名使用统计)
 
 ## How Velo works
 

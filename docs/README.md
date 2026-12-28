@@ -6,6 +6,7 @@
 
 ## 使用 Velo
 
+- [v0.15.0 候选版说明](releases/0.15.0.md) · [验收进展](baselines/2026-12-28-v0.15.0/README.md) · [v0.14.1 版本说明](releases/0.14.1.md)
 - [用户指南](user-guide.md)：安装、快捷键、搜索、自定义应用、备份、更新与数据目录。
 - [系统快捷入口](system-shortcuts.md)：入口列表、操作语义与兼容范围。
 - v0.13.0 启动器、工作台、宣传片分镜及构建与采集记录。 [界面截图](images/README.md)
@@ -14,7 +15,9 @@
 
 ## 开发与贡献
 
-- [Velo v0.15 版本计划](plans/velo-v0.15/README.md)（评审稿）· [分阶段提示词与手动验收](plans/velo-v0.15/CODEX-PROMPTS.md) · [验收矩阵](plans/velo-v0.15/acceptance.md)
+- [Velo v0.15 版本计划](plans/velo-v0.15/README.md) · [分阶段提示词与手动验收](plans/velo-v0.15/CODEX-PROMPTS.md) · [验收矩阵](plans/velo-v0.15/acceptance.md)
+- Velo v0.15.1 · [启动组合窗口布局](plans/velo-v0.15.1/window-layout.md) · [开发计划与验收](plans/velo-v0.15.1/window-layout-development.md)
+- [Velo v0.16 · Mirror酱更新通道](plans/velo-v0.16/distribution.md)（从 v0.15 延期，含设计与验收清单）
 - [贡献指南](../CONTRIBUTING.md)：Issue、Pull Request、验证与文档约定。
 - [开发说明](development.md)：工具链、构建、预览、测试、清理与打包。
 - [Rust 工程说明](rust-engineering.md)：模块职责、线程边界、生命周期、隔离与兼容数据。

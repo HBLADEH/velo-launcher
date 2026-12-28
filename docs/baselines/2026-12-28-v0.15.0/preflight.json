@@ -1,0 +1,132 @@
+{
+  "rollback": [
+    "software 0.14.1 977EDC101B733BDB7F8ED33F30D1E93A2F74CC6CA6EA7AD35335035CAD9ABE92",
+    "software 0.15.0 76DBFE896AA061567D7951B84416B9CC319754FCA12A913BAFF706AC4DD56FC2",
+    "PASS software fault recovery 13 files, rollback 13 files",
+    "femtovg 0.14.1 61F2F9DF3D02A4B19D7D13813A4B616CAF8B0BA794117C8B01B333B3117D2012",
+    "femtovg 0.15.0 08F3DF46C52331F7B35D0B1457A29D8D2FC6D7A3284332D9A4E40C48B2BCB6A8",
+    "PASS femtovg fault recovery 13 files, rollback 13 files"
+  ],
+  "layout": [
+    "PASS portable 0.14.1 977edc101b733bdb7f8ed33f30d1e93a2f74cc6ca6ea7ad35335035cad9abe92",
+    "PASS portable 0.15.0 76dbfe896aa061567d7951b84416b9cc319754fca12a913baff706ac4dd56fc2",
+    "PASS scoop 0.14.1 977edc101b733bdb7f8ed33f30d1e93a2f74cc6ca6ea7ad35335035cad9abe92",
+    "PASS scoop 0.15.0 76dbfe896aa061567d7951b84416b9cc319754fca12a913baff706ac4dd56fc2"
+  ],
+  "download": [
+    "software real velo-rust-x64-installer.exe verified 6546113",
+    "software all velo-rust-x64-installer.exe verified 6732665",
+    "software rejected empty, original preserved",
+    "software rejected limit, original preserved",
+    "software rejected swap, original preserved",
+    "software rejected short, original preserved",
+    "software rejected oversize, original preserved",
+    "software rejected cancel, original preserved",
+    "software rejected absent, original preserved",
+    "software rejected wrong, original preserved",
+    "PASS software same older draft mismatch real-old portable",
+    "femtovg real velo-rust-femtovg-x64-installer.exe verified 6507614",
+    "femtovg all velo-rust-femtovg-x64-installer.exe verified 6687022",
+    "femtovg rejected empty, original preserved",
+    "femtovg rejected limit, original preserved",
+    "femtovg rejected swap, original preserved",
+    "femtovg rejected short, original preserved",
+    "femtovg rejected oversize, original preserved",
+    "femtovg rejected cancel, original preserved",
+    "femtovg rejected absent, original preserved",
+    "femtovg rejected wrong, original preserved",
+    "PASS femtovg same older draft mismatch real-old portable"
+  ],
+  "handoff": [
+    "PASS software verify-download, restarted fixture",
+    "PASS femtovg verify-download, restarted fixture"
+  ],
+  "software": {
+    "packages": [
+      {
+        "Version": "0.14.1",
+        "Renderer": "software",
+        "File": "0.14.1/velo-rust-x64-installer.exe",
+        "Installer": "B55C581FA31858D9DBB4DA9A76F92F23AE0AB042267709B82ED6BBCB04FE509C",
+        "Executable": "977EDC101B733BDB7F8ED33F30D1E93A2F74CC6CA6EA7AD35335035CAD9ABE92"
+      },
+      {
+        "Version": "0.15.0",
+        "Renderer": "software",
+        "File": "0.15.0/velo-rust-candidate-software-x64-installer.exe",
+        "Installer": "8029A06F866650AD165129AD41CFAC7AA86372D12A8C2CF3A9B44647EC9ABE8C",
+        "Executable": "76DBFE896AA061567D7951B84416B9CC319754FCA12A913BAFF706AC4DD56FC2"
+      }
+    ],
+    "tests": [
+      "test core::migration::tests::failed_or_tampered_snapshot_never_allows_data_initialization ... ok",
+      "test core::migration::tests::snapshot_keeps_unknown_files_and_exact_backup_bytes_and_is_not_replaced ... ok",
+      "test core::migration::tests::unavailable_backup_destination_preserves_source_without_publishing ... ok",
+      "test core::service::tests::backup_preserves_disk_original_and_failure_prevents_any_update_script ... ok",
+      "test core::service::tests::backup_round_trips_group_members_custom_apps_and_pin_order ... ok",
+      "test core::service::tests::telemetry_preview_uses_only_saved_switches_and_keeps_state_out_of_backups ... ok",
+      "test core::update::notes::tests::markdown_and_atom_notes_keep_inline_links_with_their_list_item ... ok",
+      "test core::update::tests::download_reports_transferred_bytes_with_and_without_total_size ... ok",
+      "test core::update::tests::downloads_require_checksums_discard_partial_and_wrong_hash_and_preserve_existing_executable ... ok",
+      "test core::update::tests::installer_reports_consent_result_and_restart_in_order ... ok",
+      "test core::update::tests::portable_archive_offers_only_the_versioned_release_page ... ok",
+      "test core::update::tests::powershell_records_installer_exit_code_before_restarting ... ok",
+      "test core::update::tests::prefixed_rust_release_keeps_renderer_when_legacy_alias_is_first ... ok",
+      "test core::update::tests::release_selection_includes_prereleases_and_rate_limit_feed_stays_on_its_repo ... ok",
+      "test core::update::tests::rust_feed_fallback_continues_past_higher_legacy_versions ... ok",
+      "test core::update::tests::rust_versions_ignore_legacy_go_and_keep_the_matching_renderer ... ok",
+      "test core::update::tests::scripts_quote_literal_paths_wait_for_exit_verify_again_and_keep_failure_recovery ... ok",
+      "test platform::windows::instance::tests::portable_mode_follows_the_executable_directory_and_respects_install_state ... ok",
+      "test platform::windows::instance::tests::scoop_versions_use_one_store_and_reject_other_junction_targets ... ok",
+      "test platform::windows::updater::tests::failed_window_start_never_schedules_an_invisible_install ... ok",
+      "test platform::windows::updater::tests::frame_signal_is_scoped_to_one_update_and_resets_between_windows ... ok",
+      "test platform::windows::updater::tests::powershell_entrypoint_uses_shell_compatible_disk_and_unc_paths ... ok",
+      "test platform::windows::updater::tests::reads_the_failure_for_the_current_copy_once ... ok",
+      "test platform::windows::updater::tests::system_update_targets_the_running_executable ... ok"
+    ]
+  },
+  "femtovg": {
+    "packages": [
+      {
+        "Version": "0.14.1",
+        "Renderer": "femtovg",
+        "File": "0.14.1/velo-rust-femtovg-x64-installer.exe",
+        "Installer": "5703011BA9EE8E9137DE31F27F0AC503E36B97A89C4A8A57285B44BFF5DF69F7",
+        "Executable": "61F2F9DF3D02A4B19D7D13813A4B616CAF8B0BA794117C8B01B333B3117D2012"
+      },
+      {
+        "Version": "0.15.0",
+        "Renderer": "femtovg",
+        "File": "0.15.0/velo-rust-candidate-femtovg-x64-installer.exe",
+        "Installer": "5D6D7F8F6F8FEA7DBD66347A8EA310A1F5213E3E233F9A2220FF40D28A3B28A3",
+        "Executable": "08F3DF46C52331F7B35D0B1457A29D8D2FC6D7A3284332D9A4E40C48B2BCB6A8"
+      }
+    ],
+    "tests": [
+      "test core::migration::tests::failed_or_tampered_snapshot_never_allows_data_initialization ... ok",
+      "test core::migration::tests::snapshot_keeps_unknown_files_and_exact_backup_bytes_and_is_not_replaced ... ok",
+      "test core::migration::tests::unavailable_backup_destination_preserves_source_without_publishing ... ok",
+      "test core::service::tests::backup_preserves_disk_original_and_failure_prevents_any_update_script ... ok",
+      "test core::service::tests::backup_round_trips_group_members_custom_apps_and_pin_order ... ok",
+      "test core::service::tests::telemetry_preview_uses_only_saved_switches_and_keeps_state_out_of_backups ... ok",
+      "test core::update::notes::tests::markdown_and_atom_notes_keep_inline_links_with_their_list_item ... ok",
+      "test core::update::tests::download_reports_transferred_bytes_with_and_without_total_size ... ok",
+      "test core::update::tests::downloads_require_checksums_discard_partial_and_wrong_hash_and_preserve_existing_executable ... ok",
+      "test core::update::tests::installer_reports_consent_result_and_restart_in_order ... ok",
+      "test core::update::tests::portable_archive_offers_only_the_versioned_release_page ... ok",
+      "test core::update::tests::powershell_records_installer_exit_code_before_restarting ... ok",
+      "test core::update::tests::prefixed_rust_release_keeps_renderer_when_legacy_alias_is_first ... ok",
+      "test core::update::tests::release_selection_includes_prereleases_and_rate_limit_feed_stays_on_its_repo ... ok",
+      "test core::update::tests::rust_feed_fallback_continues_past_higher_legacy_versions ... ok",
+      "test core::update::tests::rust_versions_ignore_legacy_go_and_keep_the_matching_renderer ... ok",
+      "test core::update::tests::scripts_quote_literal_paths_wait_for_exit_verify_again_and_keep_failure_recovery ... ok",
+      "test platform::windows::instance::tests::portable_mode_follows_the_executable_directory_and_respects_install_state ... ok",
+      "test platform::windows::instance::tests::scoop_versions_use_one_store_and_reject_other_junction_targets ... ok",
+      "test platform::windows::updater::tests::failed_window_start_never_schedules_an_invisible_install ... ok",
+      "test platform::windows::updater::tests::frame_signal_is_scoped_to_one_update_and_resets_between_windows ... ok",
+      "test platform::windows::updater::tests::powershell_entrypoint_uses_shell_compatible_disk_and_unc_paths ... ok",
+      "test platform::windows::updater::tests::reads_the_failure_for_the_current_copy_once ... ok",
+      "test platform::windows::updater::tests::system_update_targets_the_running_executable ... ok"
+    ]
+  }
+}
