@@ -1,13 +1,13 @@
 {
   "DefaultRenderer": "software",
   "AlternateRenderer": "femtovg",
-  "Scope": "Velo 0.14.1 retains the G4 machine scope. Both Product renderers passed desktop verification and dependency license review on 1d8eaa4 before the version bump.",
-  "Evidence": "docs/baselines/2026-12-19-v0.14.1/README.md",
-  "LicenseReview": "docs/baselines/2026-12-19-v0.14.1/README.md",
-  "ReleaseTag": "v0.14.1",
-  "G4Passed": true,
-  "RedistributionCleared": true,
-  "PublicReleaseApproved": true,
-  "Approval": "Repository owner requested publishing the next version tag from merged main on 2026-12-19 (Asia/Shanghai).",
-  "ReleaseEvidence": "docs/baselines/2026-12-19-v0.14.1/README.md"
+  "Scope": "Velo 0.15.0 candidate for Windows x64. Existing GitHub channel and machine installers.",
+  "Evidence": "docs/baselines/2026-12-28-v0.15.0/README.md",
+  "LicenseReview": "docs/baselines/2026-12-28-v0.15.0/README.md",
+  "ReleaseTag": "v0.15.0",
+  "G4Passed": false,
+  "RedistributionCleared": false,
+  "PublicReleaseApproved": false,
+  "Approval": "Pending candidate acceptance and owner approval.",
+  "ReleaseEvidence": "docs/baselines/2026-12-28-v0.15.0/README.md"
 }

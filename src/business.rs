@@ -101,7 +101,7 @@ pub struct Controller {
     hotkey_override: bool,
     observer: Option<crate::measurement::Observer>,
     files: Rc<crate::file_search_ui::Controller>,
-    direct_generation: Cell<u64>,
+    direct_generation: velo_slint::core::indexer::Generation,
     direct_busy: Cell<bool>,
 }
 
@@ -207,7 +207,7 @@ impl Controller {
             runtime,
             telemetry_timer,
             files,
-            direct_generation: Cell::new(0),
+            direct_generation: Default::default(),
             direct_busy: Cell::new(false),
             snapshot: RefCell::new(None),
             choices: RefCell::default(),
@@ -255,10 +255,7 @@ impl Controller {
         let weak = Rc::downgrade(&controller);
         app.on_input_edited(move |_| {
             if let Some(controller) = weak.upgrade() {
-                controller
-                    .direct_generation
-                    .set(controller.direct_generation.get().wrapping_add(1));
-                controller.direct_busy.set(false);
+                controller.cancel_direct();
                 if controller.group_run.borrow().is_some() {
                     controller.advance_group_view();
                 }
@@ -564,6 +561,7 @@ impl Controller {
         let weak = Rc::downgrade(&controller);
         app.on_group_interaction_left(move || {
             if let Some(controller) = weak.upgrade() {
+                controller.cancel_direct();
                 controller.advance_group_view();
             }
         });
@@ -1025,11 +1023,15 @@ impl Controller {
                     }
                 }
                 Event::DirectProbed {
-                    generation,
+                    ticket,
                     target,
                     result,
                 } => {
-                    if generation != self.direct_generation.get() || !self.direct_busy.get() {
+                    if !ticket.current() || !self.direct_busy.get() {
+                        continue;
+                    }
+                    if !direct_active(&app) {
+                        self.cancel_direct();
                         continue;
                     }
                     match result {
@@ -1038,11 +1040,7 @@ impl Controller {
                                 self.direct_busy.set(false);
                                 continue;
                             };
-                            if !self
-                                .runtime
-                                .borrow()
-                                .open_direct(target, generation, app_owner)
-                            {
+                            if !self.runtime.borrow().open_direct(target, ticket, app_owner) {
                                 self.direct_busy.set(false);
                                 app.set_selection_notice("正在打开其他操作，请稍后重试".into());
                             }
@@ -1055,11 +1053,14 @@ impl Controller {
                         }
                     }
                 }
-                Event::DirectOpened { generation, result } => {
-                    if generation != self.direct_generation.get() {
+                Event::DirectOpened { ticket, result } => {
+                    if !ticket.current() {
                         continue;
                     }
                     self.direct_busy.set(false);
+                    if !direct_active(&app) {
+                        continue;
+                    }
                     match result {
                         Ok(()) => {
                             app.invoke_clear_input();
@@ -1357,11 +1358,20 @@ impl Controller {
         self.update_build_group(app);
     }
 
+    fn cancel_direct(&self) {
+        self.direct_generation.advance();
+        self.direct_busy.set(false);
+    }
+
     fn item_chosen(self: &Rc<Self>, id: &str) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
         if app.get_alias_open() {
+            return;
+        }
+        if id.starts_with("direct:") && (!direct_active(&app) || !Self::is_current_result(&app, id))
+        {
             return;
         }
         if id == "direct:calculator" {
@@ -1391,7 +1401,7 @@ impl Controller {
                         app.invoke_hide_requested();
                     }
                 }
-                Err(error) => app.set_selection_notice(format!("计算失败：{error:?}").into()),
+                Err(error) => app.set_selection_notice(error.message().into()),
             }
             self.direct_busy.set(false);
             return;
@@ -1411,8 +1421,11 @@ impl Controller {
                 app.set_selection_notice("输入已变化，请重新确认".into());
                 return;
             };
-            let generation = self.direct_generation.get();
-            if !self.runtime.borrow().probe_direct(target, generation) {
+            if !self
+                .runtime
+                .borrow()
+                .probe_direct(target, self.direct_generation.ticket())
+            {
                 self.direct_busy.set(false);
                 app.set_selection_notice("正在打开其他操作，请稍后重试".into());
             }
@@ -1460,11 +1473,14 @@ impl Controller {
         }
         let query = app.get_input_text();
         let picking = app.get_picking_members();
-        let direct_item = if !picking && !app.get_file_mode() {
-            direct_item(query.as_str())
+        let classification = if picking {
+            Classification::Bypass
         } else {
-            None
+            direct_open::classify_apps(&query)
         };
+        let direct_item = direct_item(query.as_str(), classification);
+        let unsupported = classification == Classification::Unsupported;
+        app.set_direct_mode(direct_item.is_some() || unsupported);
         let show_members = picking && (app.get_picking_viewing() || normalize(&query).is_empty());
         let home = !picking && normalize(&query).is_empty();
         let editor = self.groups.borrow().clone();
@@ -1514,6 +1530,8 @@ impl Controller {
             groups.into_iter().flatten().collect::<Vec<_>>()
         } else if let Some(item) = direct_item {
             vec![Arc::new(item)]
+        } else if unsupported {
+            Vec::new()
         } else {
             let Ok(results) = snapshot.catalog.search(
                 &query,
@@ -1569,7 +1587,7 @@ impl Controller {
         if !preserve_selection {
             app.set_selection_notice("".into());
         }
-        if !picking && !home && direct_open::classify_apps(&query) == Classification::Unsupported {
+        if unsupported {
             app.set_selection_notice("不支持此网址或路径格式，请修改后重试".into());
         }
         app.invoke_layout_changed();
@@ -2683,11 +2701,24 @@ fn launcher_model(items: &[Arc<AppItem>]) -> ModelRc<LauncherItem> {
     launcher_model_with(items, |_, _| {})
 }
 
-fn direct_item(query: &str) -> Option<AppItem> {
+fn direct_active(app: &AppWindow) -> bool {
+    app.get_direct_mode()
+        && app.get_file_active()
+        && !app.get_file_mode()
+        && !app.get_picking_members()
+        && !app.get_native_dialog_active()
+        && !app.get_native_composing()
+        && !app.get_has_preedit()
+}
+
+fn direct_item(query: &str, classification: Classification) -> Option<AppItem> {
+    if classification == Classification::Bypass {
+        return None;
+    }
     if query.starts_with('=') {
         let subtitle = match calculator::evaluate(query) {
             Ok(value) => format!("{value} · 回车复制"),
-            Err(error) => format!("计算失败：{error:?}"),
+            Err(error) => error.message().to_owned(),
         };
         return Some(AppItem {
             id: "direct:calculator".into(),
@@ -2698,7 +2729,7 @@ fn direct_item(query: &str) -> Option<AppItem> {
             ..Default::default()
         });
     }
-    match direct_open::classify_apps(query) {
+    match classification {
         Classification::Url => Some(AppItem {
             id: "direct:url".into(),
             name: "用浏览器打开网址".into(),

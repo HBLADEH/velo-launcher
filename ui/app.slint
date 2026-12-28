@@ -130,6 +130,7 @@ export component AppWindow inherits Window {
     in property <bool> scanning: false;
     in property <string> business-status;
     in property <bool> space-launch: false;
+    in property <bool> direct-mode: false;
     in property <int> business-revision: 0;
     in property <bool> grid-results: false;
     out property <int> grid-columns: root.columns-for-width(min(root.viewport-width, root.default-viewport-width));
@@ -236,7 +237,7 @@ export component AppWindow inherits Window {
     in property <bool> ctrl-numbers-visible;
     out property <bool> ctrl-numbers-eligible: root.file-active && root.native-focused
         && root.input-has-focus && root.input-text != "" && !root.is-home && !root.file-mode
-        && !root.picking-members && !root.native-composing && !root.has-preedit
+        && !root.direct-mode && !root.picking-members && !root.native-composing && !root.has-preedit
         && !root.native-dialog-active && !root.confirmation-open && !root.drop-hovering
         && !root.hotkey-recording && !root.workspace-recording && !home.dragging;
     private property <bool> show-ctrl-numbers: root.ctrl-numbers-visible && root.ctrl-numbers-eligible;
@@ -769,7 +770,7 @@ export component AppWindow inherits Window {
             offer-original: root.launch-original-id != "" && root.launch-original-id == root.selected-id && !root.file-mode;
             launch-original => { root.launch-original(root.launch-original-id); }
             escape-label: home.dragging ? "取消拖动" : root.input-text == "" ? (root.file-mode ? "返回" : "隐藏") : "清空";
-            space-launch: root.space-launch; file-mode: root.file-mode;
+            space-launch: root.space-launch && !root.direct-mode; file-mode: root.file-mode;
             grid-navigation: !root.file-mode && !root.is-home && root.grid-results;
             show-custom: !root.file-mode && !root.is-home;
             show-more-files: root.file-mode && root.file-total > root.file-items.length && root.file-items.length < 200;

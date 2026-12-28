@@ -132,12 +132,12 @@ pub enum Event {
         result: std::result::Result<(), launch::Failure>,
     },
     DirectProbed {
-        generation: u64,
+        ticket: Ticket,
         target: DirectTarget,
         result: std::result::Result<(), launch::Failure>,
     },
     DirectOpened {
-        generation: u64,
+        ticket: Ticket,
         result: std::result::Result<(), launch::Failure>,
     },
     FileUtility {
@@ -257,12 +257,12 @@ enum Work {
     },
     DirectOpen {
         target: DirectTarget,
-        generation: u64,
+        ticket: Ticket,
         owner: isize,
     },
     DirectProbe {
         target: DirectTarget,
-        generation: u64,
+        ticket: Ticket,
     },
     FileUtility {
         kind: &'static str,
@@ -275,6 +275,28 @@ enum Work {
 pub enum DirectTarget {
     Url(String),
     Folder(String),
+}
+
+impl DirectTarget {
+    fn available(&self, probe: impl FnOnce(&str) -> bool) -> bool {
+        match self {
+            Self::Url(_) => true,
+            Self::Folder(path) => probe(path),
+        }
+    }
+
+    pub(super) fn dispatch(
+        &self,
+        ticket: &Ticket,
+        probe: impl FnOnce(&str) -> bool,
+        open: impl FnOnce(&Self) -> std::result::Result<(), launch::Failure>,
+    ) -> std::result::Result<(), launch::Failure> {
+        // A slow directory check can outlive the query that requested it.
+        if !ticket.current() || !self.available(probe) || !ticket.current() {
+            return Err(launch::Failure::Unavailable);
+        }
+        open(self)
+    }
 }
 #[derive(Clone)]
 pub struct Options {
@@ -815,37 +837,34 @@ impl Runtime {
                             }
                             Work::DirectOpen {
                                 target,
-                                generation,
+                                ticket,
                                 owner,
                             } => {
                                 let result = shell::Apartment::new()
                                     .map_err(|_| launch::Failure::Shell)
-                                    .and_then(|_apartment| match target {
-                                        DirectTarget::Url(url) => {
-                                            launch::shell_open_url(&url, None)
-                                        }
-                                        DirectTarget::Folder(path) => {
-                                            if !launch::ordinary_directory(&path) {
-                                                Err(launch::Failure::Unavailable)
-                                            } else {
-                                                launch::shell_open_path(&path, owner, None)
-                                            }
-                                        }
+                                    .and_then(|_apartment| {
+                                        target.dispatch(
+                                            &ticket,
+                                            launch::ordinary_directory,
+                                            |target| match target {
+                                                DirectTarget::Url(url) => {
+                                                    launch::shell_open_url(url, None)
+                                                }
+                                                DirectTarget::Folder(path) => {
+                                                    launch::shell_open_path(path, owner, None)
+                                                }
+                                            },
+                                        )
                                     });
-                                action_state.event(Event::DirectOpened { generation, result });
+                                action_state.event(Event::DirectOpened { ticket, result });
                             }
-                            Work::DirectProbe { target, generation } => {
-                                let result = match &target {
-                                    DirectTarget::Url(_) => Ok(()),
-                                    DirectTarget::Folder(path)
-                                        if launch::ordinary_directory(path) =>
-                                    {
-                                        Ok(())
-                                    }
-                                    DirectTarget::Folder(_) => Err(launch::Failure::Unavailable),
-                                };
+                            Work::DirectProbe { target, ticket } => {
+                                let result = (ticket.current()
+                                    && target.available(launch::ordinary_directory))
+                                .then_some(())
+                                .ok_or(launch::Failure::Unavailable);
                                 action_state.event(Event::DirectProbed {
-                                    generation,
+                                    ticket,
                                     target,
                                     result,
                                 });
@@ -992,15 +1011,15 @@ impl Runtime {
             owner,
         })
     }
-    pub fn open_direct(&self, target: DirectTarget, generation: u64, owner: isize) -> bool {
+    pub fn open_direct(&self, target: DirectTarget, ticket: Ticket, owner: isize) -> bool {
         self.group_work(Work::DirectOpen {
             target,
-            generation,
+            ticket,
             owner,
         })
     }
-    pub fn probe_direct(&self, target: DirectTarget, generation: u64) -> bool {
-        self.group_work(Work::DirectProbe { target, generation })
+    pub fn probe_direct(&self, target: DirectTarget, ticket: Ticket) -> bool {
+        self.group_work(Work::DirectProbe { target, ticket })
     }
     pub fn file_utility(&self, start: bool, executable: String) -> bool {
         self.group_work(Work::FileUtility {
@@ -2508,6 +2527,35 @@ mod tests {
     use std::fs;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    #[test]
+    fn direct_open_checks_cancellation_before_and_after_probing() {
+        let generation = Generation::default();
+        let ticket = generation.ticket();
+        let folder = DirectTarget::Folder(r"D:\Example".into());
+        assert!(
+            folder
+                .dispatch(
+                    &ticket,
+                    |_| {
+                        generation.advance();
+                        true
+                    },
+                    |_| panic!("obsolete request reached Shell")
+                )
+                .is_err()
+        );
+        assert!(
+            folder
+                .dispatch(&ticket, |_| panic!("obsolete request probed"), |_| panic!())
+                .is_err()
+        );
+        let url = DirectTarget::Url("https://example.org/".into());
+        assert!(
+            url.dispatch(&ticket, |_| panic!(), |_| panic!("obsolete URL opened"))
+                .is_err()
+        );
+    }
 
     fn shared(directory: &Path) -> Shared {
         Shared {

@@ -99,6 +99,11 @@ impl State {
         }
     }
 
+    fn double_tap_allowed(&self) -> bool {
+        // A conflict registering the regular hotkey does not stop the listener.
+        self.startup_complete && !self.visible && !self.closing
+    }
+
     fn blur(
         &mut self,
         owned_foreground: bool,
@@ -750,15 +755,13 @@ impl Controller {
     }
 
     fn double_tap_hotkey(self: &Rc<Self>) {
-        if self.state.borrow().closing || self.state.borrow().visible || self.native.get().is_none()
-        {
+        if !self.state.borrow().double_tap_allowed() || self.native.get().is_none() {
             return;
         }
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        if !self.state.borrow().hotkey_available
-            || app.get_native_dialog_active()
+        if app.get_native_dialog_active()
             || app.get_native_composing()
             || app.get_has_preedit()
             || app.get_workspace_recording()
@@ -1226,6 +1229,25 @@ mod tests {
         state.closing = true;
         assert_eq!(state.complete_startup(), Action::None);
         assert_eq!(state.hotkey(true, false, false), Action::None);
+    }
+
+    #[test]
+    fn double_tap_only_shows_a_hidden_launcher_even_when_the_hotkey_is_taken() {
+        let mut state = State {
+            native_ready: true,
+            content_ready: true,
+            tray_available: true,
+            ..Default::default()
+        };
+        assert!(!state.double_tap_allowed());
+        assert_eq!(state.complete_startup(), Action::Show);
+        state.transition(true);
+        assert!(!state.double_tap_allowed());
+        state.transition(false);
+        assert_eq!(state.hotkey(false, false, false), Action::None);
+        assert!(state.double_tap_allowed());
+        state.closing = true;
+        assert!(!state.double_tap_allowed());
     }
 
     #[test]

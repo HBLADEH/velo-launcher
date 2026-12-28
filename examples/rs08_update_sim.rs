@@ -1,4 +1,4 @@
-//! Offline contract checks for the v0.15 task 08 update flow.
+//! Offline contract checks for the optional update source deferred to v0.16.
 //! No network, credential, release asset, or installer is used here.
 
 use std::fmt;

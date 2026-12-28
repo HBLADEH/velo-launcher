@@ -306,7 +306,7 @@ pub fn connect_commands(
             input_focused: app.get_input_has_focus(),
             home: !app.get_file_mode() && (app.get_is_home() || app.get_grid_results()),
             query_empty: app.get_input_text().is_empty(),
-            space_launch: app.get_space_launch(),
+            space_launch: app.get_space_launch() && !app.get_direct_mode(),
             everything_enabled: app.get_everything_enabled(),
             file_mode: app.get_file_mode(),
             picking_members: app.get_picking_members(),

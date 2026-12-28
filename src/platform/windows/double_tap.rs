@@ -70,6 +70,7 @@ enum Phase {
 struct Detector {
     mode: Mode,
     phase: Phase,
+    held: [bool; 2],
 }
 
 impl Detector {
@@ -77,6 +78,7 @@ impl Detector {
         Self {
             mode,
             phase: Phase::Idle,
+            held: [false; 2],
         }
     }
     fn reset(&mut self) {
@@ -89,7 +91,15 @@ impl Detector {
         }
     }
     fn key(&mut self, down: bool, key: PhysicalKey, at: u32, interference: bool) -> bool {
-        if interference || !self.target(key.vk) {
+        if !self.target(key.vk) {
+            self.reset();
+            return false;
+        }
+        // Cancelling a sequence does not release a held modifier. Reject all
+        // repeats, even after a mouse event or another key reset the phase.
+        let side = usize::from(key.vk == u32::from(VK_RCONTROL) || key.vk == u32::from(VK_RMENU));
+        let held = std::mem::replace(&mut self.held[side], down);
+        if interference || self.held[1 - side] || (held && down) {
             self.reset();
             return false;
         }
@@ -98,13 +108,10 @@ impl Detector {
             (Phase::FirstDown { key: k, at: t }, false) if k == key && at.wrapping_sub(t) < 250 => {
                 Phase::Waiting { key, at }
             }
-            (Phase::Waiting { key: k, at: t }, true) if k == key => {
-                if at.wrapping_sub(t) <= 300 {
-                    Phase::SecondDown { key, at }
-                } else {
-                    Phase::FirstDown { key, at }
-                }
+            (Phase::Waiting { at: t, .. }, true) if at.wrapping_sub(t) > 300 => {
+                Phase::FirstDown { key, at }
             }
+            (Phase::Waiting { key: k, .. }, true) if k == key => Phase::SecondDown { key, at },
             (Phase::SecondDown { key: k, at: t }, false)
                 if k == key && at.wrapping_sub(t) < 250 =>
             {
@@ -555,6 +562,35 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn repeated_down_cannot_restart_a_cancelled_tap_until_release() {
+        for (mode, left, right) in MODES {
+            for k in [key(left), key(right)] {
+                let mut d = Detector::new(mode);
+                assert!(!d.key(true, k, 0, false));
+                assert!(!d.key(true, k, 500, false));
+                d.reset(); // A mouse event during the long press.
+                assert!(!d.key(true, k, 550, false));
+                assert!(!d.key(false, k, 560, false));
+                assert!(!d.key(true, k, 600, false));
+                assert!(!d.key(false, k, 610, false));
+                assert!(!d.key(true, k, 650, false));
+                assert!(d.key(false, k, 660, false));
+            }
+        }
+    }
+    #[test]
+    fn expired_tap_allows_a_new_pair_on_the_other_side() {
+        for (mode, left, right) in MODES {
+            let mut d = Detector::new(mode);
+            assert!(!d.key(true, key(left), 0, false));
+            assert!(!d.key(false, key(left), 10, false));
+            assert!(!d.key(true, key(right), 311, false));
+            assert!(!d.key(false, key(right), 321, false));
+            assert!(!d.key(true, key(right), 350, false));
+            assert!(d.key(false, key(right), 360, false));
         }
     }
     #[test]
