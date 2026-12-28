@@ -1,6 +1,6 @@
 # Velo v0.15.1 · 启动组合窗口布局一期开发计划
 
-[产品设计](window-layout.md) · [现有组合规则](../velo-v0.15/groups.md) · [用户指南](../../user-guide.md)
+[产品设计](window-layout.md) · [现有组合规则](../velo-v0.15/groups.md) · [WL01 原型验证记录](wl01-prototype-findings.md) · [用户指南](../../user-guide.md)
 
 基于 v0.15.0 工作树。下文的新类型、文件、协议、时间参数均为设计建议，尚未实现。先做 Windows 原型，依据实测结果调整阈值和工期。任务编号仅用于本计划。
 
@@ -27,7 +27,7 @@
 
 | 现有位置 | 一期改动 |
 | --- | --- |
-| [Cargo.toml](../../../Cargo.toml) | `windows-sys` 按需补充 `Win32_Devices_Display`（显示路径标识）和 `Win32_System_Pipes`（命名管道，WL05） |
+| [Cargo.toml](../../../Cargo.toml) | `windows-sys` 补充 `Win32_Devices_Display`（显示路径标识）、`Win32_System_Pipes`（命名管道）、`Win32_Security_Authorization`（SDDL 管道 ACL）和 `Win32_System_IO`（异步管道 `OVERLAPPED`），不引入新 crate、`Cargo.lock` 不变 |
 | [launch_groups.rs](../../../src/core/launch_groups.rs)、[wire.rs](../../../src/core/launch_groups/wire.rs) | Group 增加可选 layout，补齐 Draft、合并、校验、版本迁移、按源版本区分的升级备份和 map_members 字段传递 |
 | [graph.rs](../../../src/core/launch_groups/graph.rs) | 保留原展开和管理员合并行为，增加嵌套回归用例。布局资格不从展开结果推断 |
 | [service.rs](../../../src/core/service.rs)、[group_run.rs](../../../src/core/group_run.rs) | 拆分组合任务排他状态（`group_busy`）与普通单次动作槽（`action_busy`），布局等待交由独立单槽 worker 执行；复用 run_id、取消标志和完整报告快照，新增操作类型、布局计划与逐项结果 |
@@ -85,10 +85,10 @@
 
 ### 多屏、最大化与层级
 
-- 统一使用屏幕物理像素。可见普通窗口读取 `DWMWA_EXTENDED_FRAME_BOUNDS` 视觉矩形；写入 `SetWindowPos` 时动态计算当前窗口的 `frame_inset = GetWindowRect - ExtendedFrameBounds` 并加回外框，使贴靠窗口严丝合缝、不被误 clamp 出现 7–14 px 缝隙。最大化窗口通过 `GetWindowPlacement` 读取 `rcNormalPosition`，按目标显示器 `rcWork - rcMonitor` 换算屏幕物理坐标，并在顶部/左侧任务栏场景验证连续 10 次恢复无漂移。参考 [WINDOWPLACEMENT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-windowplacement)。
+- 统一使用屏幕物理像素。可见普通窗口读取 `DWMWA_EXTENDED_FRAME_BOUNDS` 视觉矩形；写入 `SetWindowPos` 时动态计算当前窗口的 `frame_inset = GetWindowRect - ExtendedFrameBounds` 并加回外框（WL01 实测 120 DPI 下为 `{8, 0, 8, 8}`，随 DPI 变化，禁止硬编码 `7 px`），使贴靠窗口严丝合缝、不被误 clamp 出现 14–16 px 缝隙。最大化窗口通过 `GetWindowPlacement` 读取 `rcNormalPosition`（WL01 实测其采用**外框工作区坐标**而非视觉框），存取时须同步做主屏工作区偏移 `rcWork - rcMonitor` 与 `frame_inset` 双向换算，确保取消最大化后视觉位置零漂移。参考 [WINDOWPLACEMENT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-windowplacement)。
 - 按 `monitor_key` 匹配屏幕；若扩展坞或换口导致设备键变化，二级回退尝试在剩余未匹配显示器中按 `(primary, work_px 宽高, dpi)` 唯一匹配。工作区原点变化但尺寸与 DPI 相同时保留本地偏移。尺寸或 DPI 变化时按万分比转换，例如 `x = 新工作区左边 + round(新工作区宽 × x_bp / 10000)`。使用工作区实际尺寸后不再乘第二次 DPI 比例。跨不同 DPI 屏幕移动后，参照 [geometry.rs](../../../src/platform/windows/geometry.rs) 的 `apply_layout` 检查目标窗口 `GetDpiForWindow` 变化并在发生二次缩放时补发一次 `SetWindowPos`。
 - 无匹配时回退主屏并报告，主屏查询失败则跳过。原拓扑未变时保留有效跨屏矩形，环境变化时针对视觉外框收进目标工作区。屏幕热插拔后重取一次拓扑，仍不稳定就跳过。系统最小尺寸超限时优先保留可操作标题栏，报告部分恢复。降级不得回写配置。
-- WL01 原型对比 `SetWindowPlacement` 一步还原/最大化与 `SetWindowPos + ShowWindowAsync` 两步写在跨屏、最小化、混合 DPI 下的闪烁与焦点表现后定型（优先避免可见窗口先跳还原框再闪成最大化）。已最大化跨屏时先还原到目标屏正常矩形再最大化。可见窗口使用无激活移动，尽量避免焦点变化。位置阶段不改层级。
+- WL01 实测定型：**最大化与最小化还原优先使用 `SetWindowPlacement` 一步到位**（实测无还原框闪烁、取消最大化视觉误差 0 px、`stole_foreground = false`）；已最大化跨屏时先还原到目标屏正常矩形再最大化。可见普通窗口使用 `SetWindowPos(..., SWP_NOACTIVATE | SWP_NOZORDER)` 移动。位置阶段不改层级。
 - 层级阶段只对成功匹配且允许移动的窗口按 `z_rank` 调整相对顺序，分开处理置顶与普通分区：将分区内 `z_rank` 最靠前的成员置于该分区顶部（带 `SWP_NOACTIVATE`），再依次用 `hWndInsertAfter` 串联后续成员，不改变置顶属性、不调用强制前台激活、尽量不打乱非成员窗口之间的相对层次。已符合顺序时不写。参考 [SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)。
 - 最后读回状态、屏幕和视觉外框位置。普通测试窗口各边误差建议不超过 2 个物理像素，最大化核对目标屏、最大化状态及还原位置。应用自调尺寸或跨置顶 / 跨 UIPI 权限分区无法完全排序时标记部分恢复。禁止向非成员窗口发出位置或层级命令。
 
@@ -105,7 +105,7 @@
 | 恢复 | 汇总认领，处理普通窗口，协调层序写入和复核（注意 UIPI 禁止普通进程将普通窗口插到管理员窗口之后） | 仅操作已批准且重新核验的受限窗口；若混合批次存在跨权限交错层序，仅对本次白名单内成员执行相对层序写入，返回逐项结果 |
 | 结束 | 汇总报告、关闭会话并回收句柄 | 完成、取消、父进程句柄触发退出信号或超时即退出 |
 
-采集模式只允许读取。仅恢复模式无启动动作。采集与仅恢复前先由常驻普通 Velo 做只读预探测：仅当存在勾选 `launch_as_admin` 的成员，**或**探测到匹配目标的高完整性级别 / 因权限受限无法完整核验的运行中进程时，才汇总申请一次授权；纯普通窗口不创建管理员实例。管理员应用已在运行时，不能因为启动判定为 AlreadyRunning 就漏掉需要授权的布局操作。Velo 启动时已经提权则直接走进程内路径不重复 runas，普通启动沿用该实例现有权限行为，单列验证。
+采集模式只允许读取。仅恢复模式无启动动作。采集与仅恢复前先由常驻普通 Velo 做只读预探测：仅当存在勾选 `launch_as_admin` 的成员，**或**探测到匹配目标的**严格高于当前完整性级别**（`integrity > own_integrity`，如 `>= 0x3000`；WL01 实测 VS Code / Chrome / Edge 的沙箱子进程带 `0x0000`/`0x1000`，绝不能用 `!=` 误判提权）或因权限受限无法完整核验的运行中进程时，才汇总申请一次授权；纯普通窗口不创建管理员实例。管理员应用已在运行时，不能因为启动判定为 AlreadyRunning 就漏掉需要授权的布局操作。Velo 启动时已经提权则直接走进程内路径不重复 runas，普通启动沿用该实例现有权限行为，单列验证。
 
 建议沿用旧协议的目标路径、参数、工作目录和文件身份校验，新增有版本的本机一次性通信协议。使用限制访问 ACL 的本机命名管道，绑定本次 run_id、随机会话标识、实际父子进程（PID + 创建时间 `born()`）和登录会话，双向验证对端。因非提权父进程无法用 Job Object 约束提权子进程，**提权侧握手时自行打开父进程句柄（`SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION`）并核验 `born()`，主循环用 `WaitForMultipleObjects` 同时监视父进程句柄、管道事件与总超时**，父进程一旦退出即毫秒级自毁。提权侧自行校验身份、目标和操作白名单，仅接受本次确认的有限计划。拒绝外部任意窗口句柄、临时追加程序、重复提交、越界数据和跨会话请求。不同账户授权无法确认原桌面身份时明确失败。通信不记录敏感参数。
 
@@ -133,7 +133,7 @@
 | **核心候选（普通应用闭环）** | WL01(G1)、WL02–WL04、WL06(普通)、WL07、WL08 | 普通应用记录、自动恢复、仅恢复、多屏/DPI、缩略图、v3 迁移；管理员应用沿用原一次 UAC 启动，布局报告明示暂跳过管理员窗口 | **14–20** |
 | **完整候选（含跨权限布局）** | WL01(G1+G2)、WL02–WL08 全部 | 在核心候选基础上完整支持混合权限统一一次 UAC 的采集、自动恢复与仅恢复 | **18–27** |
 
-> **WL01 门禁决策**：WL01 同时验证 Gate 1（普通桌面 + 真实三件套）与 Gate 2（受限命名管道提权会话 + 父进程自毁 + UIPI 层序）。若 Gate 2 顺利通过则按**完整候选**推进 v0.15.1；若 Gate 2 发现跨权限交互或安全复杂度超预期，则果断按**核心候选**发布 v0.15.1，WL05 独立延期至 v0.15.2，不拖慢核心体验上线。
+> **WL01 门禁决策（2026-12-29 已通过）**：Gate 1（普通桌面 + 真实三件套）与 Gate 2（受限 DACL 命名管道 + 父进程 3 ms 自毁 + 单次真实 UAC `0x2000↔0x3000` 与 UIPI 双向层序实测）均已全部通过，详见 [WL01 原型验证记录](wl01-prototype-findings.md)。**v0.15.1 正式按「完整候选」（WL02–WL08 全部纳入，含 WL05）推进**；WL05 中混合权限批次的组内 Z-Order 确定由提权侧严格按本次白名单统一串联（实测普通进程 `SetWindowPos(normal, admin)` 必报 `ERROR_ACCESS_DENIED (5)`）。
 
 | 编号 | 依赖 | 工作与交付 | 人日 | 完成条件 |
 | --- | --- | --- | ---: | --- |
