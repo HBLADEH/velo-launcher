@@ -16,7 +16,7 @@
 ## 开发与贡献
 
 - [Velo v0.15 版本计划](plans/velo-v0.15/README.md) · [分阶段提示词与手动验收](plans/velo-v0.15/CODEX-PROMPTS.md) · [验收矩阵](plans/velo-v0.15/acceptance.md)
-- Velo v0.15.1 · [启动组合窗口布局](plans/velo-v0.15.1/window-layout.md) · [开发计划与验收](plans/velo-v0.15.1/window-layout-development.md)
+- Velo v0.15.1 · [启动组合窗口布局](plans/velo-v0.15.1/window-layout.md) · [开发计划与验收](plans/velo-v0.15.1/window-layout-development.md) · [WL01 原型记录](plans/velo-v0.15.1/wl01-prototype-findings.md) · [Codex 提示词](plans/velo-v0.15.1/CODEX-PROMPTS.md)
 - [Velo v0.16 · Mirror酱更新通道](plans/velo-v0.16/distribution.md)（从 v0.15 延期，含设计与验收清单）
 - [贡献指南](../CONTRIBUTING.md)：Issue、Pull Request、验证与文档约定。
 - [开发说明](development.md)：工具链、构建、预览、测试、清理与打包。

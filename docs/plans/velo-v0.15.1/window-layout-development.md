@@ -1,6 +1,6 @@
 # Velo v0.15.1 · 启动组合窗口布局一期开发计划
 
-[产品设计](window-layout.md) · [现有组合规则](../velo-v0.15/groups.md) · [WL01 原型验证记录](wl01-prototype-findings.md) · [用户指南](../../user-guide.md)
+[产品设计](window-layout.md) · [现有组合规则](../velo-v0.15/groups.md) · [WL01 原型验证记录](wl01-prototype-findings.md) · [Codex 分阶段提示词](CODEX-PROMPTS.md) · [用户指南](../../user-guide.md)
 
 基于 v0.15.0 工作树。下文的新类型、文件、协议、时间参数均为设计建议，尚未实现。先做 Windows 原型，依据实测结果调整阈值和工期。任务编号仅用于本计划。
 

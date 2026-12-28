@@ -1,6 +1,6 @@
 # Velo v0.15.1 · 启动组合窗口布局一期
 
-[v0.15 版本计划](../velo-v0.15/README.md) · [现有启动组合设计](../velo-v0.15/groups.md) · [开发计划与验收](window-layout-development.md)
+[v0.15 版本计划](../velo-v0.15/README.md) · [现有启动组合设计](../velo-v0.15/groups.md) · [开发计划与验收](window-layout-development.md) · [WL01 原型记录](wl01-prototype-findings.md) · [Codex 分阶段提示词](CODEX-PROMPTS.md)
 
 窗口布局一期计划在 v0.15.1 发布。产品设计待评审，所有验证项待执行。
 
