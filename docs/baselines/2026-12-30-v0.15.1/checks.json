@@ -1,0 +1,84 @@
+{
+  "femtovg": {
+    "receipt": {
+      "RecordedAtUtc": "2026-12-30T06:39:49.4000223Z",
+      "Renderer": "femtovg",
+      "ProductIdentity": true,
+      "ChecksPassed": true,
+      "SmokeTestPassed": true,
+      "VerificationScope": "desktop",
+      "ExecutableSHA256": "8E8E53A83D2AFA566006C34BC8DB3A2E750025C50A969D7AEFAD3F91FD909F33",
+      "BuildIdentitySHA256": "379D9A53E29FD97D9F2E1E113A872FF66464F50DC8819A325BE28A16EA7EDD54",
+      "CargoMetadataSHA256": "69E9B43CA8C36B8FAE5F75FE0B1AB448C21651B202208383271CF0335BB6DCA9"
+    },
+    "sourceCount": 340,
+    "commit": "4f7dd2faf3b6c1587606a9bc35a28559d9a68f31",
+    "dirty": true,
+    "bytes": 20428800,
+    "tests": {
+      "passed": 311,
+      "failed": 0,
+      "ignored": 10
+    },
+    "previewTests": {
+      "passed": 310,
+      "failed": 0,
+      "ignored": 10
+    },
+    "assertions": {
+      "input": 104,
+      "business": 101,
+      "pages": 131
+    },
+    "license": {
+      "ResolvedDependencies": 324,
+      "ActiveTreeDependencies": 258,
+      "UnknownLicenseRejected": true,
+      "LicenseOptionAndNestedVendorReviewCompleted": true,
+      "PublicReleaseApproved": false,
+      "CargoTreeSHA256": "0AEB6FC16ED7B2D44AF210D56C4B9981CD3BDB42CCF83EB88BF80E826D3B5E42",
+      "AuditSHA256": "3F2950B5AB6FAA70CACC2B3E8764474AE4FCF016E59C7FB9E399D65085335273"
+    }
+  },
+  "software": {
+    "receipt": {
+      "RecordedAtUtc": "2026-12-30T06:49:52.9769311Z",
+      "Renderer": "software",
+      "ProductIdentity": true,
+      "ChecksPassed": true,
+      "SmokeTestPassed": true,
+      "VerificationScope": "desktop",
+      "ExecutableSHA256": "55C8D53FF0125484734BCC26C60CF6A8F4970D8CBA178673886713D0ED4C461F",
+      "BuildIdentitySHA256": "7C690054F2410D2C82D6E00EF8AA73CF6F8CC13CEBABC11B3EE3A8D354964796",
+      "CargoMetadataSHA256": "5E6F7FC67BBFEE01BB8C47711C8A5635763C999EBC397F5F2FC8F2AC69459011"
+    },
+    "sourceCount": 340,
+    "commit": "4f7dd2faf3b6c1587606a9bc35a28559d9a68f31",
+    "dirty": true,
+    "bytes": 20930048,
+    "tests": {
+      "passed": 311,
+      "failed": 0,
+      "ignored": 10
+    },
+    "previewTests": {
+      "passed": 310,
+      "failed": 0,
+      "ignored": 10
+    },
+    "assertions": {
+      "input": 104,
+      "business": 101,
+      "pages": 131
+    },
+    "license": {
+      "ResolvedDependencies": 322,
+      "ActiveTreeDependencies": 248,
+      "UnknownLicenseRejected": true,
+      "LicenseOptionAndNestedVendorReviewCompleted": true,
+      "PublicReleaseApproved": false,
+      "CargoTreeSHA256": "F05294CE5FF7E26F934CBCB7D72EA9FB77919DF14BB72A08BD7597385198E2EC",
+      "AuditSHA256": "79E862C4573C6C3DA4A69594D8D591C78D1978C5A1EB25F0405E49CFA0B757D3"
+    }
+  }
+}

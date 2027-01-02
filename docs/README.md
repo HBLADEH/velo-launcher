@@ -6,6 +6,8 @@
 
 ## 使用 Velo
 
+- [v0.15.1 窗口布局候选说明](releases/0.15.1.md) · [记录与仅恢复](user-guide.md#窗口布局) · [升级与回退](user-guide.md#回到-v0150) · [WL08 验收矩阵与待验项](baselines/2026-12-30-v0.15.1/README.md) · [物理混合 DPI 复验](baselines/2026-12-31-v0.15.1/README.md) · [WL08 桌面补验](baselines/2026-12-31-v0.15.1/desktop.md)
+- [WL08 第六轮 Windows 10 双渲染器复验](baselines/2027-01-02-v0.15.1/README.md) · [第七轮自动验收、修复与剩余范围](baselines/2027-01-02-v0.15.1/round7.md)
 - [v0.15.0 候选版说明](releases/0.15.0.md) · [验收进展](baselines/2026-12-28-v0.15.0/README.md) · [v0.14.1 版本说明](releases/0.14.1.md)
 - [用户指南](user-guide.md)：安装、快捷键、搜索、自定义应用、备份、更新与数据目录。
 - [系统快捷入口](system-shortcuts.md)：入口列表、操作语义与兼容范围。

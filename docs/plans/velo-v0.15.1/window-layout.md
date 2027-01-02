@@ -2,7 +2,7 @@
 
 [v0.15 版本计划](../velo-v0.15/README.md) · [现有启动组合设计](../velo-v0.15/groups.md) · [开发计划与验收](window-layout-development.md) · [WL01 原型记录](wl01-prototype-findings.md) · [Codex 分阶段提示词](CODEX-PROMPTS.md)
 
-窗口布局一期计划在 v0.15.1 发布。产品设计待评审，所有验证项待执行。
+窗口布局一期计划在 v0.15.1 发布。下文为设计目标，已验证行为、最大化冷采集修复复测和待验范围见 [WL08 验收记录](../../baselines/2026-12-30-v0.15.1/README.md)。当前未放行。
 
 ## 1. 用户要完成的事
 

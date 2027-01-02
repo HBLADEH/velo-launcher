@@ -1,0 +1,106 @@
+--- a/src/core/service/layout.rs
++++ b/src/core/service/layout.rs
+@@ -144,7 +144,7 @@
+         let shared = self.clone();
+         *slot = std::thread::Builder::new()
+             .name("velo-group-layout".into())
+-            .spawn(move || task(&shared))
++            .spawn(move || {println!("WL08 worker"); task(&shared)})
+             .ok();
+         slot.is_some()
+     }
+--- a/src/platform/windows/group_layout/events.rs
++++ b/src/platform/windows/group_layout/events.rs
+@@ -90,7 +90,7 @@
+     fn drop(&mut self) {
+         // SAFETY: non-Send guard unhooks on the registering thread before clearing TLS.
+         unsafe {
+-            UnhookWinEvent(self.hook);
++            println!("WL08 unhook {}", UnhookWinEvent(self.hook));
+         }
+         DRAGGED.with_borrow_mut(BTreeSet::clear);
+     }
+@@ -114,7 +114,7 @@
+         if hook.is_null() {
+             return Err(RestoreError::HookUnavailable);
+         }
+-        Ok(Self { hook, cancel })
++        println!("WL08 hook"); Ok(Self { hook, cancel })
+     }
+ 
+     pub fn dragged(&self, c: Candidate) -> bool {
+--- a/src/platform/windows/group_layout/placement/maximize.rs
++++ b/src/platform/windows/group_layout/placement/maximize.rs
+@@ -119,7 +119,7 @@
+     }
+     // SAFETY: synchronous call on a foreign-thread HWND revalidated above.
+     // The placement lives through the call. Never force the old foreground back.
+-    if unsafe { SetWindowPlacement(hwnd, &wp) } == 0 {
++    println!("WL08 maximize"); if unsafe { SetWindowPlacement(hwnd, &wp) } == 0 {
+         return Err(Outcome::WriteFailed);
+     }
+     Ok(())
+--- a/src/platform/windows/group_layout/placement.rs
++++ b/src/platform/windows/group_layout/placement.rs
+@@ -140,10 +140,10 @@
+             Self::Restore(rect) => {
+                 let wp = window_placement(ShowState::Normal, rect);
+                 // SAFETY: the verified HWND is borrowed and Windows copies this placement.
+-                unsafe { SetWindowPlacement(hwnd, &wp) }
++                unsafe { println!("WL08 restore"); SetWindowPlacement(hwnd, &wp) }
+             }
+             // SAFETY: the verified HWND is borrowed, no pointers are retained.
+-            Self::Move(RectPx(x, y, w, h)) => unsafe {
++            Self::Move(RectPx(x, y, w, h)) => unsafe { println!("WL08 move");
+                 SetWindowPos(
+                     hwnd,
+                     HWND_TOP,
+@@ -169,7 +169,7 @@
+ }
+ 
+ pub(super) fn insert(c: Candidate, previous: Option<Candidate>) -> bool {
+-    let after: HWND = previous.map_or(HWND_TOP, |p| p.window.hwnd());
++    println!("WL08 order"); let after: HWND = previous.map_or(HWND_TOP, |p| p.window.hwnd());
+     // SAFETY: both handles were revalidated in the same partition. No geometry or activation.
+     unsafe {
+         SetWindowPos(
+--- a/src/platform/windows/group_layout/probe.rs
++++ b/src/platform/windows/group_layout/probe.rs
+@@ -143,7 +143,7 @@
+     cancelled: &AtomicBool,
+ ) -> Option<BTreeMap<FileIdentity, Evidence>> {
+     let mut images = BTreeMap::new();
+-    let mut names = BTreeMap::<&str, Vec<FileIdentity>>::new();
++    println!("WL08 sample"); let mut names = BTreeMap::<&str, Vec<FileIdentity>>::new();
+     for target in targets {
+         images.entry(target.image).or_insert_with(Evidence::default);
+         names.entry(&target.name).or_default().push(target.image);
+--- a/src/platform/windows/group_layout/tests/wl04.rs
++++ b/src/platform/windows/group_layout/tests/wl04.rs
+@@ -575,3 +575,26 @@
+         ))
+     );
+ }
++
++#[test]
++#[ignore = "WL08 isolated cold capture of a maximized helper"]
++fn wl08_cold_maximized_roundtrip() {
++    let mut f = Fixture::new();
++    f.add("cold", Some(&["--maximized"]));
++    let first = f.read();
++    let saved = find(&first, "cold").clone();
++    assert_eq!(saved.show, ShowState::Maximized);
++    let bytes = serde_json::to_vec(&saved).unwrap();
++    f.unmaximize("cold");
++    let original = find(&f.read(), "cold").normal_px;
++    drop(f);
++    let mut f = Fixture::new();
++    f.add("cold", Some(&["--rect", "320,310,720,520"]));
++    let group = plan(vec![serde_json::from_slice(&bytes).unwrap()], false);
++    let outcome = f.maximize(&group, RestoreMode::Only);
++    assert_eq!(find(&f.read(), "cold").show, ShowState::Maximized);
++    f.unmaximize("cold");
++    let after = find(&f.read(), "cold").normal_px;
++    println!("cold original={original:?} saved={:?} after={after:?} outcome={outcome:?}", saved.normal_px);
++    assert!(after.error(original) <= 2, "cold roundtrip exceeds tolerance");
++}
