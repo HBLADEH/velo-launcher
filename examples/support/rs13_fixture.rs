@@ -1,6 +1,6 @@
 use crate::{
     AppWindow, LauncherItem, LicenseEntry, PreviewEntry, SettingsDraft, WorkspaceChoice,
-    WorkspaceDraft, WorkspaceEditorState, WorkspaceTile,
+    WorkspaceDraft, WorkspaceEditorState, WorkspaceEditorWindow, WorkspaceTile,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
@@ -91,24 +91,15 @@ fn items(range: std::ops::Range<usize>) -> ModelRc<LauncherItem> {
     .into()
 }
 
-fn prepare_workspace(app: &AppWindow, scene: &str) {
-    let editor = app.global::<WorkspaceEditorState>();
-    let enabled = scene != "settings-7";
-    app.set_workspace_enabled(enabled);
-    app.set_settings_tab(7);
-    app.invoke_show_appearance(true);
-    if !matches!(
-        scene,
-        "workspace-triggers" | "workspace-editor" | "workspace-gesture"
-    ) {
-        return;
-    }
-
-    app.invoke_show_workspace_editor(true);
+pub fn prepare_editor(view: &WorkspaceEditorWindow, scene: &str, dark: bool) {
+    view.global::<crate::Theme>().set_dark(dark);
+    view.global::<crate::Theme>().set_reduce_motion(true);
+    let editor = view.global::<WorkspaceEditorState>();
     editor.set_draft(WorkspaceDraft {
         enabled: true,
         hotkey: DEFAULT_HOTKEY.into(),
         mouse: 2,
+        middle_gestures: true,
         ..Default::default()
     });
     editor.set_draft_open(true);
@@ -118,11 +109,11 @@ fn prepare_workspace(app: &AppWindow, scene: &str) {
     }
     let gesture = scene == "workspace-gesture";
     editor.set_section(if gesture { 2 } else { 1 });
-    editor.set_profile(0);
+    editor.set_profile(i32::from(gesture));
     editor.set_columns(0);
     editor.set_selected(if gesture { 1 } else { 0 });
     let profiles = if gesture {
-        vec!["默认手势".into(), "文件资源管理器".into()]
+        vec!["模板 · 仅供复制".into(), "浏览器".into()]
     } else {
         vec![
             "全局动作".into(),
@@ -132,18 +123,13 @@ fn prepare_workspace(app: &AppWindow, scene: &str) {
     };
     editor.set_profiles(ModelRc::new(VecModel::from(profiles)));
 
-    use WorkspaceAction::{Calculator, Documents, Explorer, Launcher};
     let assignments: Vec<_> = if gesture {
-        vec![
-            None,
-            Some(Explorer),
-            None,
-            Some(Documents),
-            Some(Launcher),
-            None,
-            Some(Calculator),
-            None,
-        ]
+        use velo_slint::core::workspace::{actions::Template, dual::GestureMap};
+        let map = GestureMap::preset(Some(Template::Edge));
+        Direction::GRID
+            .into_iter()
+            .map(|direction| map.get(direction).and_then(DualConfig::builtin))
+            .collect()
     } else {
         DualConfig::initial()
             .global
@@ -203,7 +189,6 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
         ))
         .into()
     });
-    app.invoke_show_workspace_editor(false);
     app.invoke_show_appearance(false);
     app.invoke_show_import(false);
     app.set_dark_theme(dark);
@@ -218,7 +203,6 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
     app.set_hotkey_recording(false);
     app.set_workspace_enabled(false);
     app.set_workspace_notice("".into());
-    app.global::<WorkspaceEditorState>().set_draft_open(false);
     app.set_home_scroll_y(0.0);
     app.set_result_scroll_y(0.0);
     app.set_import_scroll_y(0.0);
@@ -398,12 +382,10 @@ pub fn prepare(app: &AppWindow, scene: &str, dark: bool) {
                 _ => app.set_update_message("发现新版本 v0.11.1".into()),
             }
         }
-        "settings-7"
-        | "workspace-overview-enabled"
-        | "workspace-triggers"
-        | "workspace-editor"
-        | "workspace-gesture" => {
-            prepare_workspace(app, scene);
+        "settings-7" | "workspace-overview-enabled" => {
+            app.set_workspace_enabled(scene != "settings-7");
+            app.set_settings_tab(7);
+            app.invoke_show_appearance(true);
         }
         _ => {
             if let Some(tab) = scene.strip_prefix("settings-") {

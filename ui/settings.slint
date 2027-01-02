@@ -2,7 +2,6 @@ import { AboutSlint } from "std-widgets.slint";
 import { ActionButton, ContentScroll, Glyph, LauncherItem, SurfaceBackground, Theme } from "components.slint";
 import { LauncherMetrics, LauncherPreview, VisibleIconRange } from "launcher-home.slint";
 import { HotkeyCaps, LicenseEntry, SettingField, SettingHeading, SettingHint, SettingLabel, SettingRow, SettingSelect, SettingSwitch, ThemePreview } from "settings-controls.slint";
-import { WorkspaceEditorState, WorkspaceSettings } from "workspace-settings.slint";
 export { LicenseEntry } from "settings-controls.slint";
 
 export struct SettingsDraft {
@@ -106,10 +105,8 @@ export component SettingsPanel inherits FocusScope {
     in property <bool> everything-enabled;
     in property <bool> space-launch;
     in property <bool> scanning;
-    in property <bool> workspace-editing;
     in property <bool> workspace-enabled;
     in property <int> focus-request;
-    in property <int> save-workspace-request;
     in property <string> hotkey-error;
     in property <bool> recording;
     in property <bool> busy;
@@ -122,7 +119,6 @@ export component SettingsPanel inherits FocusScope {
     in-out property <bool> privacy-open: false;
     in-out property <bool> telemetry-open: false;
     callback telemetry-requested();
-    in property <string> workspace-notice;
     in property <string> backup-path;
     in property <bool> portable-distribution;
     in property <string> scoop-update-command;
@@ -141,12 +137,10 @@ export component SettingsPanel inherits FocusScope {
     private property <bool> licenses-open: false;
     private property <string> about-action-notice;
     private property <bool> can-save: root.enabled && !root.busy && !root.recording
-        && !root.update-busy && !WorkspaceEditorState.busy && !WorkspaceEditorState.recording
-        && (!root.workspace-editing || WorkspaceEditorState.draft-open);
-    private property <bool> workspace-overview: root.tab == 7 && !root.workspace-editing;
+        && !root.update-busy;
+    private property <bool> workspace-overview: root.tab == 7;
     private property <bool> footer-visible: !root.workspace-overview || root.dirty;
-    private property <int> editor-section: WorkspaceEditorState.section;
-    private property <length> rail-width: root.workspace-editing || root.layout-editing ? 0px : root.width < 690px ? 132px : 162px;
+    private property <length> rail-width: root.layout-editing ? 0px : root.width < 690px ? 132px : 162px;
     private property <length> gutter: SettingsLayoutMetrics.gutter(root.width);
     private property <length> layout-top-padding: 24px;
     private property <length> layout-bottom-padding: 24px;
@@ -177,10 +171,6 @@ export component SettingsPanel inherits FocusScope {
         root.geometry-changed(root.control-geometry);
     }
     changed focus-request => { if root.enabled { root.focus(); } }
-    function save-workspace() {
-        if root.can-save && root.workspace-editing { WorkspaceEditorState.save(); }
-    }
-    changed save-workspace-request => { root.save-workspace(); }
     changed control-geometry => { root.geometry-changed(root.control-geometry); }
     changed layout-heights => { root.layout-heights-changed(root.layout-heights); }
     changed layout-icon-ranges => { root.layout-icon-ranges-changed(root.layout-icon-ranges); }
@@ -235,8 +225,6 @@ export component SettingsPanel inherits FocusScope {
         interval: 60s; running: root.enabled && root.telemetry-open;
         triggered => { root.telemetry-requested(); }
     }
-    changed workspace-editing => { if root.workspace-editing { root.layout-editing = false; } root.scroll-y = 0px; }
-    changed editor-section => { if root.workspace-editing { root.scroll-y = 0px; } }
     changed layout-editing => {
         root.scroll-y = 0px;
         if !root.layout-editing && root.enabled && root.tab == 2 { layout-open.focus(); }
@@ -278,11 +266,11 @@ export component SettingsPanel inherits FocusScope {
         x: 0px; y: 0px; width: parent.width; height: 72px; background: Theme.surface;
         TouchArea { enabled: root.enabled; pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.drag(); } } }
         Image { x: 22px; y: 20px; width: 32px; height: 32px; source: @image-url("assets/logo.png"); image-fit: contain; }
-        Text { x: 64px; y: 0px; height: parent.height; text: root.layout-editing ? "首页布局" : root.workspace-editing ? "设置 / 工作台配置" : "Velo 设置"; color: Theme.fg; font-size: 19px; font-weight: 600; vertical-alignment: center; }
+        Text { x: 64px; y: 0px; height: parent.height; text: root.layout-editing ? "首页布局" : "Velo 设置"; color: Theme.fg; font-size: 19px; font-weight: 600; vertical-alignment: center; }
         header-back := ActionButton {
-            enabled: root.enabled && !root.busy && !WorkspaceEditorState.busy;
+            enabled: root.enabled && !root.busy;
             x: parent.width - 124px; y: 19px; width: 102px; height: 34px;
-            text: root.layout-editing ? "返回外观" : root.privacy-open ? "返回关于" : root.workspace-editing ? "返回概览" : "返回启动器"; text-size: 13px;
+            text: root.layout-editing ? "返回外观" : root.privacy-open ? "返回关于" : "返回启动器"; text-size: 13px;
             activated => { if root.layout-editing { root.layout-editing = false; } else if root.privacy-open { root.privacy-open = false; } else { root.close(); } }
         }
         Divider { y: parent.height - 1px; width: parent.width; }
@@ -337,7 +325,6 @@ export component SettingsPanel inherits FocusScope {
         enabled: root.enabled; x: root.rail-width; y: header.height; width: parent.width - self.x;
         height: max(1px, parent.height - self.y - (root.footer-visible ? actions.height : 0px));
         content-height: root.layout-editing ? root.layout-top-padding + layout-stage.y + layout-stage.height + root.layout-bottom-padding
-            : root.workspace-editing ? WorkspaceEditorState.section == 0 ? 478px : WorkspaceEditorState.section == 1 ? 487px : WorkspaceEditorState.section == 2 ? 547px : WorkspaceEditorState.action.kind == 2 ? 665px : 559px
             : (root.tab == 6 ? 36px : root.tab == 2 ? 44px : 48px) + (root.tab == 0 ? general-group.y + general-group.height
             : root.tab == 1 ? hotkey-detail.y + hotkey-detail.height
             : root.tab == 2 ? appearance-group.y + appearance-group.height
@@ -352,7 +339,7 @@ export component SettingsPanel inherits FocusScope {
             private property <length> pane-width: max(1px, self.width - root.gutter * 2);
 
             general := SettingPage {
-                current: root.tab == 0 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
+                current: root.tab == 0; x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; title: "常规"; detail: "设置 Velo 的启动、显示与搜索行为。"; }
                 general-group := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
@@ -400,7 +387,7 @@ export component SettingsPanel inherits FocusScope {
             }
 
             SettingPage {
-                current: root.tab == 1 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
+                current: root.tab == 1; x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; title: "快捷键"; detail: "设置从任意应用呼出 Velo 的组合键。"; }
                 hotkey-group := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
@@ -439,7 +426,7 @@ export component SettingsPanel inherits FocusScope {
             }
 
             appearance := SettingPage {
-                current: root.tab == 2 && !root.workspace-editing && !root.layout-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
+                current: root.tab == 2 && !root.layout-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; title: "外观"; detail: "调整首页布局、主题和搜索结果的排列方式。"; }
                 home-layout-entry := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
@@ -550,7 +537,7 @@ export component SettingsPanel inherits FocusScope {
             }
 
             search := SettingPage {
-                current: root.tab == 3 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
+                current: root.tab == 3; x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; title: "搜索"; detail: "调整应用匹配，也可接入 Everything 搜索文件。"; }
                 search-group := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
@@ -583,7 +570,7 @@ export component SettingsPanel inherits FocusScope {
             }
 
             index-page := SettingPage {
-                current: root.tab == 4 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
+                current: root.tab == 4; x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; title: "索引"; detail: "管理应用来源、启动组合和后台刷新。"; }
                 sources := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
@@ -629,7 +616,7 @@ export component SettingsPanel inherits FocusScope {
             }
 
             SettingPage {
-                current: root.tab == 5 && !root.workspace-editing; x: root.gutter; width: parent.pane-width; height: parent.height;
+                current: root.tab == 5; x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; title: "备份"; detail: "备份已保存的设置、工作台、自定义项目、固定项和启动组合。"; }
                 backup-group := SettingGroup {
                     x: 0px; y: 78px; width: parent.width;
@@ -652,7 +639,7 @@ export component SettingsPanel inherits FocusScope {
             }
 
             about := SettingPage {
-                current: root.tab == 6 && !root.workspace-editing && !root.privacy-open;
+                current: root.tab == 6 && !root.privacy-open;
                 x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; height: 36px; title: "关于"; }
                 brand := Rectangle {
@@ -824,7 +811,7 @@ export component SettingsPanel inherits FocusScope {
             }
 
             privacy-page := SettingPage {
-                current: root.tab == 6 && !root.workspace-editing && root.privacy-open;
+                current: root.tab == 6 && root.privacy-open;
                 x: root.gutter; width: parent.pane-width; height: parent.height;
                 PageTitle { width: parent.width; height: 36px; title: "体验改善"; }
                 purpose := SettingHint {
@@ -894,7 +881,7 @@ export component SettingsPanel inherits FocusScope {
                         control-width: 110px;
                         ActionButton {
                             width: parent.control-width; height: parent.control-height; text: "配置工作台"; text-size: 13px; primary: true;
-                            enabled: root.enabled && !root.busy && !WorkspaceEditorState.busy;
+                            enabled: root.enabled && !root.busy;
                             activated => { root.edit-workspace(); }
                         }
                     }
@@ -902,16 +889,12 @@ export component SettingsPanel inherits FocusScope {
                 SettingHeading { x: 0px; y: workspace-status.y + workspace-status.height + 25px; text: "使用方式"; }
                 workspace-modes := SettingGroup {
                     x: 0px; y: workspace-status.y + workspace-status.height + 58px; width: parent.width;
-                    SettingRow { title: "短按打开工作台"; detail: "松开侧键后，从面板选择一个动作。备用快捷键也可打开面板。"; control-width: 0px; control-height: 0px; }
+                    SettingRow { title: "打开工作台"; detail: "按侧键或快捷键呼出。点「编辑」调整动作，完成后保存并锁定。"; control-width: 0px; control-height: 0px; }
                     Divider {}
-                    SettingRow { title: "长按打开快捷盘"; detail: "按住侧键向一个方向划动，松开即可执行该方向绑定的动作。"; control-width: 0px; control-height: 0px; }
+                    SettingRow { title: "中键手势"; detail: "仅在已配置的应用里，按住中键拖到圆盘上的动作，松开执行。"; control-width: 0px; control-height: 0px; }
                 }
             }
 
-            SettingPage {
-                current: root.workspace-editing; x: 0px; width: parent.width; height: parent.height;
-                if root.workspace-editing: WorkspaceSettings { x: 0px; y: -24px; width: parent.width; height: parent.height; active: root.enabled; }
-            }
         }
     }
 
@@ -921,20 +904,20 @@ export component SettingsPanel inherits FocusScope {
         Divider { y: 0px; width: parent.width; }
         SettingHint {
             x: root.gutter; y: 0px; width: max(1px, parent.width - root.gutter - 227px); height: parent.height;
-            text: root.workspace-editing ? root.workspace-notice : root.about-action-notice != "" ? root.about-action-notice
+            text: root.about-action-notice != "" ? root.about-action-notice
                 : root.notice != "" ? root.notice : root.dirty ? "有未保存的启动器设置" : "";
             vertical-alignment: center; overflow: elide; line-height-factor: 1.4;
         }
         cancel := ActionButton {
             x: parent.width - 202px; y: 16px; width: 62px; height: 37px; text: "取消"; text-size: 13px;
-            enabled: root.enabled && !root.busy && !WorkspaceEditorState.busy;
+            enabled: root.enabled && !root.busy;
             activated => { root.close(); }
         }
         save := ActionButton {
             x: parent.width - 130px; y: 16px; width: 106px; height: 37px;
-            text: root.busy || WorkspaceEditorState.busy ? "保存中…" : root.workspace-editing ? "保存工作台" : "保存设置";
+            text: root.busy ? "保存中…" : "保存设置";
             text-size: 14px; primary: true; enabled: root.can-save;
-            activated => { if root.workspace-editing { root.save-workspace(); } else { root.save(); } }
+            activated => { root.save(); }
         }
     }
 }

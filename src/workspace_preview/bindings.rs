@@ -3,11 +3,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 
 use slint::Weak;
-use velo_slint::core::workspace::config::{AppKey, WorkspaceConfig};
+use velo_slint::core::workspace::config::WorkspaceConfig;
 use velo_slint::platform::windows::{
     hotkey::{self, Key},
     workspace::Invocation,
-    workspace_input::{self, Admission, Button},
+    workspace_input::{self, Admission, Button, Policy},
 };
 
 use crate::AppWindow;
@@ -65,13 +65,13 @@ impl Drop for Keyboard {
 }
 
 pub(super) struct Mouse {
-    pub button: Button,
+    pub button: Option<Button>,
     pub service: workspace_input::Service,
     pub admission: Arc<Admission>,
 }
 
 impl Mouse {
-    pub fn reserve(button: Button, app: Weak<AppWindow>) -> Result<Self, String> {
+    pub fn reserve(button: Option<Button>, app: Weak<AppWindow>) -> Result<Self, String> {
         let admission = Arc::new(Admission::default());
         let service = workspace_input::Service::start(button, admission.clone(), move || {
             let _ = app.upgrade_in_event_loop(|app| app.invoke_workspace_mouse_event());
@@ -100,7 +100,7 @@ pub(super) struct Bindings {
 pub(super) struct Prepared {
     pub enabled: bool,
     button: Option<Button>,
-    excluded: Vec<AppKey>,
+    policy: Policy,
     new: Bindings,
 }
 
@@ -120,17 +120,20 @@ impl Bindings {
         if config.enabled && self.keyboard.as_ref().is_none_or(|old| old.key != key) {
             new.keyboard = Some(Keyboard::reserve(key, app.clone())?);
         }
-        if let Some(button) = button
+        let policy = Policy::from_config(config);
+        if config.enabled
+            && (button.is_some() || policy.listens())
             && self.mouse.as_ref().is_none_or(|old| old.button != button)
         {
             new.mouse = Some(
-                Mouse::reserve(button, app).map_err(|error| format!("无法注册侧键：{error}"))?,
+                Mouse::reserve(button, app)
+                    .map_err(|error| format!("无法注册鼠标触发键：{error}"))?,
             );
         }
         Ok(Prepared {
             enabled: config.enabled,
             button,
-            excluded: button.map_or_else(Vec::new, |_| config.excluded.clone()),
+            policy,
             new,
         })
     }
@@ -140,7 +143,10 @@ impl Bindings {
         if !prepared.enabled || prepared.new.keyboard.is_some() {
             old.keyboard = self.keyboard.take();
         }
-        if prepared.button.is_none() || prepared.new.mouse.is_some() {
+        if !prepared.enabled
+            || (prepared.button.is_none() && !prepared.policy.listens())
+            || prepared.new.mouse.is_some()
+        {
             old.mouse = self.mouse.take();
         }
         if let Some(keyboard) = &old.keyboard {
@@ -159,7 +165,7 @@ impl Bindings {
             keyboard.active.store(true, Ordering::Release);
         }
         if let Some(mouse) = &self.mouse {
-            mouse.admission.set_excluded(prepared.excluded);
+            mouse.admission.set_policy(prepared.policy);
             mouse.admission.enabled.store(true, Ordering::Release);
         }
         old

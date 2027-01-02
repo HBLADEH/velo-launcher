@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 pub const HOLD_AFTER: Duration = Duration::from_millis(180);
-pub const START_DIP: f64 = 20.0;
-const CANCEL_DIP: f64 = 14.0;
-const HYSTERESIS: f64 = 8.0;
+pub const TAP_SLOP: f64 = 8.0;
+pub const DIAMETER: i32 = 384;
+const HUB_RADIUS: f64 = 44.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -61,16 +61,21 @@ impl Direction {
         ][self.index()]
     }
 
-    fn select(x: f64, y: f64, previous: Option<Self>) -> Self {
-        let angle = y.atan2(x).to_degrees();
-        if let Some(direction) = previous {
-            let center = direction.index() as f64 * 45.0;
-            let difference = (angle - center + 180.0).rem_euclid(360.0) - 180.0;
-            if difference.abs() <= 22.5 + HYSTERESIS {
-                return direction;
-            }
+    /// Coordinates are fractions of the diameter, relative to the upper left.
+    pub fn hit(x: f64, y: f64) -> Option<Self> {
+        let (x, y) = (x - 0.5, y - 0.5);
+        if !(HUB_RADIUS / f64::from(DIAMETER)..=0.5).contains(&x.hypot(y)) {
+            return None;
         }
-        Self::CLOCKWISE[((angle + 22.5).rem_euclid(360.0) / 45.0) as usize % 8]
+        let angle = y.atan2(x).to_degrees();
+        Some(Self::CLOCKWISE[((angle + 22.5).rem_euclid(360.0) / 45.0) as usize % 8])
+    }
+
+    pub fn grid_index(self) -> usize {
+        Self::GRID
+            .iter()
+            .position(|&d| d == self)
+            .unwrap_or_default()
     }
 }
 
@@ -83,34 +88,23 @@ pub enum Phase {
 }
 
 impl Phase {
-    pub fn advance(self, age: Duration, peak: f64, x: f64, y: f64) -> Self {
-        match self {
-            Self::Pending if age < HOLD_AFTER && peak < START_DIP => Self::Pending,
-            Self::Selecting(_) if x.hypot(y) <= CANCEL_DIP => Self::Center,
-            Self::Selecting(previous) => Self::Selecting(Direction::select(x, y, Some(previous))),
-            _ if x.hypot(y) >= START_DIP => Self::Selecting(Direction::select(x, y, None)),
-            _ => Self::Center,
+    pub fn at(age: Duration, moved: f64, x: f64, y: f64) -> Self {
+        if age < HOLD_AFTER {
+            return Self::Pending;
         }
+        // A clamped wheel at the screen edge must not select on a stationary press.
+        if moved < TAP_SLOP {
+            return Self::Center;
+        }
+        Direction::hit(x, y).map_or(Self::Center, Self::Selecting)
     }
 
-    pub fn release(self, age: Duration, peak: f64, x: f64, y: f64) -> Release {
+    pub fn release(self, latest: Self) -> Option<Direction> {
         match self {
-            Self::Pending if age < HOLD_AFTER && peak < START_DIP => Release::Panel,
-            Self::Selecting(_) => match self.advance(age, peak, x, y) {
-                Self::Selecting(direction) => Release::Direction(direction),
-                _ => Release::Cancel,
-            },
-            // An up packet can contain motion by itself. It can't start a gesture.
-            _ => Release::Cancel,
+            Self::Selecting(direction) if latest == self => Some(direction),
+            _ => None,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Release {
-    Panel,
-    Direction(Direction),
-    Cancel,
 }
 
 #[cfg(test)]
@@ -118,51 +112,23 @@ mod tests {
     use super::{Direction::*, *};
 
     #[test]
-    fn time_peak_and_current_position_have_distinct_roles() {
-        let quick = Duration::from_millis(179);
-        let pending = Phase::Pending;
-        assert_eq!(pending.release(quick, 19.9, 0.0, 0.0), Release::Panel);
-        assert_eq!(pending.release(HOLD_AFTER, 0.0, 0.0, 0.0), Release::Cancel);
-        assert_eq!(pending.release(quick, 22.0, 22.0, 0.0), Release::Cancel);
-        let center = pending.advance(quick, 24.0, 0.0, 0.0);
-        assert_eq!(center, Phase::Center);
-        assert_eq!(center.release(quick, 24.0, 18.0, 0.0), Release::Cancel);
-        let selecting = pending.advance(quick, 20.0, 20.0, 0.0);
-        assert_eq!(selecting, Phase::Selecting(East));
-        assert_eq!(selecting.release(quick, 20.0, 14.0, 0.0), Release::Cancel);
-        assert_eq!(
-            selecting.release(quick, 20.0, 14.1, 0.0),
-            Release::Direction(East)
-        );
-    }
-
-    #[test]
-    fn release_resolves_latest_direction_with_wrapped_hysteresis() {
-        for (x, y, direction) in [
-            (30.0, 0.0, East),
-            (30.0, 30.0, SouthEast),
-            (0.0, 30.0, South),
-            (-30.0, 30.0, SouthWest),
-            (-30.0, 0.0, West),
-            (-30.0, -30.0, NorthWest),
-            (0.0, -30.0, North),
-            (30.0, -30.0, NorthEast),
-        ] {
-            let phase = Phase::Pending.advance(Duration::ZERO, 42.0, x, y);
-            assert_eq!(phase, Phase::Selecting(direction));
+    fn only_a_held_and_highlighted_sector_can_fire() {
+        let early = Phase::at(HOLD_AFTER - Duration::from_millis(1), 80.0, 0.9, 0.5);
+        let east = Phase::at(HOLD_AFTER, 80.0, 0.9, 0.5);
+        assert_eq!(early, Phase::Pending);
+        assert_eq!(Phase::at(HOLD_AFTER, 0.0, 0.9, 0.5), Phase::Center);
+        assert_eq!(east.release(east), Some(East));
+        assert_eq!(early.release(east), None);
+        assert_eq!(east.release(Phase::Selecting(South)), None);
+        assert_eq!(east.release(Phase::Center), None);
+        assert_eq!(Direction::hit(0.6, 0.5), None);
+        assert_eq!(Direction::hit(0.9, 0.9), None);
+        for (index, direction) in Direction::CLOCKWISE.iter().enumerate() {
+            let angle = index as f64 * std::f64::consts::FRAC_PI_4;
+            assert_eq!(
+                Direction::hit(0.5 + 0.32 * angle.cos(), 0.5 + 0.32 * angle.sin()),
+                Some(*direction)
+            );
         }
-        let west = Phase::Selecting(West);
-        assert_eq!(
-            west.release(HOLD_AFTER, 64.0, -50.0, -28.0),
-            Release::Direction(West)
-        );
-        assert_eq!(
-            west.release(HOLD_AFTER, 64.0, -50.0, -32.0),
-            Release::Direction(NorthWest)
-        );
-        assert_eq!(
-            west.release(HOLD_AFTER, 64.0, 50.0, 0.0),
-            Release::Direction(East)
-        );
     }
 }

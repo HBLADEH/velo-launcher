@@ -13,6 +13,7 @@ export component WorkspaceTileFace inherits Rectangle {
     in property <bool> focused;
     in property <bool> hovered;
     in property <bool> editing;
+    in property <bool> large;
     private property <bool> empty: root.tile.label == "";
     border-radius: 9px;
     border-width: root.current || root.focused ? 1.5px : 1px;
@@ -23,15 +24,15 @@ export component WorkspaceTileFace inherits Rectangle {
 
     if !root.empty || root.editing: Glyph {
         x: (parent.width - self.width) / 2;
-        y: root.empty ? (parent.height - self.height) / 2 : (parent.height - 39px) / 2;
-        width: 20px; height: 20px;
+        y: root.empty ? (parent.height - self.height) / 2 : (parent.height - (root.large ? 50px : 39px)) / 2;
+        width: root.large ? 26px : 20px; height: self.width;
         icon-key: root.empty ? "plus" : root.tile.glyph;
         colorize: root.tile.enabled || root.editing ? Theme.accent : Theme.muted;
     }
     if !root.empty: Text {
-        x: 4px; y: (parent.height - 39px) / 2 + 23px; width: parent.width - 8px; height: 16px;
+        x: 4px; y: parent.height / 2 + 4px; width: parent.width - 8px; height: root.large ? 20px : 16px;
         text: root.tile.label;
-        font-size: 12px; font-weight: root.current ? 600 : 500;
+        font-size: root.large ? 14px : 12px; font-weight: root.current ? 600 : 500;
         color: root.tile.enabled ? Theme.fg : Theme.muted;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
     }
@@ -51,19 +52,20 @@ component PanelMatrix inherits Rectangle {
     in property <[WorkspaceTile]> tiles;
     in property <int> columns;
     in property <length> cell-width;
+    in property <bool> editing;
     in-out property <string> detail;
     callback activate(int);
     for tile[index] in root.tiles: WorkspaceTileFace {
         x: (parent.width - root.columns * (root.cell-width + 6px) + 6px) / 2
             + Math.mod(index, root.columns) * (root.cell-width + 6px);
-        y: Math.floor(index / root.columns) * 57px;
-        width: root.cell-width; height: 51px;
-        tile: tile;
+        y: Math.floor(index / root.columns) * 76px;
+        width: root.cell-width; height: 70px;
+        tile: tile; editing: root.editing; large: true;
         focused: focus.has-focus;
-        hovered: touch.has-hover && tile.enabled;
+        hovered: touch.has-hover && (tile.enabled || root.editing);
         current: touch.pressed;
         focus := FocusScope {
-            enabled: tile.enabled;
+            enabled: tile.enabled || root.editing;
             changed has-focus => {
                 if self.has-focus { root.detail = tile.label; }
                 else if root.detail == tile.label { root.detail = ""; }
@@ -77,17 +79,17 @@ component PanelMatrix inherits Rectangle {
             }
         }
         touch := TouchArea {
-            enabled: tile.label != "";
-            mouse-cursor: tile.enabled ? pointer : default;
+            enabled: tile.label != "" || root.editing;
+            mouse-cursor: tile.enabled || root.editing ? pointer : default;
             changed has-hover => {
                 if self.has-hover { root.detail = tile.enabled ? tile.label : tile.label + " · 不可用"; }
                 else if root.detail == tile.label || root.detail == tile.label + " · 不可用" { root.detail = ""; }
             }
-            clicked => { if tile.enabled { root.activate(index); } }
+            clicked => { if tile.enabled || root.editing { root.activate(index); } }
         }
         accessible-role: button;
-        accessible-label: tile.label;
-        accessible-action-default => { if tile.enabled { root.activate(index); } }
+        accessible-label: root.editing ? (tile.label == "" ? "添加动作" : "替换 " + tile.label) : tile.label;
+        accessible-action-default => { if tile.enabled || root.editing { root.activate(index); } }
     }
 }
 
@@ -104,6 +106,10 @@ component HubButton inherits ActionButton {
 }
 
 export component WorkspacePanel inherits Rectangle {
+    in property <bool> editing;
+    in property <bool> saving;
+    in property <string> notice;
+    in property <bool> failed;
     in property <[WorkspaceTile]> global-tiles;
     in property <[WorkspaceTile]> context-tiles;
     in property <int> global-columns: 3;
@@ -130,26 +136,26 @@ export component WorkspacePanel inherits Rectangle {
     }
     Text { x: 13px; y: 10px; width: 90px; height: 17px; text: "全局动作"; color: Theme.fg; font-size: 13px; font-weight: 600; }
     Text {
-        x: 100px; y: 10px; width: parent.width - 156px; height: 17px;
-        text: root.detail; color: Theme.muted; font-size: 11px;
+        x: 79px; y: 1px; width: parent.width - 135px; height: 36px; wrap: word-wrap;
+        text: root.notice != "" ? root.notice : root.detail; color: root.failed ? Theme.danger-ink : root.notice != "" ? Theme.accent : Theme.muted; font-size: 12px;
         vertical-alignment: center; horizontal-alignment: right; overflow: elide;
     }
     ActionButton {
         x: parent.width - 50px; y: 4px; width: 39px; height: 27px;
-        text: "关闭"; text-size: 11px; flat: true;
+        text: root.editing ? "取消" : "关闭"; text-size: 12px; flat: true; enabled: !root.saving;
         activated => { root.activate(-5); }
     }
     PanelMatrix {
-        x: 12px; y: 34px; width: parent.width - 24px; height: 108px;
+        x: 12px; y: 38px; width: parent.width - 24px; height: 146px; editing: root.editing;
         tiles: root.global-tiles; columns: root.global-columns; cell-width: root.cell-width;
         detail <=> root.detail;
         activate(index) => { root.activate(index); }
     }
     Rectangle {
-        x: 12px; y: 151px; width: parent.width - 24px; height: 42px;
+        x: 12px; y: 195px; width: parent.width - 24px; height: 42px;
         border-radius: 10px; border-width: 1px; border-color: Theme.accent-line;
         background: Theme.field;
-        HubButton { x: 4px; y: 4px; width: 32px; text: "打开启动器"; show-text: false; detail <=> root.detail; activated => { root.activate(-1); } }
+        HubButton { x: 4px; y: 4px; width: 32px; enabled: !root.editing; text: "打开启动器"; show-text: false; detail <=> root.detail; activated => { root.activate(-1); } }
         Image { x: 7px; y: 7px; width: 26px; height: 28px; source: @image-url("assets/logo.png"); image-fit: contain; }
         Rectangle { x: 37px; y: 9px; width: 1px; height: 24px; background: Theme.border; }
         Glyph { x: 41px; y: 13px; width: 16px; height: 16px; icon-key: root.context-glyph; }
@@ -163,74 +169,100 @@ export component WorkspacePanel inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: self.preferred-width; height: 34px; spacing: 5px;
             HubButton {
-                width: 62px; flat: false; text: "编辑全局"; text-size: 12px;
-                activated => { root.activate(-2); }
+                width: root.editing ? 116px : 70px; flat: false;
+                text: root.saving ? "保存中…" : root.editing ? "保存并锁定" : "编辑";
+                text-size: 13px; icon-key: root.editing ? "lock" : "edit"; show-icon-label: true;
+                primary: root.editing; enabled: !root.saving;
+                activated => { root.activate(-6); }
             }
-            HubButton {
-                width: 62px; flat: false; text: "编辑应用"; text-size: 12px;
-                activated => { root.activate(-3); }
-            }
-            HubButton {
-                width: 32px; text: "手势设置"; icon-key: "settings"; detail <=> root.detail;
+            if !root.editing: HubButton {
+                width: 58px; text: "手势"; text-size: 13px;
                 activated => { root.activate(-4); }
+            }
+            if !root.editing: HubButton {
+                width: 32px; text: "工作台配置"; icon-key: "settings"; detail <=> root.detail;
+                activated => { root.activate(-3); }
             }
         }
     }
-    Text { x: 13px; y: 203px; width: 90px; height: 17px; text: "应用动作"; color: Theme.fg; font-size: 13px; font-weight: 600; }
+    Text { x: 13px; y: 247px; width: 90px; height: 17px; text: root.context-source == "应用专属" ? "应用动作" : "默认动作"; color: Theme.fg; font-size: 13px; font-weight: 600; }
     Text {
-        x: 108px; y: 203px; width: parent.width - 121px; height: 17px;
-        text: root.context-source; color: Theme.muted; font-size: 11px;
+        x: 108px; y: 247px; width: parent.width - 121px; height: 17px;
+        text: root.editing ? (root.context-source == "应用专属" ? "仅修改当前应用" : "用于未单独配置的应用") : root.context-source; color: Theme.muted; font-size: 11px;
         vertical-alignment: center; horizontal-alignment: right; overflow: elide;
     }
     PanelMatrix {
-        x: 12px; y: 228px; width: parent.width - 24px; height: 108px;
+        x: 12px; y: 276px; width: parent.width - 24px; height: 146px; editing: root.editing;
         tiles: root.context-tiles; columns: root.context-columns; cell-width: root.cell-width;
         detail <=> root.detail;
         activate(index) => { root.activate(index + 10); }
     }
 }
 
+// The editor and passive overlay share the same eight sectors and center.
 export component WorkspaceGesturePad inherits Rectangle {
     in property <[WorkspaceTile]> tiles;
-    in property <bool> expanded;
     in property <int> selected: -1;
     in property <string> context-title;
-    private property <length> cell-width: (self.width - 32px) / 3;
-    private property <length> cell-height: (self.height - 32px) / 3;
-    if root.expanded: Rectangle {
+    in property <bool> editing;
+    private property <length> unit: root.width / 384;
+    background: transparent;
+    Rectangle {
+        width: parent.width; height: self.width; border-radius: self.width / 2;
+        background: Theme.surface; border-width: 1px; border-color: Theme.window-border;
+    }
+    for tile[index] in root.tiles: Rectangle {
         width: parent.width; height: parent.height;
-        background: Theme.bg;
-        for tile[index] in root.tiles: WorkspaceTileFace {
-            private property <int> cell: index < 4 ? index : index + 1;
-            x: 10px + Math.mod(self.cell, 3) * (root.cell-width + 6px);
-            y: 10px + Math.floor(self.cell / 3) * (root.cell-height + 6px);
-            width: root.cell-width; height: root.cell-height;
-            tile: tile;
-            current: index == root.selected;
+        private property <bool> current: index == root.selected;
+        private property <angle> angle: [-135deg, -90deg, -45deg, 180deg, 0deg, 135deg, 90deg, 45deg][index];
+        Path {
+            width: parent.width; height: parent.height; viewbox-width: 384; viewbox-height: 384;
+            commands: [
+                "M 151.35 175.16 L 15.54 118.91 A 191 191 0 0 1 118.91 15.54 L 175.16 151.35 A 44 44 0 0 0 151.35 175.16 Z",
+                "M 175.16 151.35 L 118.91 15.54 A 191 191 0 0 1 265.09 15.54 L 208.84 151.35 A 44 44 0 0 0 175.16 151.35 Z",
+                "M 208.84 151.35 L 265.09 15.54 A 191 191 0 0 1 368.46 118.91 L 232.65 175.16 A 44 44 0 0 0 208.84 151.35 Z",
+                "M 151.35 208.84 L 15.54 265.09 A 191 191 0 0 1 15.54 118.91 L 151.35 175.16 A 44 44 0 0 0 151.35 208.84 Z",
+                "M 232.65 175.16 L 368.46 118.91 A 191 191 0 0 1 368.46 265.09 L 232.65 208.84 A 44 44 0 0 0 232.65 175.16 Z",
+                "M 175.16 232.65 L 118.91 368.46 A 191 191 0 0 1 15.54 265.09 L 151.35 208.84 A 44 44 0 0 0 175.16 232.65 Z",
+                "M 208.84 232.65 L 265.09 368.46 A 191 191 0 0 1 118.91 368.46 L 175.16 232.65 A 44 44 0 0 0 208.84 232.65 Z",
+                "M 232.65 208.84 L 368.46 265.09 A 191 191 0 0 1 265.09 368.46 L 208.84 232.65 A 44 44 0 0 0 232.65 208.84 Z"
+            ][index];
+            fill: parent.current ? Theme.selected : Theme.surface;
+            stroke: parent.current ? Theme.accent-line : Theme.border; stroke-width: 1px;
+        }
+        Rectangle {
+            x: parent.width / 2 + Math.cos(parent.angle) * 120 * root.unit - self.width / 2;
+            y: parent.height / 2 + Math.sin(parent.angle) * 120 * root.unit - self.height / 2;
+            width: root.unit * 100; height: root.unit * 54;
+            if tile.label != "" || root.editing: Glyph {
+                x: (parent.width - self.width) / 2; y: tile.label == "" ? (parent.height - self.height) / 2 : 2px;
+                width: root.unit * 25; height: self.width;
+                icon-key: tile.label != "" ? tile.glyph : "plus";
+                colorize: index == root.selected ? Theme.accent : tile.enabled ? Theme.fg : Theme.muted;
+            }
+            if tile.label != "": Text {
+                x: 0px; y: root.unit * 31; width: parent.width; height: root.unit * 22;
+                font-size: max(12px, root.unit * 14); font-weight: index == root.selected ? 600 : 500;
+                color: index == root.selected ? Theme.accent : tile.enabled ? Theme.fg : Theme.muted;
+                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                text: tile.label;
+            }
         }
     }
     Rectangle {
-        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        width: root.expanded ? root.cell-width : parent.width;
-        height: root.expanded ? root.cell-height : parent.height;
-        border-radius: root.expanded ? 12px : 0px;
-        border-width: root.expanded ? 1px : 0px;
-        border-color: Theme.window-border;
-        background: Theme.field;
-        Image {
-            x: (parent.width - self.width) / 2; y: 0px; width: 33px; height: 32px;
-            source: @image-url("assets/logo.png"); image-fit: contain;
-        }
+        x: (parent.width - self.width) / 2; y: self.x;
+        width: root.unit * 88; height: self.width; border-radius: self.width / 2;
+        background: Theme.bg; border-width: 1px; border-color: root.selected >= 0 ? Theme.accent-line : Theme.border;
         Text {
-            x: 3px; y: 28px; width: parent.width - 6px; height: 16px;
-            text: root.selected >= 0 ? "松开执行" : "松开取消";
-            color: root.selected >= 0 ? Theme.accent : Theme.fg; font-size: 11px; font-weight: 600;
-            horizontal-alignment: center; vertical-alignment: center;
-        }
-        Text {
-            x: 4px; y: 44px; width: parent.width - 8px; height: 14px;
-            text: root.context-title; color: Theme.muted; font-size: 10px;
+            x: 6px; y: (parent.height - 38px) / 2; width: parent.width - 12px; height: 18px;
+            text: root.context-title; color: Theme.muted; font-size: 11px;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
+        Text {
+            x: 5px; y: parent.height / 2; width: parent.width - 10px; height: 20px;
+            text: root.editing ? "选择方向" : root.selected >= 0 ? "松开执行" : "松开取消";
+            color: root.selected >= 0 ? Theme.accent : Theme.fg; font-size: 12px; font-weight: 600;
+            horizontal-alignment: center; vertical-alignment: center;
         }
     }
 }

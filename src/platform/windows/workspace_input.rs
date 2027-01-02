@@ -1,7 +1,7 @@
 //! Opt-in mouse hook installed and released by its native message thread.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,17 +13,24 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEINPUT,
+    SendInput, VK_ESCAPE,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT,
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    XBUTTON1, XBUTTON2,
 };
 
 use super::workspace::{Anchor, Foreground, Invocation, current_input_desktop};
 use super::workspace_actions::Resolver;
-use crate::core::workspace::config::{AppKey, MouseButton};
+use crate::core::workspace::{
+    config::{AppKey, MouseButton, WorkspaceConfig},
+    directions::{HOLD_AFTER, TAP_SLOP},
+};
 
 const STOP: u32 = WM_APP + 7;
 const MAX_EVENTS: usize = 16;
@@ -61,33 +68,74 @@ impl Button {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    Panel,
+    Wheel,
+}
+
+#[derive(Default)]
+pub struct Policy {
+    excluded: HashSet<AppKey>,
+    gestures: HashSet<AppKey>,
+}
+
+impl Policy {
+    pub fn from_config(config: &WorkspaceConfig) -> Self {
+        let excluded: HashSet<_> = config.excluded.iter().cloned().collect();
+        let gestures = config
+            .dual
+            .gesture_profiles
+            .iter()
+            .filter(|profile| {
+                config.middle_gestures
+                    && !excluded.contains(&profile.app)
+                    && config.dual.has_actions(profile)
+            })
+            .map(|profile| profile.app.clone())
+            .collect();
+        Self { excluded, gestures }
+    }
+
+    pub fn listens(&self) -> bool {
+        !self.gestures.is_empty()
+    }
+}
+
 #[derive(Default)]
 pub struct Admission {
     pub enabled: AtomicBool,
     pub suspended: AtomicBool,
-    excluded: Mutex<Vec<AppKey>>,
+    policy: Mutex<Policy>,
 }
 
 impl Admission {
-    pub fn set_excluded(&self, excluded: Vec<AppKey>) {
-        if let Ok(mut policy) = self.excluded.lock() {
-            *policy = excluded;
+    pub fn set_policy(&self, value: Policy) {
+        if let Ok(mut policy) = self.policy.lock() {
+            *policy = value;
         }
     }
 
-    fn accepts(&self, window: Foreground, hovered: Option<Foreground>) -> bool {
+    fn accepts(&self, trigger: Trigger, window: Foreground, hovered: Option<Foreground>) -> bool {
         if !self.enabled.load(Ordering::Acquire) || self.suspended.load(Ordering::Acquire) {
             return false;
         }
-        let Ok(excluded) = self.excluded.try_lock() else {
+        let Ok(policy) = self.policy.try_lock() else {
             return false;
         };
-        excluded.is_empty()
+        if trigger == Trigger::Wheel {
+            return policy.listens()
+                && hovered == Some(window)
+                && Resolver::exclusion_identity(window)
+                    .is_some_and(|key| policy.gestures.contains(&key));
+        }
+        policy.excluded.is_empty()
             || [Some(window), hovered.filter(|target| *target != window)]
                 .into_iter()
                 .flatten()
                 .all(|target| {
-                    Resolver::exclusion_identity(target).is_some_and(|key| !excluded.contains(&key))
+                    Resolver::exclusion_identity(target)
+                        .is_some_and(|key| !policy.excluded.contains(&key))
                 })
     }
 }
@@ -100,7 +148,7 @@ pub struct Sample {
 }
 
 pub enum Event {
-    Pressed(Invocation),
+    Pressed(Trigger, Invocation),
     Moved(Sample),
     Released(Sample),
     Cancelled(&'static str),
@@ -127,6 +175,8 @@ impl Inbox {
 }
 
 struct Capture {
+    trigger: Trigger,
+    scale: f64,
     started: Instant,
     origin: (i32, i32),
     distance: f64,
@@ -148,7 +198,7 @@ impl Capture {
 }
 
 struct HookState {
-    button: Button,
+    button: Option<Button>,
     capture: Option<Capture>,
     inbox: Arc<Mutex<Inbox>>,
     notify: Box<dyn Fn() + Send>,
@@ -195,9 +245,25 @@ impl HookState {
         {
             return false;
         }
-        if !moving
-            && (!matches!(message, WM_XBUTTONDOWN | WM_XBUTTONUP)
-                || (raw.mouseData >> 16) as u16 != self.button.mouse_data())
+        let trigger = match message {
+            WM_MBUTTONDOWN | WM_MBUTTONUP if raw.dwExtraInfo != REPLAY => Trigger::Wheel,
+            WM_XBUTTONDOWN | WM_XBUTTONUP
+                if self
+                    .button
+                    .is_some_and(|button| (raw.mouseData >> 16) as u16 == button.mouse_data()) =>
+            {
+                Trigger::Panel
+            }
+            WM_MOUSEMOVE => self
+                .capture
+                .as_ref()
+                .map_or(Trigger::Panel, |cap| cap.trigger),
+            _ => return false,
+        };
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|cap| cap.trigger != trigger)
         {
             return false;
         }
@@ -218,7 +284,7 @@ impl HookState {
             return false;
         }
         match message {
-            WM_XBUTTONDOWN
+            WM_XBUTTONDOWN | WM_MBUTTONDOWN
                 if self
                     .capture
                     .as_ref()
@@ -226,7 +292,7 @@ impl HookState {
             {
                 true
             }
-            WM_XBUTTONDOWN if !self.stopping => {
+            WM_XBUTTONDOWN | WM_MBUTTONDOWN if !self.stopping => {
                 self.capture = None;
                 let Some(foreground) = Foreground::current().filter(|target| target.is_windowed())
                 else {
@@ -236,17 +302,22 @@ impl HookState {
                     return false;
                 };
                 let invocation = Invocation::new(at, Some(foreground), Some(anchor));
-                if !self.admission.accepts(foreground, invocation.hovered) {
+                if !self
+                    .admission
+                    .accepts(trigger, foreground, invocation.hovered)
+                {
                     return false;
                 }
                 if !self.timer(CAPTURE_CHECK_MS) {
                     return false;
                 }
-                if !self.send(Event::Pressed(invocation)) {
+                if !self.send(Event::Pressed(trigger, invocation)) {
                     self.clear_timer();
                     return false;
                 }
                 self.capture = Some(Capture {
+                    trigger,
+                    scale: 96.0 / f64::from(anchor.dpi()),
                     started: at,
                     origin: point,
                     distance: 0.0,
@@ -255,7 +326,7 @@ impl HookState {
                 });
                 true
             }
-            WM_XBUTTONUP => {
+            WM_XBUTTONUP | WM_MBUTTONUP => {
                 let Some(mut capture) = self.capture.take() else {
                     return false;
                 };
@@ -263,7 +334,19 @@ impl HookState {
                     self.clear_timer();
                 }
                 if !capture.cancelled {
-                    self.send(Event::Released(capture.sample(point, at)));
+                    let sample = capture.sample(point, at);
+                    self.send(Event::Released(sample));
+                    if trigger == Trigger::Wheel
+                        && at.saturating_duration_since(capture.started) < HOLD_AFTER
+                        && sample.distance * capture.scale < TAP_SLOP
+                        && let Some(target) = capture.foreground
+                        && Foreground::current() == Some(target)
+                        && Foreground::under(point) == Some(target)
+                        && current_input_desktop()
+                        && !replay_middle_click()
+                    {
+                        self.send(Event::Cancelled("middle_click_failed"));
+                    }
                 }
                 true
             }
@@ -292,6 +375,31 @@ impl HookState {
                 true
             }
             WM_KEYUP | WM_SYSKEYUP => std::mem::take(&mut self.escape_owned),
+            _ => false,
+        }
+    }
+}
+
+// A quick click in a bound app still opens a link in a new tab. Mark the
+// paired packets so this hook never captures its own replay.
+const REPLAY: usize = 0x56454c4f;
+
+fn replay_middle_click() -> bool {
+    let packets = [MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP].map(|dw_flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: dw_flags,
+                dwExtraInfo: REPLAY,
+                ..Default::default()
+            },
+        },
+    });
+    // SAFETY: SendInput copies the initialized mouse packets synchronously.
+    unsafe {
+        match SendInput(2, packets.as_ptr(), std::mem::size_of::<INPUT>() as i32) {
+            2 => true,
+            1 => SendInput(1, &packets[1], std::mem::size_of::<INPUT>() as i32) == 1,
             _ => false,
         }
     }
@@ -356,7 +464,7 @@ pub struct Service {
 
 impl Service {
     pub fn start(
-        button: Button,
+        button: Option<Button>,
         admission: Arc<Admission>,
         notify: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
@@ -505,10 +613,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_middle_only_profile_respects_exclusions_and_trigger_settings() {
+        use crate::core::workspace::dual::{GestureMap, GestureProfile};
+        let mut config = WorkspaceConfig::default();
+        assert!(config.middle_gestures && config.mouse.is_none());
+        assert!(!Policy::from_config(&config).listens());
+        let key = AppKey::package("test!app").unwrap();
+        let mut directions = GestureMap::default();
+        directions.slots[1] = Some("launcher".into());
+        config.dual.gesture_profiles.push(GestureProfile {
+            app: key.clone(),
+            name: "test".into(),
+            template: None,
+            directions,
+            unknown: Default::default(),
+        });
+        assert!(Policy::from_config(&config).listens());
+        config.excluded.push(key);
+        assert!(!Policy::from_config(&config).listens());
+        config.excluded.clear();
+        config.middle_gestures = false;
+        assert!(!Policy::from_config(&config).listens());
+    }
+
+    #[test]
     fn samples_coalesce_without_discarding_edges_or_peak_travel() {
         let at = Instant::now();
         let point = (0, 0);
         let mut capture = Capture {
+            trigger: Trigger::Panel,
+            scale: 1.0,
             started: at,
             origin: point,
             distance: 0.0,
@@ -517,7 +651,10 @@ mod tests {
         };
         let mut queue = Inbox::default();
         assert_eq!(
-            queue.push(Event::Pressed(Invocation::new(at, None, None))),
+            queue.push(Event::Pressed(
+                Trigger::Panel,
+                Invocation::new(at, None, None)
+            )),
             (true, true)
         );
         assert_eq!(
@@ -532,7 +669,7 @@ mod tests {
             queue.push(Event::Released(capture.sample(point, at))),
             (true, false)
         );
-        assert!(matches!(queue.0[0], Event::Pressed(_)));
+        assert!(matches!(queue.0[0], Event::Pressed(..)));
         assert!(
             matches!(queue.0[1], Event::Moved(sample) if sample.point == point && sample.distance == 400.0)
         );

@@ -25,6 +25,7 @@ const MAX_SEARCH_HEADER_HEIGHT: f32 = 80.0;
 
 pub struct Controller {
     app: slint::Weak<AppWindow>,
+    workspace: std::rc::Weak<crate::workspace_preview::Controller>,
     timer: slint::Timer,
     stage: Cell<u8>,
     memory_phase: Cell<Option<(&'static str, Instant)>>,
@@ -50,6 +51,7 @@ impl Controller {
         directory: &Path,
         restart: bool,
         measure_resources: bool,
+        workspace: std::rc::Weak<crate::workspace_preview::Controller>,
     ) -> std::io::Result<Rc<Self>> {
         let (sender, receiver) = sync_channel::<Picture>(2);
         let destination = directory.to_owned();
@@ -73,6 +75,7 @@ impl Controller {
         let phase_file = directory.join("pages-memory-phase.txt");
         let controller = Rc::new(Self {
             app: app.as_weak(),
+            workspace,
             timer: slint::Timer::default(),
             stage: Cell::new(0),
             memory_phase: Cell::new(None),
@@ -276,6 +279,11 @@ impl Controller {
         }
     }
     fn step(&self, app: &AppWindow) -> Result<(), String> {
+        let workspace_editor = || {
+            self.workspace
+                .upgrade()
+                .and_then(|controller| controller.editor_window())
+        };
         // Do not repeat the preceding stage's clicks while the writer catches up.
         let pending = self.pending_picture.take();
         if let Some(picture) = pending {
@@ -521,7 +529,10 @@ impl Controller {
                     self.stage.set(17);
                 } else {
                     app.invoke_show_workspace_editor(true);
-                    app.global::<WorkspaceEditorState>().set_section(1);
+                    workspace_editor()
+                        .ok_or("workspace editor missing")?
+                        .global::<WorkspaceEditorState>()
+                        .set_section(1);
                     self.stage.set(84);
                 }
             }
@@ -529,7 +540,8 @@ impl Controller {
                 if self.hold_memory_phase("workspace_layout_open") {
                     return Ok(());
                 }
-                let editor = app.global::<WorkspaceEditorState>();
+                let view = workspace_editor().ok_or("workspace editor missing")?;
+                let editor = view.global::<WorkspaceEditorState>();
                 self.check(
                     editor.get_tiles().row_count() > 0
                         && editor.get_choices().row_count() > 0
@@ -544,7 +556,8 @@ impl Controller {
                 if self.hold_memory_phase("workspace_layout_exited") {
                     return Ok(());
                 }
-                let editor = app.global::<WorkspaceEditorState>();
+                let view = workspace_editor().ok_or("workspace editor missing")?;
+                let editor = view.global::<WorkspaceEditorState>();
                 self.check(
                     editor.get_tiles().row_count() == 0
                         && editor.get_choices().row_count() == 0
@@ -559,7 +572,8 @@ impl Controller {
                 if self.hold_memory_phase("workspace_layout_reentered") {
                     return Ok(());
                 }
-                let editor = app.global::<WorkspaceEditorState>();
+                let view = workspace_editor().ok_or("workspace editor missing")?;
+                let editor = view.global::<WorkspaceEditorState>();
                 self.check(
                     editor.get_tiles().row_count() > 0
                         && editor.get_choices().row_count() > 0
@@ -574,13 +588,8 @@ impl Controller {
                 if self.hold_memory_phase("workspace_editor_closed") {
                     return Ok(());
                 }
-                let editor = app.global::<WorkspaceEditorState>();
                 self.check(
-                    !editor.get_draft_open()
-                        && editor.get_tiles().row_count() == 0
-                        && editor.get_choices().row_count() == 0
-                        && editor.get_profiles().row_count() == 0
-                        && editor.get_slots().row_count() == 0,
+                    workspace_editor().is_none(),
                     "workspace_editor_releases_data_on_close",
                 )?;
                 let mut draft = app.get_settings_draft();

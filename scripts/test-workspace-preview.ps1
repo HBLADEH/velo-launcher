@@ -74,6 +74,7 @@ public static class VeloWorkspaceProbe {
     static readonly LowMouse Watch = Observe;
     static readonly UIntPtr Marker = (UIntPtr)(0x564C0000u | ((uint)Environment.ProcessId & 0xffff));
     static IntPtr watcher;
+    public static int MiddleDowns, MiddleUps;
     public static int SideDowns { get; private set; }
     public static int SideUps { get; private set; }
     public static void WatchSide() {
@@ -85,6 +86,11 @@ public static class VeloWorkspaceProbe {
         watcher = IntPtr.Zero;
     }
     static IntPtr Observe(int code, IntPtr w, IntPtr l) {
+        if (code == 0 && (w.ToInt64() == 0x207 || w.ToInt64() == 0x208) &&
+            Marshal.PtrToStructure<HookEvent>(l).Extra == Marker) {
+            if (w.ToInt64() == 0x207) MiddleDowns++; else MiddleUps++;
+            return (IntPtr)1;
+        }
         if (code == 0 && (w.ToInt64() == 0x20B || w.ToInt64() == 0x20C) &&
             Marshal.PtrToStructure<HookEvent>(l).Extra == Marker) {
             if (w.ToInt64() == 0x20B) SideDowns++; else SideUps++;
@@ -133,6 +139,9 @@ public static class VeloWorkspaceProbe {
             System.Threading.Thread.Sleep(45);
         }
         for (int i = keys.Length - 1; i >= 0; i--) keybd_event(keys[i], 0, 2, UIntPtr.Zero);
+    }
+    public static void Middle(bool down) {
+        Inject(new MouseInput { Flags = down ? 0x20u : 0x40u, Extra = Marker });
     }
     public static void Side(bool down, uint button) {
         Inject(new MouseInput { Data = button, Flags = down ? 0x80u : 0x100u, Extra = Marker });
@@ -273,22 +282,23 @@ function Get-EditorEventCount([ValidateSet('opened', 'closed')][string]$Event) {
     [regex]::Matches((Read-Events), "(?m)^event=workspace_editor_${Event} ").Count
 }
 
+function Wait-EditorWindow($Opened) {
+    Wait-Desktop 'dedicated editor opens and takes foreground' {
+        $handle = [VeloWorkspaceProbe]::Find($process.Id, 'VeloSlintWorkspaceEditorWindow')
+        $handle -ne [IntPtr]::Zero -and (Get-EditorEventCount 'opened') -gt $Opened -and
+            [VeloWorkspaceProbe]::GetForegroundWindow() -eq $handle
+    }
+    $handle = [VeloWorkspaceProbe]::GetForegroundWindow()
+    if ($handle -eq $launcherWindow) { throw "Editor reused the Launcher HWND" }
+    Start-Sleep -Milliseconds 150
+    @{ Handle = $handle; Rect = [VeloWorkspaceProbe]::Bounds($handle) }
+}
+
 function Open-WorkspaceEditorFromPanel($Panel) {
     $opened = Get-EditorEventCount 'opened'
-    $scale = [VeloWorkspaceProbe]::GetDpiForWindow($Panel.Handle) / 96
-    Click-TestPoint ($Panel.Rect.Right - [int](29 * $scale)) ($Panel.Rect.Top + [int](170 * $scale)) $Panel.Handle
-    Wait-Desktop 'Workspace panel opens the dedicated editor' {
-        (Get-EditorEventCount 'opened') -gt $opened -and [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow
-    }
-    $surface = if ($Theme -eq 'dark') { 0x272727 } else { 0xffffff }
-    Wait-Desktop 'dedicated editor finishes its entrance' {
-        $bounds = [VeloWorkspaceProbe]::Bounds($launcherWindow)
-        $launcherScale = [VeloWorkspaceProbe]::GetDpiForWindow($launcherWindow) / 96
-        [VeloWorkspaceProbe]::Pixel(
-            ($bounds.Left + [int](40 * $launcherScale)),
-            ($bounds.Top + [int](100 * $launcherScale))) -eq $surface
-    }
-    @{ Handle = $launcherWindow; Rect = [VeloWorkspaceProbe]::Bounds($launcherWindow) }
+    $witness.TopMost = $false
+    Click-SettingsPoint $Panel -82 216
+    Wait-EditorWindow $opened
 }
 
 function Click-SettingsPoint($Settings, [int]$X, [int]$Y) {
@@ -300,16 +310,19 @@ function Click-SettingsPoint($Settings, [int]$X, [int]$Y) {
 
 function Open-WorkspaceEditorFromOverview($Settings) {
     $opened = Get-EditorEventCount 'opened'
+    $witness.TopMost = $false
     Click-SettingsPoint $Settings -95 205
-    Wait-Desktop 'Workspace overview opens the dedicated editor' { (Get-EditorEventCount 'opened') -gt $opened }
+    Wait-EditorWindow $opened
 }
 
 function Close-WorkspaceEditor($Settings) {
     $closed = Get-EditorEventCount 'closed'
     [VeloWorkspaceProbe]::Press($escapeKey)
-    Wait-Desktop 'editor discards the draft and returns to the overview' {
-        (Get-EditorEventCount 'closed') -gt $closed -and [VeloWorkspaceProbe]::GetForegroundWindow() -eq $Settings.Handle
+    Wait-Desktop 'editor closes and releases its HWND' {
+        (Get-EditorEventCount 'closed') -gt $closed -and
+            [VeloWorkspaceProbe]::Find($process.Id, 'VeloSlintWorkspaceEditorWindow') -eq [IntPtr]::Zero
     }
+    $witness.TopMost = $true
 }
 
 function Save-Panel($Panel, [string]$Name = $Mode) {
@@ -329,6 +342,25 @@ function Start-SidePress {
     Focus-Witness
     [void][VeloWorkspaceProbe]::SetCursorPos($centerX, $centerY)
     [VeloWorkspaceProbe]::Side($true, $side)
+}
+
+function Start-WheelPress {
+    Focus-Witness
+    [void][VeloWorkspaceProbe]::SetCursorPos($centerX, $centerY)
+    $shown = [regex]::Matches((Read-Events), 'mode=pad matched=true').Count
+    [VeloWorkspaceProbe]::Middle($true)
+    Wait-Desktop 'hold opens the bound wheel' { [regex]::Matches((Read-Events), 'mode=pad matched=true').Count -gt $shown }
+}
+
+function Test-MiddlePassThrough {
+    $downs = [VeloWorkspaceProbe]::MiddleDowns
+    $ups = [VeloWorkspaceProbe]::MiddleUps
+    [VeloWorkspaceProbe]::Middle($true)
+    try {
+        Wait-Desktop 'unbound middle down passes through' { [VeloWorkspaceProbe]::MiddleDowns -gt $downs }
+        Start-Sleep -Milliseconds 250
+    } finally { [VeloWorkspaceProbe]::Middle($false) }
+    Wait-Desktop 'unbound middle up passes through' { [VeloWorkspaceProbe]::MiddleUps -gt $ups }
 }
 
 function Wait-SidePanel {
@@ -352,44 +384,47 @@ function Test-DualInput {
         [VeloWorkspaceProbe]::Side($false, $side)
         $panel = Wait-SidePanel
         $window = $panel.Handle
-        Assert-Probe (($panel.Rect.Right - $panel.Rect.Left) -eq [int](320 * $scale)) 'short press presents the three-column Panel'
+        Assert-Probe (($panel.Rect.Right - $panel.Rect.Left) -eq [int](368 * $scale)) 'short press presents the three-column Panel'
         Wait-Desktop 'matched pointer application on short press' { (Read-Events) -match 'event=workspace_dual_shown .*mode=panel matched=true' }
         Save-Panel $panel "$Theme-panel"
         Close-Panel $panel $escapeKey $true
-        Start-SidePress
-        Wait-Desktop 'passive hold center' { (Read-Events) -match 'event=workspace_dual_shown .*mode=center matched=true' }
+        [VeloWorkspaceProbe]::Middle($true)
+        [VeloWorkspaceProbe]::Middle($false)
+        Wait-Desktop 'short middle click reaches the bound app once' { $witness.Tag -eq 1 }
+        Start-WheelPress
         Assert-Probe ([VeloWorkspaceProbe]::IsWindowVisible($window) -and [VeloWorkspaceProbe]::GetForegroundWindow() -eq $witness.Handle) 'hold retains original foreground and reuses the HWND'
         Save-Panel @{ Handle = $window; Rect = [VeloWorkspaceProbe]::Bounds($window) } "$Theme-center"
-        [VeloWorkspaceProbe]::Move($centerX, ($centerY - [int](44 * $scale)))
+        [VeloWorkspaceProbe]::Move($centerX, ($centerY - [int](116 * $scale)))
         Wait-Desktop 'north action highlighted' { (Read-Events) -match 'phase=Selecting\(North\) effective=Some\(1\)' }
         Save-Panel @{ Handle = $window; Rect = [VeloWorkspaceProbe]::Bounds($window) } "$Theme-pad"
-        [VeloWorkspaceProbe]::Side($false, $side)
+        [VeloWorkspaceProbe]::Middle($false)
         Wait-Desktop 'one gesture opens Launcher' { [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow }
         Wait-Desktop 'north action dispatch receipt' { (& $countDispatches) -ge $initialDispatches + 1 }
         Assert-Probe ((& $countDispatches) -eq $initialDispatches + 1) 'north executes exactly once'
         Close-Panel @{ Handle = $launcherWindow } $escapeKey $false
 
-        foreach ($cancel in 'dead zone', 'empty direction', 'Escape') {
-            Start-SidePress
+        foreach ($cancel in 'dead zone', 'empty direction', 'outside', 'Escape') {
+            Start-WheelPress
             $priorMoves = [regex]::Matches((Read-Events), 'phase=Selecting\(North\)').Count
-            [VeloWorkspaceProbe]::Move($centerX, ($centerY - [int](40 * $scale)))
+            [VeloWorkspaceProbe]::Move($centerX, ($centerY - [int](116 * $scale)))
             Wait-Desktop 'fresh north direction' { [regex]::Matches((Read-Events), 'phase=Selecting\(North\)').Count -gt $priorMoves }
             switch ($cancel) {
                 'dead zone' { [VeloWorkspaceProbe]::Move($centerX, $centerY) }
-                'empty direction' { [VeloWorkspaceProbe]::Move(($centerX + [int](40 * $scale)), $centerY) }
+                'empty direction' { [VeloWorkspaceProbe]::Move(($centerX + [int](116 * $scale)), $centerY) }
+                'outside' { [VeloWorkspaceProbe]::Move(($centerX + [int](230 * $scale)), $centerY) }
                 'Escape' { [VeloWorkspaceProbe]::Press($escapeKey) }
             }
             Start-Sleep -Milliseconds 34
-            [VeloWorkspaceProbe]::Side($false, $side)
+            [VeloWorkspaceProbe]::Middle($false)
             Wait-Desktop "dismissed upon $cancel" { -not [VeloWorkspaceProbe]::IsWindowVisible($window) }
             Assert-Probe ((& $countDispatches) -eq $initialDispatches + 1) "$cancel cancels without an action"
         }
 
         [void]$witnessText.Focus()
-        Start-SidePress
-        [VeloWorkspaceProbe]::Move(($centerX - [int](42 * $scale)), $centerY)
+        Start-WheelPress
+        [VeloWorkspaceProbe]::Move(($centerX - [int](116 * $scale)), $centerY)
         Start-Sleep -Milliseconds 35
-        [VeloWorkspaceProbe]::Side($false, $side)
+        [VeloWorkspaceProbe]::Middle($false)
         Wait-Desktop 'Unicode text in original edit control' { $witnessText.Text -match 'Velo.*中文' -and $witnessText.Text -match 'second line' }
         if ($witnessText.Text -ne "Velo 中文`r`nsecond line" -and $witnessText.Text -ne "Velo 中文`nsecond line") {
             $codes = $witnessText.Text.ToCharArray() | ForEach-Object { [int]$_ }
@@ -399,10 +434,10 @@ function Test-DualInput {
 
         $before = $witnessText.Text
         $typed = if ([Windows.Forms.Control]::IsKeyLocked([Windows.Forms.Keys]::CapsLock)) { 'xz' } else { 'XZ' }
-        Start-SidePress
-        [VeloWorkspaceProbe]::Move($centerX, ($centerY + [int](43 * $scale)))
+        Start-WheelPress
+        [VeloWorkspaceProbe]::Move($centerX, ($centerY + [int](116 * $scale)))
         Start-Sleep -Milliseconds 35
-        [VeloWorkspaceProbe]::Side($false, $side)
+        [VeloWorkspaceProbe]::Middle($false)
         Wait-Desktop 'two native chord steps' { (Read-Events) -match 'kind=SendKeys result=Ok\(ShortcutSubmitted\)' }
         Wait-Desktop 'original edit control sees both steps in order' { $witnessText.Text -ceq ($before + $typed) }
         Assert-Probe $true 'two-step shortcut reaches the original edit control'
@@ -422,21 +457,56 @@ function Test-DualInput {
             $saved.dual.panel_profiles[0].matrix.slots[3] -eq 'action:text') 'save retains both layouts and the live preview binding'
         Save-Panel $settings "$Theme-gesture-settings-saved"
         Close-WorkspaceEditor $settings
-        $previousSearchFocus = [regex]::Matches((Read-Events), '(?m)^event=input_focus .*focused=true').Count
-        [VeloWorkspaceProbe]::Press($escapeKey)
-        Wait-Desktop 'Workspace overview returns to Launcher' {
-            [regex]::Matches((Read-Events), '(?m)^event=input_focus .*focused=true').Count -gt $previousSearchFocus
-        }
-        Close-Panel $settings $launcherKeys $false
+        Focus-Witness
         $panel = Open-Panel $workspaceClass $workspaceKeys $centerX $centerY
         Close-Panel $panel $escapeKey $true
     } finally {
+        [VeloWorkspaceProbe]::Middle($false)
         [VeloWorkspaceProbe]::Side($false, $side)
     }
 }
 
+function Test-PanelEdit {
+    $panel = Open-Panel $workspaceClass $workspaceKeys $centerX $centerY
+    $attempt = [regex]::Matches((Read-Events), 'event=workspace_settings_finished ').Count
+    $original = (Get-FileHash -LiteralPath $configPath).Hash
+    Click-SettingsPoint $panel -156 216
+    Save-Panel $panel "$Theme-unlocked"
+    Click-SettingsPoint $panel 68 152
+    Save-Panel $panel "$Theme-choose"
+    Click-SettingsPoint $panel 167 70
+    Save-Panel $panel "$Theme-action"
+    Click-SettingsPoint $panel 75 95
+    [VeloWorkspaceProbe]::Press([byte[]]@(0x31))
+    Click-SettingsPoint $panel 87 197
+    [VeloWorkspaceProbe]::Press([byte[]]@(0x32))
+    Click-SettingsPoint $panel 171 400
+    Save-Panel $panel "$Theme-assigned"
+    $locked = [IO.File]::Open($configPath, 'Open', 'Read', 'ReadWrite')
+    try {
+        Click-SettingsPoint $panel -83 216
+        Wait-WorkspaceSave ($attempt + 1) $false
+        Save-Panel $panel "$Theme-retry"
+    } finally { $locked.Dispose() }
+    Assert-Probe ((Get-FileHash -LiteralPath $configPath).Hash -eq $original) 'failed inline edit leaves original file intact'
+    Click-SettingsPoint $panel -83 216
+    Wait-WorkspaceSave ($attempt + 2)
+    Save-Panel $panel "$Theme-locked"
+    $dual = (Get-Content $configPath -Raw | ConvertFrom-Json).workspace.dual
+    $id = $dual.global.slots[3]
+    Assert-Probe ($id -like 'action:*' -and $dual.actions.$id.label -eq '1' -and
+        $dual.actions.$id.action.text -eq '2') 'new action and slot persist together'
+    Close-Panel $panel $escapeKey $true
+    [void]$witnessText.Focus()
+    $prior = $witnessText.Text
+    $panel = Open-Panel $workspaceClass $workspaceKeys $centerX $centerY
+    Click-SettingsPoint $panel 68 152
+    Wait-Desktop 'new action executes on locked panel after reopen' { $witnessText.Text -eq ($prior + '2') }
+}
+
 function Test-DualContexts {
-    # Separate executable identities let the probe detect swapped context rules.
+    # Keep the secondary topmost fixture above the focused witness.
+    $witness.TopMost = $false
     $side = if ($SideButton -eq 'xbutton1') { 1 } else { 2 }
     $scale = [VeloWorkspaceProbe]::GetDpiForWindow($witness.Handle) / 96
     $position = [VeloWorkspaceProbe+Point]::new(($work.Left + 280), ($work.Top + 255))
@@ -466,23 +536,18 @@ Add-Type -AssemblyName System.Drawing
         Start-Sleep -Milliseconds 85
         [VeloWorkspaceProbe]::Side($false, $side)
         $panel = Wait-SidePanel
-        Assert-Probe (($panel.Rect.Right - $panel.Rect.Left) -eq [int](488 * $scale)) 'short press uses the separate hovered five-column profile'
         Save-Panel $panel "$Theme-pointer-context"
+        Assert-Probe (($panel.Rect.Right - $panel.Rect.Left) -eq [int](488 * $scale)) 'short press uses the separate hovered five-column profile'
         Close-Panel $panel $escapeKey $true
 
-        $previous = [regex]::Matches((Read-Events), 'mode=pad matched=true').Count
         [void][VeloWorkspaceProbe]::SetCursorPos($position.X, $position.Y)
-        [VeloWorkspaceProbe]::Side($true, $side)
-        [VeloWorkspaceProbe]::Move($position.X, ($position.Y - [int](44 * $scale)))
-        Wait-Desktop 'foreground gesture profile' { [regex]::Matches((Read-Events), 'mode=pad matched=true').Count -gt $previous }
-        Assert-Probe ([VeloWorkspaceProbe]::GetForegroundWindow() -eq $witness.Handle) 'long press keeps focus on the separate foreground application'
-        [VeloWorkspaceProbe]::Side($false, $side)
-        Wait-Desktop 'gesture from the foreground profile opens Launcher' { [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow }
-        Close-Panel @{ Handle = $launcherWindow } $escapeKey $false
+        Test-MiddlePassThrough
+        Assert-Probe (![VeloWorkspaceProbe]::IsWindowVisible($panel.Handle)) 'a different hovered window cannot trigger a foreground gesture'
     } finally {
         [VeloWorkspaceProbe]::Side($false, $side)
         if (-not $fixture.HasExited) { $fixture.Kill(); $fixture.WaitForExit() }
         $fixture.Dispose()
+        $witness.TopMost = $true
     }
 }
 
@@ -503,13 +568,13 @@ function Measure-DualCycle {
         $panelMs = $watch.Elapsed.TotalMilliseconds
         Close-Panel (Wait-SidePanel) $escapeKey $true
 
-        Start-SidePress
+        Start-WheelPress
         $watch.Restart()
-        [VeloWorkspaceProbe]::Move($centerX, ($centerY - [int](44 * $scale)))
+        [VeloWorkspaceProbe]::Move($centerX, ($centerY - [int](116 * $scale)))
         Wait-Desktop 'warm Gesture Pad highlight frame' { [VeloWorkspaceProbe]::Pixel($x, $padY) -eq $highlight }
         $highlightMs = $watch.Elapsed.TotalMilliseconds
         $prior = [regex]::Matches((Read-Events), 'action=Launcher input_us=').Count
-        [VeloWorkspaceProbe]::Side($false, $side)
+        [VeloWorkspaceProbe]::Middle($false)
         Wait-Desktop 'gesture dispatch receipt' { [regex]::Matches((Read-Events), 'action=Launcher input_us=').Count -gt $prior }
         Wait-Desktop 'gesture opens Launcher' { [VeloWorkspaceProbe]::GetForegroundWindow() -eq $launcherWindow }
         Close-Panel @{ Handle = $launcherWindow } $escapeKey $false
@@ -523,6 +588,7 @@ function Measure-DualCycle {
             ReleaseToLauncherDispatchUs = [int]$dispatch.Groups[1].Value
         }
     } finally {
+        [VeloWorkspaceProbe]::Middle($false)
         [VeloWorkspaceProbe]::Side($false, $side)
     }
 }
@@ -533,9 +599,9 @@ function Test-PanelControls($Panel) {
     $width = $rect.Right - $rect.Left
     $height = $rect.Bottom - $rect.Top
     Assert-Probe ([Math]::Abs($width - $panelWidth * $scale) -le 1 -and
-        [Math]::Abs($height - 348 * $scale) -le 1) 'Workspace opens the matrix at the monitor DPI'
+        [Math]::Abs($height - 436 * $scale) -le 1) 'Workspace opens the matrix at the monitor DPI'
     Assert-Probe ([Math]::Abs($rect.Left + $width / 2 - $centerX) -le 1 -and
-        [Math]::Abs($rect.Top + [Math]::Round(172 * $scale) - $centerY) -le 1) 'the control strip anchors at the pointer'
+        [Math]::Abs($rect.Top + [Math]::Round(216 * $scale) - $centerY) -le 1) 'the control strip anchors at the pointer'
     $outline = if ($Theme -eq 'dark') { 0x585858 } else { 0xd6c5b7 }
     $edges = @(
         [VeloWorkspaceProbe]::Pixel($centerX, $rect.Top)
@@ -577,22 +643,10 @@ function Test-WorkspaceUpgrade {
     $dpi = [VeloWorkspaceProbe]::GetDpiForWindow($witness.Handle)
     Assert-Probe ((Get-FileHash -LiteralPath $configPath).Hash -eq $originalHash) 'startup uses migrated settings without rewriting the old file'
     if ($SideButton) {
-        $side = if ($SideButton -eq 'xbutton1') { 1 } else { 2 }
-        $before = [regex]::Matches((Read-Events), 'event=workspace_action_dispatched ').Count
-        try {
-            Start-SidePress
-            [VeloWorkspaceProbe]::Move($centerX, ($centerY - [int](50 * $dpi / 96)))
-            Wait-Desktop 'legacy upgrade selects an unassigned direction' {
-                (Read-Events) -match 'phase=Selecting\(North\) effective=None'
-            }
-            [VeloWorkspaceProbe]::Side($false, $side)
-            Wait-Desktop 'empty gesture closes' {
-                (Read-Events) -match 'event=workspace_hidden .*reason=empty_direction'
-            }
-            Assert-Probe ([regex]::Matches((Read-Events), 'event=workspace_action_dispatched ').Count -eq $before) 'previous actions do not become gesture bindings'
-        } finally {
-            [VeloWorkspaceProbe]::Side($false, $side)
-        }
+        Focus-Witness
+        [void][VeloWorkspaceProbe]::SetCursorPos($centerX, $centerY)
+        Test-MiddlePassThrough
+        Assert-Probe ((Read-Events) -notmatch 'mode=pad') 'old layouts never enable global gestures'
     }
 
     $panel = Open-Panel $workspaceClass $workspaceKeys $centerX $centerY
@@ -609,9 +663,10 @@ function Test-WorkspaceUpgrade {
     $backups = @(Get-ChildItem -LiteralPath (Join-Path $OutputDirectory 'data/backups') -File)
     Assert-Probe ($backups.Count -eq 1 -and (Get-FileHash -LiteralPath $backups[0].FullName).Hash -eq $originalHash) 'first save backs up the original configuration bytes'
 
-    Close-WorkspaceEditor $settings
-    Open-WorkspaceEditorFromOverview $settings
-    Click-SettingsPoint $settings -65 182
+    # Switch to Trigger and disable the Workspace.
+    Click-SettingsPoint $settings 110 67
+    Start-Sleep -Milliseconds 150
+    Click-SettingsPoint $settings -65 143
 
     # Hold the existing file open without delete sharing to deny atomic replacement.
     $savedHash = (Get-FileHash -LiteralPath $configPath).Hash
@@ -631,7 +686,6 @@ function Test-WorkspaceUpgrade {
     $saved = (Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json).workspace
     Assert-Probe (!$saved.enabled -and $saved.dual.global.slots[7] -eq 'pictures') 'retry saves the disable draft and keeps the Workspace layout'
     Close-WorkspaceEditor $settings
-    Close-Panel $settings $launcherKeys $false
     Test-WorkspaceDormant
 }
 
@@ -645,10 +699,10 @@ function Test-WorkspaceOverview {
     Click-SettingsPoint $settings 65 394
     Save-Panel $settings "$Theme-workspace-overview"
     Assert-Probe ((Get-EditorEventCount 'opened') -eq 0) 'Workspace overview does not load an editor draft'
-    Open-WorkspaceEditorFromOverview $settings
-    Save-Panel $settings "$Theme-workspace-editor"
-    Close-WorkspaceEditor $settings
-    Close-Panel $settings $launcherKeys $false
+    $editor = Open-WorkspaceEditorFromOverview $settings
+    Save-Panel $editor "$Theme-workspace-editor"
+    Close-WorkspaceEditor $editor
+    if ([VeloWorkspaceProbe]::IsWindowVisible($settings.Handle)) { Close-Panel $settings $launcherKeys $false }
     Assert-Probe ((Get-FileHash -LiteralPath $configPath).Hash -eq $originalHash) 'visiting Workspace settings leaves the disabled configuration untouched'
 }
 
@@ -674,9 +728,9 @@ function Test-MonitorCrossing {
             Assert-Probe ($panel.Handle -eq $workspaceHandle) 'same Workspace HWND survives crossing'
             Write-Output ("crossing={0} rect={1},{2},{3},{4} dpi={5}" -f $step, $rect.Left, $rect.Top, $width, $height, $nativeDpi)
             Assert-Probe ($nativeDpi -eq $targetDpi -and [Math]::Abs($width - $panelWidth * $targetDpi / 96) -le 1 -and
-                [Math]::Abs($height - 348 * $targetDpi / 96) -le 1) "crossing $step adopts $targetDpi DPI"
+                [Math]::Abs($height - 436 * $targetDpi / 96) -le 1) "crossing $step adopts $targetDpi DPI"
             Assert-Probe ([Math]::Abs($rect.Left + $width / 2 - $centerX) -le 1 -and
-                [Math]::Abs($rect.Top + [Math]::Round(172 * $targetDpi / 96) - $centerY) -le 1) "crossing $step stays anchored"
+                [Math]::Abs($rect.Top + [Math]::Round(216 * $targetDpi / 96) - $centerY) -le 1) "crossing $step stays anchored"
             Save-Panel $panel "workspace-crossing-$step"
             Close-Panel $panel $escapeKey $true
         }
@@ -704,6 +758,7 @@ function Test-WorkspaceDormant {
     Assert-Probe ((@($threads -eq 'velo-hotkey').Count -eq 1) -and
         -not ($threads -like 'velo-workspace-*')) 'disabled Workspace has no hotkey, mouse or application context thread'
     Focus-Witness
+    Test-MiddlePassThrough
     foreach ($side in 1, 2) {
         $downs = [VeloWorkspaceProbe]::SideDowns
         $ups = [VeloWorkspaceProbe]::SideUps
@@ -787,6 +842,8 @@ try {
         $witnessText.ImeMode = [Windows.Forms.ImeMode]::Disable
         $witnessText.Bounds = [Drawing.Rectangle]::new(20, 20, 320, 108)
         $witness.Controls.Add($witnessText)
+        $witness.Tag = 0
+        $witness.Add_MouseClick({ if ($_.Button -eq [Windows.Forms.MouseButtons]::Middle) { $witness.Tag++ } })
     }
     $witness.Show()
     if ($watchSide) { [VeloWorkspaceProbe]::WatchSide() }
@@ -881,7 +938,7 @@ try {
     }
     $paintSamples = [Collections.Generic.List[uint32]]::new()
     if ($Mode -in 'dual', 'legacy') {
-        $panelWidth = if ($Mode -eq 'legacy') { 394 } else { 320 }
+        $panelWidth = if ($Mode -eq 'legacy') { 394 } else { 368 }
         $panel = Open-Panel $workspaceClass $workspaceKeys $centerX $centerY
         $workspaceTimes += $panel.Milliseconds
         if ($MeasureResources) { $resourceStates += Get-WorkspaceResources 'visible' }
@@ -892,6 +949,7 @@ try {
         if ($Mode -eq 'dual' -and $SideButton) {
             Test-DualInput
             Test-DualContexts
+            Test-PanelEdit
         }
         if ($SideSamples) {
             $sideMeasurements = @(foreach ($sample in 1..$SideSamples) { Measure-DualCycle })

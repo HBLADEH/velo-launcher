@@ -116,6 +116,40 @@ pub struct GestureMap {
 }
 
 impl GestureMap {
+    pub fn preset(template: Option<Template>) -> Self {
+        use Direction::*;
+        use WorkspaceAction::*;
+        let bindings: &[(Direction, WorkspaceAction)] = match template {
+            Some(Template::Edge) => &[
+                (North, BrowserHistory),
+                (NorthEast, BrowserClose),
+                (East, BrowserNext),
+                (SouthEast, EdgeNewTab),
+                (South, BrowserDownloads),
+                (SouthWest, BrowserReopen),
+                (West, BrowserPrevious),
+                (NorthWest, EdgeAddress),
+            ],
+            Some(Template::Code) => &[
+                (North, CodeCommands),
+                (West, CodeFind),
+                (South, CodeTerminal),
+            ],
+            Some(Template::Explorer) => &[
+                (North, ThisPc),
+                (West, Documents),
+                (East, Pictures),
+                (South, Downloads),
+            ],
+            None => &[],
+        };
+        let mut map = Self::default();
+        for &(direction, action) in bindings {
+            map.slots[direction.index()] = Some(action.id().into());
+        }
+        map
+    }
+
     pub fn get(&self, direction: Direction) -> Option<&str> {
         self.slots[direction.index()].as_deref()
     }
@@ -164,6 +198,24 @@ impl DualConfig {
         self.gesture_profiles
             .iter()
             .find(|profile| Some(&profile.app) == app)
+    }
+
+    pub fn active_gestures(&self, app: Option<&AppKey>) -> Option<&GestureProfile> {
+        self.gestures(app)
+            .filter(|profile| self.has_actions(profile))
+    }
+
+    pub fn has_actions(&self, profile: &GestureProfile) -> bool {
+        profile.directions.slots.iter().flatten().any(|id| {
+            Self::builtin(id).is_some_and(|action| {
+                action
+                    .template()
+                    .is_none_or(|t| Some(t) == profile.template)
+            }) || self
+                .actions
+                .get(id)
+                .is_some_and(|action| action.action.ready())
+        })
     }
 
     pub fn builtin(id: &str) -> Option<WorkspaceAction> {
@@ -217,6 +269,42 @@ impl DualConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exact_apps_with_live_bindings_can_capture_middle_clicks() {
+        let key = AppKey::executable(std::path::Path::new(r"C:\Test\chrome.exe")).unwrap();
+        let other = AppKey::executable(std::path::Path::new(r"C:\Other\chrome.exe")).unwrap();
+        let mut config = DualConfig::initial();
+        assert_eq!(
+            config.global.visible().len() + config.default_panel.visible().len(),
+            12
+        );
+        config.default_gestures.slots[0] = Some("launcher".into());
+        assert!(config.active_gestures(None).is_none());
+        assert!(config.active_gestures(Some(&key)).is_none());
+        let template = Template::suggest(&key);
+        config.gesture_profiles.push(GestureProfile {
+            app: key.clone(),
+            name: "Browser".into(),
+            template,
+            directions: GestureMap::preset(template),
+            unknown: Default::default(),
+        });
+        let browser = config.active_gestures(Some(&key)).unwrap();
+        assert_eq!(
+            browser.directions.get(Direction::West),
+            Some("browser-previous")
+        );
+        assert_eq!(
+            browser.directions.get(Direction::East),
+            Some("browser-next")
+        );
+        assert_eq!(browser.directions.slots.iter().flatten().count(), 8);
+        assert!(config.active_gestures(Some(&other)).is_none());
+        config.gesture_profiles[0].directions = GestureMap::default();
+        config.gesture_profiles[0].directions.slots[3] = Some("action:deleted".into());
+        assert!(config.active_gestures(Some(&key)).is_none());
+    }
 
     #[test]
     fn empty_app_gestures_override_default_without_affecting_panel() {

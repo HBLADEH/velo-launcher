@@ -61,6 +61,7 @@ pub struct WorkspaceConfig {
     pub enabled: bool,
     pub hotkey: String,
     pub mouse: Option<MouseButton>,
+    pub middle_gestures: bool,
     pub excluded: Vec<AppKey>,
     #[serde(deserialize_with = "read_layouts")]
     pub dual: DualConfig,
@@ -75,6 +76,7 @@ impl Default for WorkspaceConfig {
             enabled: false,
             hotkey: DEFAULT_HOTKEY.into(),
             mouse: None,
+            middle_gestures: true,
             excluded: Vec::new(),
             dual: DualConfig::initial(),
             unknown: UnknownFields::new(),

@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name(renderer.into())
         .select()?;
     let app = AppWindow::new()?;
+    let editor = WorkspaceEditorWindow::new()?;
     if let Some(width) = width {
         app.set_viewport_width(width);
     }
@@ -90,8 +91,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let scene = SCENES[index % SCENES.len()];
             let dark = index >= SCENES.len();
+            let editing = matches!(
+                scene,
+                "workspace-editor" | "workspace-gesture" | "workspace-triggers"
+            );
             if step.get().is_multiple_of(3) {
-                prepare(&app, scene, dark);
+                let result = if editing {
+                    fixture::prepare_editor(&editor, scene, dark);
+                    editor.show()
+                } else {
+                    prepare(&app, scene, dark);
+                    editor.hide()
+                };
+                if let Err(error) = result {
+                    eprintln!("event=visual_capture_failed reason={error}");
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
             } else if step.get() % 3 == 1 {
                 fixture::settle(&app, scene);
             } else {
@@ -102,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = slint::quit_event_loop();
                     return;
                 }
-                if scene.starts_with("settings-") || scene.starts_with("workspace-") {
+                if scene.starts_with("settings-") || scene == "workspace-overview-enabled" {
                     use slint::Model;
                     geometry_output.borrow_mut().push(serde_json::json!({
                         "scene": format!("{}-{scene}", if dark { "dark" } else { "light" }),
@@ -112,8 +128,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         })).collect::<Vec<_>>()
                     }));
                 }
-                let result = app
-                    .window()
+                let window = if editing {
+                    editor.window()
+                } else {
+                    app.window()
+                };
+                let result = window
                     .take_snapshot()
                     .map_err(|_| "snapshot failed")
                     .and_then(|pixels| {

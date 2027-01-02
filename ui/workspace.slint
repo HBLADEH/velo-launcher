@@ -1,5 +1,7 @@
 import { Theme } from "components.slint";
 import { WorkspaceTile, WorkspacePanel, WorkspaceGesturePad } from "workspace-dual.slint";
+import { WorkspacePicker } from "workspace-picker.slint";
+import { WorkspaceChoice, WorkspaceActionDraft } from "workspace-settings.slint";
 export { WorkspaceTile } from "workspace-dual.slint";
 
 export component WorkspaceWindow inherits Window {
@@ -10,16 +12,15 @@ export component WorkspaceWindow inherits Window {
     preferred-width: root.board-width * 1px;
     preferred-height: root.board-height * 1px;
     default-font-family: Theme.ui-font;
-    background: root.pad && !root.pad-expanded ? Theme.field : Theme.bg;
+    background: root.pad ? Theme.surface : Theme.bg;
 
     in-out property <bool> dark-theme <=> Theme.dark;
     in-out property <bool> reduce-motion <=> Theme.reduce-motion;
 
-    in property <int> board-width: 320;
-    in property <int> board-height: 348;
+    in property <int> board-width: 368;
+    in property <int> board-height: 436;
     in property <bool> draw-border: true;
     in property <bool> pad;
-    in property <bool> pad-expanded;
     in property <int> pad-selection: -1;
     in property <[WorkspaceTile]> global-tiles;
     in property <[WorkspaceTile]> context-tiles;
@@ -28,11 +29,22 @@ export component WorkspaceWindow inherits Window {
     in property <string> context-title;
     in property <string> context-source;
     in property <string> context-glyph: "apps";
+    in property <bool> editing;
+    in property <bool> saving;
+    in property <string> edit-notice;
+    in property <bool> save-failed;
+    in property <int> picked: -1;
+    in property <[WorkspaceChoice]> choices;
+    in property <[string]> groups;
+    in-out property <WorkspaceActionDraft> form;
+    in-out property <bool> creating;
+    callback edit-command(string, int);
     callback panel-activate(int);
     callback panel-drag-requested();
 
-    if !root.pad: WorkspacePanel {
+    if !root.pad && root.picked < 0: WorkspacePanel {
         width: parent.width; height: parent.height;
+        editing: root.editing; saving: root.saving; notice: root.edit-notice; failed: root.save-failed;
         global-tiles: root.global-tiles;
         context-tiles: root.context-tiles;
         global-columns: root.global-columns;
@@ -42,12 +54,20 @@ export component WorkspaceWindow inherits Window {
         drag-requested => { root.panel-drag-requested(); }
     }
 
+    if root.picked >= 0: WorkspacePicker {
+        width: parent.width; height: parent.height;
+        slot: root.picked; context-source: root.context-source;
+        current: root.picked < 10 ? root.global-tiles[root.picked].label : root.context-tiles[root.picked - 10].label;
+        choices: root.choices; groups: root.groups; notice: root.edit-notice;
+        creating <=> root.creating; form <=> root.form;
+        command(name, arg) => { root.edit-command(name, arg); }
+    }
     if root.pad: WorkspaceGesturePad {
         width: parent.width; height: parent.height;
-        tiles: root.context-tiles; expanded: root.pad-expanded; selected: root.pad-selection;
+        tiles: root.context-tiles; selected: root.pad-selection;
         context-title: root.context-title;
     }
-    if root.draw-border: Rectangle {
+    if root.draw-border && !root.pad: Rectangle {
         width: parent.width; height: parent.height;
         border-width: 1px; border-color: Theme.window-border;
     }

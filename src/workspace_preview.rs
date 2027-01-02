@@ -21,7 +21,7 @@ use velo_slint::platform::windows::{
     window::NativeWindow,
     workspace::{self, Foreground, Invocation},
     workspace_actions::Resolver,
-    workspace_input::{Button, Event},
+    workspace_input::{Button, Event, Policy},
 };
 
 use crate::{AppWindow, WorkspaceWindow, measurement::Observer};
@@ -43,7 +43,12 @@ pub const DEFAULT_HOTKEY: Key = Key {
 thread_local! {
     // Slint's hook runs when this component asks for its adapter, before an
     // HWND exists or the backend reads the component's title.
+    static CREATING_EDITOR: Cell<bool> = const { Cell::new(false) };
     static CREATING_WINDOW: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn creating_editor() -> bool {
+    CREATING_EDITOR.get()
 }
 
 pub fn creating_window() -> bool {
@@ -101,6 +106,7 @@ pub struct Controller {
     window: RefCell<Option<WorkspaceWindow>>,
     state: RefCell<State>,
     native: Cell<Option<NativeWindow>>,
+    panel_frame: Cell<Option<workspace::PanelFrame>>,
     resolver: RefCell<Option<Resolver>>,
     preview: bool,
     observer: Option<Observer>,
@@ -126,6 +132,7 @@ impl Controller {
             window: RefCell::new(None),
             state: RefCell::default(),
             native: Cell::new(None),
+            panel_frame: Cell::new(None),
             resolver: RefCell::new(None),
             preview: preview.is_some(),
             observer,
@@ -169,6 +176,7 @@ impl Controller {
         launcher.on_workspace_saved(move |saved, message| {
             if let Some(controller) = weak.upgrade() {
                 controller.finish_settings(saved);
+                controller.panel_saved(saved, &message);
                 controller.editor_saved(saved);
                 if let Some(app) = controller.launcher.upgrade() {
                     app.set_workspace_notice(message);
@@ -215,12 +223,14 @@ impl Controller {
             }
             Err(error) => self.report_hotkey_error(&error),
         }
-        if let Some(button) = button {
+        let policy = config
+            .as_deref()
+            .map(Policy::from_config)
+            .unwrap_or_default();
+        if button.is_some() || policy.listens() {
             match Mouse::reserve(button, self.launcher.clone()) {
                 Ok(mouse) => {
-                    if let Some(config) = config {
-                        mouse.admission.set_excluded(config.excluded.clone());
-                    }
+                    mouse.admission.set_policy(policy);
                     mouse.admission.enabled.store(true, Ordering::Release);
                     self.bindings.borrow_mut().mouse = Some(mouse);
                     self.log("workspace_mouse_ready", &format!("button={button:?}"));
@@ -229,7 +239,7 @@ impl Controller {
                     self.log("workspace_mouse_error", &format!("error={error}"));
                     if let Some(launcher) = self.launcher.upgrade() {
                         launcher.set_workspace_notice(
-                            "工作台侧键不可用，请检查设置或使用备用快捷键".into(),
+                            "工作台鼠标触发不可用，请检查设置或使用备用快捷键".into(),
                         );
                     }
                 }
@@ -248,7 +258,9 @@ impl Controller {
     fn apply_bindings(&self, prepared: Prepared) {
         self.cancel_execution();
         let enabled = prepared.enabled;
-        self.hide("settings_changed", true);
+        if !enabled || !self.is_editing_panel() {
+            self.hide("settings_changed", true);
+        }
         let old = self.bindings.borrow_mut().commit(prepared);
         drop(old);
         self.suspend_input(self.launcher.upgrade().is_some_and(|app| {
@@ -261,6 +273,7 @@ impl Controller {
             self.editor.set_test_target(None);
             self.window.borrow_mut().take();
             self.native.set(None);
+            self.panel_frame.set(None);
             self.resolver.borrow_mut().take();
         }
     }
@@ -277,7 +290,7 @@ impl Controller {
             mouse
                 .admission
                 .suspended
-                .store(suspended, Ordering::Release);
+                .store(suspended || self.is_editing_panel(), Ordering::Release);
         }
         if suspended && self.dual.pending() {
             self.hide("launcher_modal", false);
@@ -344,7 +357,13 @@ impl Controller {
             && app.get_workspace_recording()
         {
             if let Some(keyboard) = &self.bindings.borrow().keyboard {
-                self.append_chord(&app, &keyboard.key.to_string());
+                self.append_chord(&keyboard.key.to_string());
+            }
+            return;
+        }
+        if self.is_editing_panel() {
+            if let Some(native) = self.native.get() {
+                native.activate();
             }
             return;
         }
@@ -372,7 +391,7 @@ impl Controller {
             .unwrap_or_default();
         for event in events {
             match event {
-                Event::Pressed(invocation) => self.dual_press(invocation),
+                Event::Pressed(trigger, invocation) => self.dual_press(trigger, invocation),
                 Event::Moved(sample) => self.dual_move(sample),
                 Event::Released(sample) => self.dual_release(sample),
                 Event::Cancelled(reason) => self.cancel_side_input(reason),
@@ -501,6 +520,8 @@ impl Controller {
         {
             workspace::disable_transitions(native);
             self.native.set(Some(native));
+            self.panel_frame
+                .set(Some(workspace::PanelFrame::capture(native)));
         }
         let scene = self.dual.scene.borrow().clone().ok_or("工作台视图不可用")?;
         let pad = scene.is_pad();
@@ -518,7 +539,11 @@ impl Controller {
             border.green(),
             border.blue(),
         ]));
-        geometry::apply_layout(native, scene.visible_layout(layout))?;
+        geometry::apply_layout(native, layout)?;
+        self.panel_frame
+            .get()
+            .ok_or("工作台窗口样式不可用")?
+            .apply(native, pad.then_some(layout.bounds))?;
         if Foreground::current() != trigger.foreground {
             self.hide("foreground_changed", false);
             return Ok(());
@@ -531,6 +556,7 @@ impl Controller {
         };
         view.show()?;
         if pad {
+            workspace::raise_wheel(native)?;
             if Foreground::current() != trigger.foreground {
                 self.hide("passive_activation_failed", false);
                 return Ok(());
@@ -557,9 +583,15 @@ impl Controller {
 
     fn connect_window(self: &Rc<Self>, view: &WorkspaceWindow) {
         let weak = Rc::downgrade(self);
+        view.on_edit_command(move |command, arg| {
+            if let Some(controller) = weak.upgrade() {
+                controller.pick_action(&command, arg);
+            }
+        });
+        let weak = Rc::downgrade(self);
         view.window().on_close_requested(move || {
             if let Some(controller) = weak.upgrade() {
-                controller.hide("close", true);
+                controller.dismiss_panel("close");
             }
             CloseRequestResponse::KeepWindowShown
         });
@@ -587,16 +619,24 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
+        let mut composing = false;
         view.window().on_winit_window_event(move |_, event| {
             let Some(controller) = weak.upgrade() else {
                 return EventResult::Propagate;
             };
             match event {
+                WindowEvent::Ime(slint::winit_030::winit::event::Ime::Preedit(text, _)) => {
+                    composing = !text.is_empty()
+                }
+                WindowEvent::Ime(_) | WindowEvent::Focused(true) => composing = false,
                 WindowEvent::KeyboardInput { event, .. }
-                    if event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                    if !composing
+                        && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
                         && event.state.is_pressed() =>
                 {
-                    controller.hide("escape", true);
+                    if !event.repeat {
+                        controller.dismiss_panel("escape");
+                    }
                     return EventResult::PreventDefault;
                 }
                 WindowEvent::Focused(false)
@@ -648,13 +688,14 @@ impl Controller {
             let Some(native) = controller.native.get() else {
                 return;
             };
-            if !native.active() {
+            if !native.active() && !controller.is_editing_panel() {
                 controller.hide("blur", false);
             }
         });
     }
 
     fn hide(&self, reason: &str, restore_focus: bool) {
+        self.reset_edit();
         self.dual.clear();
         let phase = self.state.borrow_mut().hide();
         if matches!(phase, Phase::Hidden) {

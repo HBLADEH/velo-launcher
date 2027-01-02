@@ -8,30 +8,32 @@ use velo_slint::core::service::WorkspaceUserRequest;
 use velo_slint::core::workspace::{
     actions::{Template, WorkspaceAction},
     config::AppKey,
-    directions::{self, Direction, Release},
+    directions::{self, Direction},
     dual::{DualConfig, Matrix},
     user_actions::UserAction,
 };
 use velo_slint::platform::windows::{
-    geometry::{self, Layout},
+    geometry::Layout,
     workspace::{self, Foreground, Invocation},
     workspace_actions::Application,
-    workspace_input::Sample,
+    workspace_input::{Sample, Trigger},
 };
 
 use crate::{WorkspaceTile, WorkspaceWindow};
 
 use super::{Controller, Phase};
 
-pub(super) const PANEL_HEIGHT: i32 = 348;
-const PANEL_MIN_WIDTH: i32 = 320;
-const PANEL_HUB: i32 = 172;
-const PAD_WIDTH: i32 = 278;
-const PAD_HEIGHT: i32 = 218;
+#[path = "quick.rs"]
+mod quick;
+
+pub(super) const PANEL_HEIGHT: i32 = 436;
+const PANEL_MIN_WIDTH: i32 = 368;
+const PANEL_HUB: i32 = 216;
 
 #[derive(Default)]
 pub(super) struct Dual {
     press: RefCell<Option<Press>>,
+    edit: RefCell<Option<quick::Draft>>,
     pub scene: RefCell<Option<Rc<Scene>>>,
 }
 
@@ -47,6 +49,7 @@ impl Dual {
 }
 
 struct Press {
+    kind: Trigger,
     trigger: Invocation,
     close_panel: bool,
     phase: directions::Phase,
@@ -54,17 +57,22 @@ struct Press {
 }
 
 impl Press {
-    fn motion(&self, sample: Sample) -> (std::time::Duration, f64, f64, f64) {
-        let anchor = self
-            .trigger
-            .anchor
-            .expect("sessions have a captured anchor");
-        let scale = 96.0 / f64::from(anchor.dpi());
-        (
+    fn phase_at(&self, sample: Sample) -> directions::Phase {
+        let Some(anchor) = self.trigger.anchor else {
+            return directions::Phase::Pending;
+        };
+        let d = directions::DIAMETER;
+        let Some(layout) = anchor.layout(d, d, d / 2) else {
+            return directions::Phase::Pending;
+        };
+        let bounds = layout.bounds;
+        let dx = f64::from(sample.point.0 - anchor.point.0);
+        let dy = f64::from(sample.point.1 - anchor.point.1);
+        directions::Phase::at(
             sample.at.saturating_duration_since(self.trigger.at),
-            sample.distance * scale,
-            (f64::from(sample.point.0) - f64::from(anchor.point.0)) * scale,
-            (f64::from(sample.point.1) - f64::from(anchor.point.1)) * scale,
+            dx.hypot(dy) * 96.0 / f64::from(anchor.dpi()),
+            f64::from(sample.point.0 - bounds.x) / f64::from(bounds.width),
+            f64::from(sample.point.1 - bounds.y) / f64::from(bounds.height),
         )
     }
 }
@@ -92,6 +100,7 @@ impl Target {
     }
 }
 
+#[derive(Clone)]
 enum Action {
     Builtin(WorkspaceAction),
     User(Box<UserAction>),
@@ -210,11 +219,11 @@ impl Scene {
         foreground: Target,
         phase: directions::Phase,
         ready: Instant,
-    ) -> Self {
-        let profile = dual.gestures(foreground.key());
-        let directions = profile.map_or(&dual.default_gestures, |profile| &profile.directions);
-        let template = profile.and_then(|profile| profile.template);
-        Self {
+    ) -> Option<Self> {
+        let profile = dual.active_gestures(foreground.key())?;
+        let directions = &profile.directions;
+        let template = profile.template;
+        Some(Self {
             view: View::Pad(Cell::new(phase)),
             slots: Direction::GRID
                 .into_iter()
@@ -228,29 +237,17 @@ impl Scene {
                     )
                 })
                 .collect(),
-            title: profile.map_or_else(|| "默认手势".into(), |profile| profile.name.clone()),
+            title: profile.name.clone(),
             glyph: template.map_or("apps", Template::glyph),
-            matched: profile.is_some(),
+            matched: true,
             target: foreground.clone(),
             foreground,
             ready,
-        }
+        })
     }
 
     pub fn is_pad(&self) -> bool {
         matches!(self.view, View::Pad(_))
-    }
-
-    pub fn center_only(&self) -> bool {
-        matches!(&self.view, View::Pad(phase) if phase.get() == directions::Phase::Center)
-    }
-
-    pub(super) fn visible_layout(&self, full: Layout) -> Layout {
-        if self.center_only() {
-            workspace::center_cell(full)
-        } else {
-            full
-        }
     }
 
     fn layout(&self, trigger: Invocation) -> Option<Layout> {
@@ -272,7 +269,11 @@ impl Scene {
                     PANEL_HUB,
                 )
             }
-            View::Pad(_) => (PAD_WIDTH, PAD_HEIGHT, PAD_HEIGHT / 2),
+            View::Pad(_) => (
+                directions::DIAMETER,
+                directions::DIAMETER,
+                directions::DIAMETER / 2,
+            ),
         }
     }
 
@@ -321,23 +322,16 @@ impl Scene {
         let directions::Phase::Selecting(direction) = phase.get() else {
             return None;
         };
-        let index = direction_index(direction);
+        let index = direction.grid_index();
         self.slots[index].tile.enabled.then_some(index)
     }
 
     fn update_pad(&self, window: &WorkspaceWindow) {
-        window.set_pad_expanded(!self.center_only());
         window.set_pad_selection(self.selected().map_or(-1, |index| index as i32));
     }
 
     pub fn report_shown(&self, controller: &Controller) {
-        let mode = if self.center_only() {
-            "center"
-        } else if self.is_pad() {
-            "pad"
-        } else {
-            "panel"
-        };
+        let mode = if self.is_pad() { "pad" } else { "panel" };
         controller.log(
             "workspace_dual_shown",
             &format!(
@@ -347,13 +341,6 @@ impl Scene {
             ),
         );
     }
-}
-
-fn direction_index(direction: Direction) -> usize {
-    Direction::GRID
-        .iter()
-        .position(|value| *value == direction)
-        .unwrap_or_default()
 }
 
 impl Controller {
@@ -371,32 +358,45 @@ impl Controller {
         }
     }
 
-    fn dual_scene(
-        &self,
-        trigger: Invocation,
-        phase: Option<directions::Phase>,
-        at: Instant,
-    ) -> Scene {
-        let config = self.committed_config().unwrap_or_default();
-        let dual = &config.dual;
-        let foreground = self.dual_target(trigger.foreground, trigger.focus);
-        if let Some(phase) = phase {
-            Scene::pad(dual, foreground, phase, at)
+    pub(super) fn open_dual_panel(self: &Rc<Self>, trigger: Invocation, at: Instant) {
+        // On a cold hotkey or very short side click, give the resolver one
+        // event-loop turn. Opening is cancellable, and never blocks the UI.
+        let unresolved = [trigger.hovered, trigger.foreground]
+            .into_iter()
+            .flatten()
+            .any(|window| {
+                window.external_application()
+                    && self.dual_target(Some(window), None).application.is_none()
+            });
+        if unresolved {
+            let generation = self.state.borrow_mut().begin();
+            let weak = Rc::downgrade(self);
+            Timer::single_shot(std::time::Duration::from_millis(24), move || {
+                if let Some(controller) = weak.upgrade()
+                    && controller.state.borrow().is_opening(generation)
+                {
+                    controller.present_panel(trigger, at);
+                }
+            });
         } else {
-            let focus = trigger
-                .focus
-                .filter(|_| trigger.hovered == trigger.foreground);
-            Scene::panel(
-                dual,
-                self.dual_target(trigger.hovered, focus),
-                foreground,
-                at,
-            )
+            self.present_panel(trigger, at);
         }
     }
 
-    pub(super) fn open_dual_panel(self: &Rc<Self>, trigger: Invocation, at: Instant) {
-        self.open_dual(trigger, self.dual_scene(trigger, None, at));
+    fn present_panel(self: &Rc<Self>, trigger: Invocation, at: Instant) {
+        let config = self.committed_config().unwrap_or_default();
+        let focus = trigger
+            .focus
+            .filter(|_| trigger.hovered == trigger.foreground);
+        self.open_dual(
+            trigger,
+            Scene::panel(
+                &config.dual,
+                self.dual_target(trigger.hovered, focus),
+                self.dual_target(trigger.foreground, trigger.focus),
+                at,
+            ),
+        );
     }
 
     fn open_dual(self: &Rc<Self>, trigger: Invocation, scene: Scene) {
@@ -416,7 +416,10 @@ impl Controller {
         }
     }
 
-    pub(super) fn dual_press(self: &Rc<Self>, mut trigger: Invocation) {
+    pub(super) fn dual_press(self: &Rc<Self>, kind: Trigger, mut trigger: Invocation) {
+        if self.is_editing_panel() {
+            return;
+        }
         let close_panel = matches!(self.state.borrow().phase, Phase::Shown(_));
         self.hide("side_retrigger", true);
         if close_panel {
@@ -431,6 +434,7 @@ impl Controller {
         let Some(anchor) = trigger.anchor else { return };
         self.request_context(trigger);
         self.dual.press.replace(Some(Press {
+            kind,
             trigger,
             close_panel,
             phase: directions::Phase::Pending,
@@ -440,7 +444,10 @@ impl Controller {
                 distance: 0.0,
             },
         }));
-        self.log("workspace_side_down", "");
+        self.log("workspace_mouse_down", &format!("trigger={kind:?}"));
+        if kind == Trigger::Panel {
+            return;
+        }
         let weak = Rc::downgrade(self);
         Timer::single_shot(
             directions::HOLD_AFTER.saturating_sub(trigger.at.elapsed()),
@@ -470,13 +477,15 @@ impl Controller {
         let (trigger, previous, phase) = {
             let mut press = self.dual.press.borrow_mut();
             let Some(press) = press.as_mut() else { return };
-            let (age, peak, x, y) = press.motion(sample);
+            if press.kind == Trigger::Panel {
+                return;
+            }
             press.latest = Sample {
                 at: sample.at.max(press.latest.at),
                 ..sample
             };
             let previous = press.phase;
-            press.phase = previous.advance(age, peak, x, y);
+            press.phase = press.phase_at(press.latest);
             (press.trigger, previous, press.phase)
         };
         if phase == directions::Phase::Pending || phase == previous {
@@ -488,7 +497,15 @@ impl Controller {
         }
         let scene = self.dual.scene.borrow().clone();
         let Some(scene) = scene else {
-            let scene = self.dual_scene(trigger, Some(phase), sample.at);
+            let foreground = self.dual_target(trigger.foreground, trigger.focus);
+            let Some(scene) = self
+                .committed_config()
+                .filter(|config| config.middle_gestures)
+                .and_then(|config| Scene::pad(&config.dual, foreground, phase, sample.at))
+            else {
+                self.hide("gesture_not_bound", false);
+                return;
+            };
             self.log(
                 "workspace_dual_selection",
                 &format!(
@@ -503,7 +520,6 @@ impl Controller {
         let View::Pad(current) = &scene.view else {
             return;
         };
-        let compact = scene.center_only();
         current.set(phase);
         if let Some(window) = self.window() {
             scene.update_pad(&window);
@@ -516,22 +532,6 @@ impl Controller {
                 sample.at.elapsed().as_micros()
             ),
         );
-        if compact != scene.center_only()
-            && self.state.borrow().visible_generation().is_some()
-            && let Some(native) = self.native.get()
-        {
-            let Some(full) = scene.layout(trigger) else {
-                self.hide("layout", false);
-                return;
-            };
-            if let Err(error) = geometry::apply_layout(native, scene.visible_layout(full)) {
-                self.hide("layout_error", false);
-                self.log(
-                    "workspace_error",
-                    &format!("operation=layout error={error}"),
-                );
-            }
-        }
     }
 
     pub(super) fn dual_release(self: &Rc<Self>, sample: Sample) {
@@ -543,33 +543,39 @@ impl Controller {
             self.hide("context_changed", false);
             return;
         }
-        let (age, peak, x, y) = press.motion(sample);
-        let result = press.phase.release(age, peak, x, y);
+        if press.kind == Trigger::Panel {
+            if !press.close_panel
+                && trigger
+                    .anchor
+                    .is_some_and(|a| sample.distance * 96.0 / f64::from(a.dpi()) < 20.0)
+            {
+                self.open_dual_panel(trigger, sample.at);
+            } else {
+                self.hide("panel_cancel", false);
+            }
+            return;
+        }
+        let result = press.phase.release(press.phase_at(sample));
         self.log(
-            "workspace_side_release",
+            "workspace_wheel_release",
             &format!(
                 "result={result:?} input_us={}",
                 sample.at.elapsed().as_micros()
             ),
         );
-        match result {
-            Release::Panel if !press.close_panel => self.open_dual_panel(trigger, sample.at),
-            Release::Direction(direction) => {
-                let scene = self.dual.scene.borrow().clone();
-                if press.phase == directions::Phase::Selecting(direction)
-                    && let Some(scene) = scene
-                    && let Some(action) = scene.slots[direction_index(direction)].action()
-                {
-                    self.dispatch_dual(action, &scene.target, false, sample.at);
-                } else {
-                    self.hide("empty_direction", false);
-                }
-            }
-            _ => self.hide("side_release_cancel", false),
+        let scene = self.dual.scene.borrow().clone();
+        if let Some(direction) = result
+            && matches!(self.state.borrow().phase, Phase::Pad)
+            && let Some(scene) = scene
+            && let Some(action) = scene.slots[direction.grid_index()].action()
+        {
+            self.dispatch_dual(action, &scene.target, false, sample.at);
+        } else {
+            self.hide("wheel_cancel", false);
         }
     }
 
-    pub(super) fn dual_activate(&self, index: i32) {
+    pub(super) fn dual_activate(self: &Rc<Self>, index: i32) {
         if !matches!(self.state.borrow().phase, Phase::Shown(_))
             || !self.native.get().is_some_and(|native| native.active())
         {
@@ -581,6 +587,10 @@ impl Controller {
         let View::Panel { global, .. } = &scene.view else {
             return;
         };
+        if self.is_editing_panel() || index == -6 {
+            self.edit_panel(&scene, index);
+            return;
+        }
         match index {
             -1 => self.dispatch_dual(
                 &Action::Builtin(WorkspaceAction::Launcher),
@@ -588,7 +598,7 @@ impl Controller {
                 true,
                 Instant::now(),
             ),
-            -4..=-2 => self.open_dual_settings(index, &scene),
+            -4 | -3 => self.open_dual_settings(index, &scene),
             -5 => self.hide("panel_close", true),
             0..=9 => {
                 if let Some(action) = global.get(index as usize).and_then(Slot::action) {
@@ -608,7 +618,7 @@ impl Controller {
         }
     }
 
-    fn dispatch_dual(&self, action: &Action, target: &Target, panel: bool, at: Instant) {
+    fn dispatch_dual(self: &Rc<Self>, action: &Action, target: &Target, panel: bool, at: Instant) {
         let Some(app) = self.launcher.upgrade() else {
             return;
         };
@@ -630,16 +640,41 @@ impl Controller {
             Action::Builtin(action) => action.template().is_some(),
             Action::User(action) => action.action.requires_target(),
         };
-        if needs_target
-            && !verified.as_ref().is_some_and(|(window, _)| {
-                if panel {
-                    self.native
-                        .get()
-                        .is_some_and(|native| window.restore(native))
-                } else {
-                    Foreground::current() == Some(*window)
+        // Cross-thread foreground handoff can finish after SetForegroundWindow
+        // returns. Never send input until the original window is active again.
+        if panel
+            && needs_target
+            && let Some((window, _)) = &verified
+            && let Some(native) = self.native.get()
+            && window.request_restore(native)
+        {
+            self.hide("return_to_target", false);
+            let generation = self.state.borrow().generation;
+            let weak = Rc::downgrade(self);
+            let target = target.clone();
+            let action = action.clone();
+            Timer::single_shot(std::time::Duration::from_millis(40), move || {
+                let Some(controller) = weak.upgrade() else {
+                    return;
+                };
+                if controller.state.borrow().generation == generation
+                    && matches!(controller.state.borrow().phase, Phase::Hidden)
+                    && !controller.dual.pending()
+                    && controller.pending.borrow().is_none()
+                    && controller
+                        .editor_window()
+                        .is_none_or(|view| !view.get_native_dialog_active())
+                {
+                    controller.dispatch_dual(&action, &target, false, at);
                 }
-            })
+            });
+            return;
+        }
+        if needs_target
+            && (panel
+                || !verified
+                    .as_ref()
+                    .is_some_and(|(window, _)| Foreground::current() == Some(*window)))
         {
             self.hide("target_invalid", panel);
             app.set_workspace_notice("无法切回动作所属的应用，已取消工作台动作".into());
@@ -711,24 +746,34 @@ impl Controller {
         submitted
     }
 
-    fn open_dual_settings(&self, index: i32, scene: &Scene) {
-        if let Some(app) = self.launcher.upgrade() {
-            let (section, key) = match index {
-                -4 => (super::editor::GESTURE, scene.foreground.key()),
-                -3 => (super::editor::PANEL, scene.target.key()),
-                _ => (super::editor::PANEL, None),
+    fn open_dual_settings(self: &Rc<Self>, index: i32, scene: &Scene) {
+        self.hide("dual_edit", false);
+        if self.editor_window().is_some() {
+            self.show_editor();
+            return;
+        }
+        if let Some(app) = self.show_editor() {
+            let gesture = index == -4;
+            let target = if gesture {
+                &scene.foreground
+            } else {
+                &scene.target
             };
-            self.editor_at(&app, section, key, index == -3);
+            // The first hotkey may have opened the panel before the background
+            // application lookup finished. Re-read its result for the editor.
+            let resolved = self.dual_target(target.window, target.focus);
+            let key = resolved.key().or_else(|| target.key());
+            let section = if gesture {
+                super::editor::GESTURE
+            } else {
+                super::editor::PANEL
+            };
+            self.editor_at(&app, section, key);
             self.editor.set_test_target(
                 scene
                     .foreground
                     .verified()
                     .map(|(window, app)| (window, app, scene.foreground.focus)),
-            );
-            self.hide("dual_edit", false);
-            app.invoke_show_workspace_editor(true);
-            app.invoke_desktop_event(
-                velo_slint::platform::windows::desktop::Event::Settings as i32,
             );
         }
     }

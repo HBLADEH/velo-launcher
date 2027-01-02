@@ -18,6 +18,13 @@ pub enum WorkspaceAction {
     EdgeNewTab,
     EdgeAddress,
     EdgeBookmarks,
+    BrowserFind,
+    BrowserClose,
+    BrowserReopen,
+    BrowserDownloads,
+    BrowserHistory,
+    BrowserNext,
+    BrowserPrevious,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,11 +38,26 @@ pub enum Template {
 impl Template {
     pub const ALL: [Self; 3] = [Self::Explorer, Self::Code, Self::Edge];
 
+    // Only suggest a template. Admission still requires a saved, exact AppKey.
+    pub fn suggest(key: &super::config::AppKey) -> Option<Self> {
+        let super::config::AppKey::Executable(path) = key else {
+            return None;
+        };
+        match std::path::Path::new(path).file_name()?.to_str()? {
+            "msedge.exe" | "chrome.exe" | "firefox.exe" | "brave.exe" | "vivaldi.exe" => {
+                Some(Self::Edge)
+            }
+            "code.exe" => Some(Self::Code),
+            "explorer.exe" => Some(Self::Explorer),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Explorer => "文件资源管理器",
             Self::Code => "VS Code",
-            Self::Edge => "Microsoft Edge",
+            Self::Edge => "浏览器",
         }
     }
 
@@ -49,7 +71,7 @@ impl Template {
 }
 
 impl WorkspaceAction {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 22] = [
         Self::Launcher,
         Self::Explorer,
         Self::Calculator,
@@ -65,6 +87,13 @@ impl WorkspaceAction {
         Self::EdgeNewTab,
         Self::EdgeAddress,
         Self::EdgeBookmarks,
+        Self::BrowserFind,
+        Self::BrowserClose,
+        Self::BrowserReopen,
+        Self::BrowserDownloads,
+        Self::BrowserHistory,
+        Self::BrowserNext,
+        Self::BrowserPrevious,
     ];
 
     pub fn label(self) -> &'static str {
@@ -83,6 +112,13 @@ impl WorkspaceAction {
             Self::CodeFind => "查找",
             Self::EdgeNewTab => "新标签",
             Self::EdgeAddress => "地址栏",
+            Self::BrowserPrevious => "上一标签",
+            Self::BrowserNext => "下一标签",
+            Self::BrowserHistory => "历史记录",
+            Self::BrowserDownloads => "下载内容",
+            Self::BrowserReopen => "恢复标签",
+            Self::BrowserClose => "关闭标签",
+            Self::BrowserFind => "页内查找",
             Self::EdgeBookmarks => "书签",
         }
     }
@@ -103,6 +139,13 @@ impl WorkspaceAction {
             Self::CodeFind => "code-find",
             Self::EdgeNewTab => "edge-new-tab",
             Self::EdgeAddress => "edge-address",
+            Self::BrowserPrevious => "browser-previous",
+            Self::BrowserNext => "browser-next",
+            Self::BrowserHistory => "browser-history",
+            Self::BrowserDownloads => "browser-downloads",
+            Self::BrowserReopen => "browser-reopen",
+            Self::BrowserClose => "browser-close",
+            Self::BrowserFind => "browser-find",
             Self::EdgeBookmarks => "edge-bookmarks",
         }
     }
@@ -115,11 +158,19 @@ impl WorkspaceAction {
             Self::Documents => "document",
             Self::Pictures => "image",
             Self::Calculator => "calculator",
-            Self::TaskManager | Self::EdgeNewTab => "apps",
+            Self::TaskManager => "apps",
+            Self::EdgeNewTab => "plus",
             Self::ControlPanel => "settings",
             Self::ThisPc => "monitor",
             Self::CodeTerminal => "terminal",
             Self::CodeCommands => "code",
+            Self::BrowserPrevious => "back",
+            Self::BrowserNext => "next",
+            Self::BrowserHistory => "history",
+            Self::BrowserDownloads => "download",
+            Self::BrowserReopen => "refresh",
+            Self::BrowserClose => "close",
+            Self::BrowserFind => "search",
             Self::EdgeBookmarks => "star",
         }
     }
@@ -137,7 +188,16 @@ impl WorkspaceAction {
     pub fn template(self) -> Option<Template> {
         match self {
             Self::CodeTerminal | Self::CodeCommands | Self::CodeFind => Some(Template::Code),
-            Self::EdgeNewTab | Self::EdgeAddress | Self::EdgeBookmarks => Some(Template::Edge),
+            Self::EdgeNewTab
+            | Self::EdgeAddress
+            | Self::BrowserPrevious
+            | Self::BrowserNext
+            | Self::BrowserHistory
+            | Self::BrowserDownloads
+            | Self::BrowserReopen
+            | Self::BrowserClose
+            | Self::BrowserFind
+            | Self::EdgeBookmarks => Some(Template::Edge),
             _ => None,
         }
     }

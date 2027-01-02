@@ -13,7 +13,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::winit_030::winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{ComponentHandle, GraphicsAPI, RenderingState};
@@ -264,6 +264,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .with_skip_taskbar(true)
                     .with_decorations(false);
             }
+            if workspace_preview::creating_editor() {
+                return attributes
+                    .with_class_name("VeloSlintWorkspaceEditorWindow")
+                    .with_resizable(true);
+            }
             if workspace_preview::creating_window() {
                 return attributes
                     .with_active(false)
@@ -380,7 +385,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let event_measurement = measurement.clone();
     let event_lifecycle = lifecycle.clone();
     let event_imports = imports.clone();
-    let event_workspace = workspace.as_ref().map(Rc::downgrade);
     app.window().on_winit_window_event(move |_, event| {
         if let Some(app) = weak_app.upgrade() {
             prepare_native_window(&app, &event_probe, &event_measurement);
@@ -436,23 +440,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 ..
             } if event.state.is_pressed() => {
                 measurement::event(&event_measurement, "native_key_down", "");
-                if let Some(app) = weak_app.upgrade()
-                    && let Some(workspace) =
-                        event_workspace.as_ref().and_then(std::rc::Weak::upgrade)
-                    && workspace.record_action_key(&app, event, modifiers)
-                {
-                    return EventResult::PreventDefault;
-                }
                 if event_lifecycle
                     .as_ref()
                     .is_some_and(|controller| controller.record_key(event))
-                {
-                    return EventResult::PreventDefault;
-                }
-                if modifiers == ModifiersState::CONTROL
-                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyS)
-                    && let Some(app) = weak_app.upgrade()
-                    && app.invoke_workspace_save_shortcut(event.repeat)
                 {
                     return EventResult::PreventDefault;
                 }
@@ -506,13 +496,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if let Some(app) = weak_app.upgrade() {
                     if !focused {
                         number_shortcuts.invalidate(&app);
-                    }
-                    if !focused
-                        && app.get_workspace_recording()
-                        && let Some(workspace) =
-                            event_workspace.as_ref().and_then(std::rc::Weak::upgrade)
-                    {
-                        workspace.stop_action_recording(&app);
                     }
                     app.set_native_focused(*focused);
                     if !focused && event_lifecycle.is_some() {
@@ -685,6 +668,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 &identity.data_dir,
                 pages_restart_test,
                 pages_measure_resources,
+                workspace.as_ref().map(Rc::downgrade).unwrap_or_default(),
             )
         })
         .transpose()?;

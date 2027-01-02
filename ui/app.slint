@@ -16,8 +16,7 @@ import { SearchAliasEditor } from "search-alias-editor.slint";
 export { Confirmation } from "confirmation.slint";
 export { ContextMenuEntry, ContextMenuWindow } from "context-menu.slint";
 import { ControlBounds, LicenseEntry, SettingsLayoutMetrics, SettingsPanel, SettingsDraft } from "settings.slint";
-import { WorkspaceEditorState } from "workspace-settings.slint";
-export { WorkspaceActionDraft, WorkspaceDraft, WorkspaceChoice, WorkspaceEditorState } from "workspace-settings.slint";
+export { WorkspaceActionDraft, WorkspaceDraft, WorkspaceChoice, WorkspaceEditorState, WorkspaceEditorWindow } from "workspace-settings.slint";
 export { SettingsDraft, ControlBounds, LicenseEntry } from "settings.slint";
 export { LauncherItem, PreviewEntry, Theme } from "components.slint";
 
@@ -147,7 +146,9 @@ export component AppWindow inherits Window {
     private property <SettingsDraft> initial-settings-draft;
     private property <string> initial-hotkey-draft;
     in property <bool> workspace-enabled;
-    out property <bool> workspace-editor-open: false;
+    callback show-workspace-editor(bool);
+    callback workspace-feedback(string);
+    changed workspace-notice => { root.workspace-feedback(root.workspace-notice); }
     in property <int> workspace-action-ticket;
     in property <bool> workspace-recording;
     callback workspace-recorded-chord(string);
@@ -254,7 +255,6 @@ export component AppWindow inherits Window {
     in-out property <length> settings-scroll-y;
     private property <[ControlBounds]> settings-bounds: [];
     private property <int> settings-focus-request: 0;
-    private property <int> settings-save-request: 0;
     // Keep the editing state while the launcher is hidden and paint the close fade.
     out property <bool> settings-panel-mounted: root.business-enabled
         && (root.appearance-open || settings-transition.visible);
@@ -410,14 +410,6 @@ export component AppWindow inherits Window {
     public function settings-geometry() -> [ControlBounds] { return root.settings-bounds; }
     public function show-licenses(open: bool) { root.licenses-expanded = open; }
     function request-settings-focus() { root.settings-focus-request += 1; }
-    public function workspace-save-shortcut(repeat: bool) -> bool {
-        if !root.presented || !root.appearance-open || !root.workspace-editor-open
-            || root.native-dialog-active || root.native-composing || root.has-preedit {
-            return false;
-        }
-        if !repeat { root.settings-save-request += 1; }
-        return true;
-    }
     public function show-appearance(open: bool) {
         if open && (root.alias-open || root.picking-members || root.group-can-return-to-picking) { return; }
         if open != root.appearance-open {
@@ -440,24 +432,10 @@ export component AppWindow inherits Window {
         root.settings-scroll-y = 0px;
         root.show-appearance(true);
     }
-    public function show-workspace-editor(open: bool) {
-        if open && (root.alias-open || root.picking-members || root.group-can-return-to-picking) { return; }
-        if open {
-            if !root.appearance-open { root.show-appearance(true); }
-            root.settings-tab = 7;
-            root.workspace-editor-open = true;
-            WorkspaceEditorState.open();
-        } else if root.workspace-editor-open {
-            root.workspace-editor-open = false;
-            WorkspaceEditorState.close();
-        }
-        root.request-settings-focus();
-    }
     public function go-back-settings() {
-        if root.management-busy || WorkspaceEditorState.busy { return; }
+        if root.management-busy { return; }
         if root.layout-editing { root.layout-editor-open = false; }
         else if root.privacy-open { root.privacy-open = false; }
-        else if root.workspace-editor-open { root.show-workspace-editor(false); }
         else { root.show-appearance(false); }
     }
     public function show-import(open: bool) {
@@ -543,10 +521,6 @@ export component AppWindow inherits Window {
         if !root.appearance-open {
             root.layout-editor-open = false;
             root.hotkey-record(false);
-            if root.workspace-editor-open {
-                root.workspace-editor-open = false;
-                WorkspaceEditorState.close();
-            }
         }
         root.layout-changed(); root.icon-viewport-changed();
     }
@@ -927,16 +901,15 @@ export component AppWindow inherits Window {
             layout-editing <=> root.layout-editor-open;
             licenses-expanded <=> root.licenses-expanded;
             focus-request: root.settings-focus-request;
-            save-workspace-request: root.settings-save-request;
             telemetry-hint: root.telemetry-hint; telemetry-endpoint: root.telemetry-endpoint;
             telemetry-json: root.telemetry-json; telemetry-sent-today: root.telemetry-sent-today;
             privacy-open <=> root.privacy-open;
             telemetry-open <=> root.telemetry-expanded;
             telemetry-requested => { root.telemetry-requested(); }
             hotkey-keys: root.hotkey-parts(root.hotkey-draft); hotkey-error: root.hotkey-error; recording: root.hotkey-recording;
-            workspace-editing: root.workspace-editor-open; workspace-enabled: root.workspace-enabled;
+            workspace-enabled: root.workspace-enabled;
             dirty: root.settings-draft != root.initial-settings-draft || root.hotkey-draft != root.initial-hotkey-draft;
-            busy: root.management-busy; notice: root.settings-notice; workspace-notice: root.workspace-notice;
+            busy: root.management-busy; notice: root.settings-notice;
             backup-path: root.backup-path; count: root.item-count;
             portable-distribution: root.portable-distribution;
             scoop-update-command: root.scoop-update-command;

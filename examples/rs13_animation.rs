@@ -66,6 +66,7 @@ fn click(app: &AppWindow, x: f32, y: f32) {
 
 #[derive(Default)]
 struct Actions {
+    editor: Cell<bool>,
     save: Cell<u32>,
     browse: Cell<u32>,
     refresh: Cell<u32>,
@@ -143,16 +144,9 @@ fn trigger(app: &AppWindow, clip: &str, actions: &Actions) -> Result<(), &'stati
         }
         "workspace-editor-enter" => {
             click(app, app.get_viewport_width() - 100.0, 205.0);
-            if !app.get_workspace_editor_open() {
+            if !actions.editor.get() {
                 return Err("workspace overview did not open the editor");
             }
-            let editor = app.global::<WorkspaceEditorState>();
-            editor.set_section(0);
-            editor.set_draft(WorkspaceDraft {
-                hotkey: velo_slint::core::workspace::config::DEFAULT_HOTKEY.into(),
-                ..Default::default()
-            });
-            editor.set_draft_open(true);
         }
         "custom-enter" => {
             app.invoke_show_import(true);
@@ -207,6 +201,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .select()?;
     let app = AppWindow::new()?;
     let actions = Rc::new(Actions::default());
+    let editor = WorkspaceEditorWindow::new()?;
+    fixture::prepare_editor(&editor, "workspace-triggers", false);
+    let requested = actions.clone();
+    app.on_show_workspace_editor(move |open| requested.editor.set(open));
     let save = actions.clone();
     app.on_settings_save(move || save.save.set(save.save.get() + 1));
     let browse = actions.clone();
@@ -266,6 +264,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let clip = CLIPS[index];
             let result = (|| -> Result<(), String> {
                 if tick == 0 {
+                    if actions.editor.replace(false) {
+                        editor.hide().map_err(|e| e.to_string())?;
+                    }
                     setup(&app, clip);
                 }
                 if tick == 1 {
@@ -274,12 +275,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if tick == SETTLE {
                     clock.set(Instant::now());
                     trigger(&app, clip, &actions)?;
+                    if actions.editor.get() {
+                        editor.show().map_err(|e| e.to_string())?;
+                    }
                 }
                 if tick >= SETTLE {
                     let elapsed_us = clock.get().elapsed().as_micros();
                     let snapshot = Instant::now();
-                    let pixels = app
-                        .window()
+                    let window = if actions.editor.get() {
+                        editor.window()
+                    } else {
+                        app.window()
+                    };
+                    let pixels = window
                         .take_snapshot()
                         .map_err(|_| "animation snapshot failed")?;
                     let snapshot_us = snapshot.elapsed().as_micros();
@@ -297,7 +305,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         name,
                         elapsed_us,
                         snapshot_us,
-                        active_animations: app.window().has_active_animations(),
+                        active_animations: window.has_active_animations(),
                         width: pixels.width(),
                         height: pixels.height(),
                     });

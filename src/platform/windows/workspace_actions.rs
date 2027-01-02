@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VkKeyScanExW,
+    KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RWIN, VK_SHIFT,
+    VkKeyScanExW,
 };
 
 use crate::core::workspace::{
@@ -204,6 +205,13 @@ pub fn shortcut(
     let (shift, key) = match action {
         CodeCommands => (true, b'P'.into()),
         CodeFind => (false, b'F'.into()),
+        BrowserPrevious => (false, VK_PRIOR),
+        BrowserNext => (false, VK_NEXT),
+        BrowserHistory => (false, b'H'.into()),
+        BrowserDownloads => (false, b'J'.into()),
+        BrowserReopen => (true, b'T'.into()),
+        BrowserClose => (false, b'W'.into()),
+        BrowserFind => (false, b'F'.into()),
         EdgeNewTab => (false, b'T'.into()),
         EdgeAddress => (false, b'L'.into()),
         EdgeBookmarks => (true, b'O'.into()),

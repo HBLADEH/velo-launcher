@@ -19,11 +19,15 @@ use velo_slint::platform::windows::{
 };
 
 use crate::{
-    AppWindow, WorkspaceActionDraft, WorkspaceChoice, WorkspaceDraft, WorkspaceEditorState,
+    AppWindow, WorkspaceActionDraft, WorkspaceChoice, WorkspaceEditorState, WorkspaceEditorWindow,
     WorkspaceTile,
 };
 
-use super::{Controller, native_window_from_app};
+use super::{Controller, native_window};
+use slint::winit_030::{
+    EventResult, WinitWindowAccessor,
+    winit::event::{Ime, WindowEvent},
+};
 
 const GENERAL: i32 = 0;
 pub(super) const PANEL: i32 = 1;
@@ -34,6 +38,7 @@ type TestTarget = (Foreground, Application, Option<Foreground>);
 
 #[derive(Default)]
 pub(super) struct Editor {
+    window: RefCell<Option<WorkspaceEditorWindow>>,
     draft: RefCell<Option<WorkspaceConfig>>,
     updating: Cell<bool>,
     position: Cell<(i32, i32)>,
@@ -52,20 +57,155 @@ impl Editor {
 }
 
 impl Controller {
+    pub fn editor_window(&self) -> Option<WorkspaceEditorWindow> {
+        self.editor
+            .window
+            .borrow()
+            .as_ref()
+            .map(ComponentHandle::clone_strong)
+    }
+
     pub(super) fn connect_editor(self: &Rc<Self>, app: &AppWindow) {
-        let model = app.global::<WorkspaceEditorState>();
         let weak = Rc::downgrade(self);
-        model.on_open(move || {
-            if let Some(controller) = weak.upgrade()
-                && let Some(app) = controller.launcher.upgrade()
-            {
-                controller.open_editor(&app);
+        app.on_show_workspace_editor(move |open| {
+            let Some(controller) = weak.upgrade() else {
+                return;
+            };
+            if open {
+                controller.show_editor();
+            } else if let Some(window) = controller.editor_window() {
+                controller.close_editor(&window);
             }
         });
         let weak = Rc::downgrade(self);
+        app.on_workspace_feedback(move |notice| {
+            if let Some(window) = weak
+                .upgrade()
+                .and_then(|controller| controller.editor_window())
+            {
+                window.set_workspace_notice(notice);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        app.on_workspace_recorded_chord(move |chord| {
+            if let Some(controller) = weak.upgrade() {
+                controller.append_chord(&chord);
+            }
+        });
+    }
+
+    pub(super) fn show_editor(self: &Rc<Self>) -> Option<WorkspaceEditorWindow> {
+        if let Some(view) = self.editor_window() {
+            view.window().with_winit_window(|window| {
+                window.set_minimized(false);
+                window.focus_window();
+            });
+            return Some(view);
+        }
+        let launcher = self.launcher.upgrade()?;
+        if self.is_editing_panel() {
+            launcher.set_workspace_notice("请先在工作台保存并锁定，或取消编辑".into());
+            if let Some(view) = self.window() {
+                view.window().with_winit_window(|w| w.focus_window());
+            }
+            return None;
+        }
+        if launcher.get_native_dialog_active() || self.pending.borrow().is_some() {
+            return None;
+        }
+        let view = super::CREATING_EDITOR.with(|flag| {
+            flag.set(true);
+            let view = WorkspaceEditorWindow::new().inspect(|view| {
+                let _ = view.window();
+            });
+            flag.set(false);
+            view
+        });
+        let Ok(view) = view else {
+            launcher.set_workspace_notice("无法创建工作台配置窗口".into());
+            return None;
+        };
+        view.global::<crate::Theme>()
+            .set_dark(launcher.get_dark_theme());
+        view.global::<crate::Theme>()
+            .set_reduce_motion(launcher.get_reduce_motion());
+        view.global::<crate::Theme>().set_presented(true);
+        self.editor.window.replace(Some(view.clone_strong()));
+        self.bind_editor(&view);
+        self.load_editor(&view, true);
+        if let Err(error) = view.show() {
+            self.close_editor(&view);
+            self.log(
+                "workspace_error",
+                &format!("operation=show_editor error={error}"),
+            );
+            launcher.set_workspace_notice("工作台配置窗口打开失败，请重试".into());
+            return None;
+        }
+        Some(view)
+    }
+
+    fn bind_editor(self: &Rc<Self>, app: &WorkspaceEditorWindow) {
+        let weak = Rc::downgrade(self);
+        app.window().on_close_requested(move || {
+            if let Some(controller) = weak.upgrade()
+                && let Some(window) = controller.editor_window()
+            {
+                controller.close_editor(&window);
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        let weak = Rc::downgrade(self);
+        let mut modifiers = ModifiersState::empty();
+        let mut composing = false;
+        app.window().on_winit_window_event(move |_, event| {
+            let Some(controller) = weak.upgrade() else {
+                return EventResult::Propagate;
+            };
+            let Some(view) = controller.editor_window() else {
+                return EventResult::Propagate;
+            };
+            match event {
+                WindowEvent::ModifiersChanged(state) => modifiers = state.state(),
+                WindowEvent::Ime(Ime::Preedit(text, _)) => composing = !text.is_empty(),
+                WindowEvent::Ime(Ime::Disabled | Ime::Commit(_)) => composing = false,
+                WindowEvent::Focused(false) => {
+                    modifiers = ModifiersState::empty();
+                    composing = false;
+                    controller.stop_action_recording(&view);
+                }
+                WindowEvent::KeyboardInput {
+                    event,
+                    is_synthetic: false,
+                    ..
+                } if !composing && event.state.is_pressed() && !view.get_native_dialog_active() => {
+                    if controller.record_action_key(&view, event, modifiers) {
+                        return EventResult::PreventDefault;
+                    }
+                    if event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
+                        if !event.repeat {
+                            controller.close_editor(&view);
+                        }
+                        return EventResult::PreventDefault;
+                    }
+                    if modifiers == ModifiersState::CONTROL
+                        && event.physical_key == PhysicalKey::Code(KeyCode::KeyS)
+                    {
+                        if !event.repeat {
+                            controller.save_editor(&view);
+                        }
+                        return EventResult::PreventDefault;
+                    }
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
+        let model = app.global::<WorkspaceEditorState>();
+        let weak = Rc::downgrade(self);
         model.on_close(move || {
             if let Some(controller) = weak.upgrade()
-                && let Some(app) = controller.launcher.upgrade()
+                && let Some(app) = controller.editor_window()
             {
                 controller.close_editor(&app);
             }
@@ -73,7 +213,7 @@ impl Controller {
         let weak = Rc::downgrade(self);
         model.on_save(move || {
             if let Some(controller) = weak.upgrade()
-                && let Some(app) = controller.launcher.upgrade()
+                && let Some(app) = controller.editor_window()
             {
                 controller.save_editor(&app);
             }
@@ -81,17 +221,9 @@ impl Controller {
         let weak = Rc::downgrade(self);
         model.on_identity_changed(move || {
             if let Some(controller) = weak.upgrade()
-                && let Some(app) = controller.launcher.upgrade()
+                && let Some(app) = controller.editor_window()
             {
                 controller.refresh_exclusion(&app);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        app.on_workspace_recorded_chord(move |chord| {
-            if let Some(controller) = weak.upgrade()
-                && let Some(app) = controller.launcher.upgrade()
-            {
-                controller.append_chord(&app, &chord);
             }
         });
         let weak = Rc::downgrade(self);
@@ -107,25 +239,37 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
+        model.on_select_direction(move |x, y| {
+            if let Some(view) = weak
+                .upgrade()
+                .and_then(|controller| controller.editor_window())
+                && let Some(direction) = Direction::hit(x.into(), y.into())
+            {
+                view.global::<WorkspaceEditorState>()
+                    .set_selected(direction.grid_index() as i32);
+            }
+        });
+        let weak = Rc::downgrade(self);
         model.on_drop_action(move |id, x, y| {
             if let Some(controller) = weak.upgrade()
-                && let Some(app) = controller.launcher.upgrade()
+                && let Some(app) = controller.editor_window()
             {
                 let model = app.global::<WorkspaceEditorState>();
-                let section = model.get_section();
-                let columns = if section == PANEL {
-                    model.get_columns() + 3
-                } else {
-                    3
-                };
-                if !(0.0..1.0).contains(&x) || y < 0.0 || y % 60.0 >= 54.0 {
-                    return;
-                }
-                let cell = (y / 60.0) as i32 * columns + (x * columns as f32) as i32;
-                let slot = match (section, cell) {
-                    (PANEL, value) if value < columns * 2 => value,
-                    (GESTURE, 0..=3) => cell,
-                    (GESTURE, 5..=8) => cell - 1,
+                let slot = match model.get_section() {
+                    PANEL
+                        if (0.0..1.0).contains(&x)
+                            && (0.0..1.0).contains(&y)
+                            && y * 118.0 % 60.0 < 54.0 =>
+                    {
+                        let columns = model.get_columns() + 3;
+                        (y * 118.0 / 60.0) as i32 * columns + (x * columns as f32) as i32
+                    }
+                    GESTURE => {
+                        let Some(direction) = Direction::hit(x.into(), y.into()) else {
+                            return;
+                        };
+                        direction.grid_index() as i32
+                    }
                     _ => return,
                 };
                 model.set_selected(slot);
@@ -134,41 +278,43 @@ impl Controller {
         });
     }
 
-    fn open_editor(&self, app: &AppWindow) {
-        if self.editor.draft.borrow().is_none() {
-            self.load_editor(app, true);
+    pub(super) fn editable_config(&self) -> Option<WorkspaceConfig> {
+        let mut config = (*self.committed_config()?).clone();
+        if self.preview {
+            let bindings = self.bindings.borrow();
+            config.enabled |= bindings.keyboard.is_some() || bindings.mouse.is_some();
+            if let Some(keyboard) = &bindings.keyboard {
+                config.hotkey = keyboard.key.to_string();
+            }
+            config.mouse = bindings
+                .mouse
+                .as_ref()
+                .and_then(|mouse| mouse.button)
+                .map(|button| match button {
+                    super::Button::XButton1 => MouseButton::XButton1,
+                    super::Button::XButton2 => MouseButton::XButton2,
+                });
         }
+        Some(config)
     }
 
-    fn load_editor(&self, app: &AppWindow, first_open: bool) {
+    fn load_editor(&self, app: &WorkspaceEditorWindow, first_open: bool) {
         let model = app.global::<WorkspaceEditorState>();
-        let Some(config) = self.committed_config() else {
+        let Some(config) = self.editable_config() else {
             model.set_draft_open(false);
             app.set_workspace_notice("工作台配置不可读，原文件已保留".into());
             return;
         };
         let mut fields = model.get_draft();
         fields.enabled = config.enabled;
+        fields.middle_gestures = config.middle_gestures;
         fields.hotkey = config.hotkey.as_str().into();
         fields.mouse = match config.mouse {
             None => 0,
             Some(MouseButton::XButton2) => 1,
             Some(MouseButton::XButton1) => 2,
         };
-        if self.preview {
-            let bindings = self.bindings.borrow();
-            fields.enabled |= bindings.keyboard.is_some() || bindings.mouse.is_some();
-            if let Some(keyboard) = &bindings.keyboard {
-                fields.hotkey = keyboard.key.to_string().into();
-            }
-            if let Some(mouse) = &bindings.mouse {
-                fields.mouse = match mouse.button {
-                    super::Button::XButton1 => 2,
-                    super::Button::XButton2 => 1,
-                };
-            }
-        }
-        self.editor.draft.replace(Some((*config).clone()));
+        self.editor.draft.replace(Some(config));
         self.editor.updating.set(true);
         if first_open {
             model.set_section(GENERAL);
@@ -188,7 +334,7 @@ impl Controller {
         }
     }
 
-    fn save_editor(&self, app: &AppWindow) {
+    fn save_editor(&self, app: &WorkspaceEditorWindow) {
         let model = app.global::<WorkspaceEditorState>();
         if model.get_busy() || model.get_recording() || !self.apply_action_form(app) {
             return;
@@ -199,6 +345,7 @@ impl Controller {
         let fields = model.get_draft();
         config.enabled = fields.enabled;
         config.hotkey = fields.hotkey.to_string();
+        config.middle_gestures = fields.middle_gestures;
         config.mouse = match fields.mouse {
             1 => Some(MouseButton::XButton2),
             2 => Some(MouseButton::XButton1),
@@ -216,7 +363,7 @@ impl Controller {
 
     pub(super) fn editor_saved(&self, saved: bool) {
         self.log("workspace_settings_finished", &format!("saved={saved}"));
-        if let Some(app) = self.launcher.upgrade() {
+        if let Some(app) = self.editor_window() {
             app.global::<WorkspaceEditorState>().set_busy(false);
             if saved && self.editor.draft.borrow().is_some() {
                 self.load_editor(&app, false);
@@ -224,7 +371,7 @@ impl Controller {
         }
     }
 
-    fn refresh_exclusion(&self, app: &AppWindow) {
+    fn refresh_exclusion(&self, app: &WorkspaceEditorWindow) {
         let model = app.global::<WorkspaceEditorState>();
         let key = app_key(&model.get_draft().application);
         model.set_excluded(key.is_some_and(|key| {
@@ -236,7 +383,7 @@ impl Controller {
         }));
     }
 
-    fn toggle_exclusion(&self, app: &AppWindow) {
+    fn toggle_exclusion(&self, app: &WorkspaceEditorWindow) {
         let model = app.global::<WorkspaceEditorState>();
         let Some(key) = app_key(&model.get_draft().application) else {
             app.set_workspace_notice("请输入应用的完整可执行文件路径或包标识".into());
@@ -255,12 +402,10 @@ impl Controller {
 
     pub(super) fn editor_at(
         &self,
-        app: &AppWindow,
+        app: &WorkspaceEditorWindow,
         section: i32,
         key: Option<&AppKey>,
-        local: bool,
     ) {
-        self.open_editor(app);
         if self.editor.draft.borrow().is_none() || !self.apply_action_form(app) {
             return;
         }
@@ -278,14 +423,12 @@ impl Controller {
                     .iter()
                     .position(|profile| Some(&profile.app) == key)
                     .map_or(0, |index| index as i32 + 1)
-            } else if local {
+            } else {
                 config
                     .panel_profiles
                     .iter()
                     .position(|profile| Some(&profile.app) == key)
                     .map_or(1, |index| index as i32 + 2)
-            } else {
-                0
             }
         } else {
             0
@@ -298,19 +441,28 @@ impl Controller {
         self.refresh_editor(app, true);
         if let Some(key) = key {
             set_identity(app, key_text(key));
+            if section == GESTURE && profile == 0 && Template::suggest(key).is_some() {
+                self.edit_slots(app, "profile", 0);
+                app.set_workspace_notice("已为当前应用填入预设，保存后启用。关闭可放弃。".into());
+            }
         }
     }
 
-    fn close_editor(&self, app: &AppWindow) {
+    fn close_editor(&self, app: &WorkspaceEditorWindow) {
+        if app.global::<WorkspaceEditorState>().get_busy() || app.get_native_dialog_active() {
+            return;
+        }
+        if let Err(error) = app.hide() {
+            self.log(
+                "workspace_error",
+                &format!("operation=close_editor error={error}"),
+            );
+            return;
+        }
+        self.editor.window.take();
+        self.editor.group_ids.take();
         let had_draft = self.editor.draft.borrow_mut().take().is_some();
         self.stop_action_recording(app);
-        let model = app.global::<WorkspaceEditorState>();
-        model.set_draft_open(false);
-        model.set_draft(WorkspaceDraft::default());
-        model.set_action(WorkspaceActionDraft::default());
-        clear_layout_models(&model);
-        model.set_library(Default::default());
-        model.set_action_references("".into());
         self.editor.choices.take();
         self.editor.set_test_target(None);
         self.editor.confirm_delete.borrow_mut().take();
@@ -332,7 +484,7 @@ impl Controller {
         if self.editor.updating.get() {
             return;
         }
-        let Some(app) = self.launcher.upgrade() else {
+        let Some(app) = self.editor_window() else {
             return;
         };
         let model = app.global::<WorkspaceEditorState>();
@@ -355,9 +507,23 @@ impl Controller {
         }
         let profile = if section == previous.0 {
             model.get_profile()
+        } else if section == GESTURE
+            && self
+                .editor
+                .draft
+                .borrow()
+                .as_ref()
+                .is_some_and(|cfg| !cfg.dual.gesture_profiles.is_empty())
+        {
+            1
         } else {
             0
         };
+        if section != previous.0 {
+            let mut fields = model.get_draft();
+            fields.template = 0;
+            model.set_draft(fields);
+        }
         let changed = (section, profile) != previous;
         self.editor.updating.set(true);
         model.set_profile(profile);
@@ -384,7 +550,7 @@ impl Controller {
     }
 
     fn dual_command(self: &Rc<Self>, command: &str, arg: i32) {
-        let Some(app) = self.launcher.upgrade() else {
+        let Some(app) = self.editor_window() else {
             return;
         };
         let model = app.global::<WorkspaceEditorState>();
@@ -418,15 +584,17 @@ impl Controller {
                     self.stop_action_recording(&app);
                 } else if model.get_action().kind == 1 {
                     model.set_recording(true);
-                    app.set_workspace_recording(true);
-                    app.invoke_suspend_input();
+                    if let Some(launcher) = self.launcher.upgrade() {
+                        launcher.set_workspace_recording(true);
+                        launcher.invoke_suspend_input();
+                    }
                 }
             }
             _ => self.edit_slots(&app, command, arg),
         }
     }
 
-    fn edit_slots(&self, app: &AppWindow, command: &str, arg: i32) {
+    fn edit_slots(&self, app: &WorkspaceEditorWindow, command: &str, arg: i32) {
         let model = app.global::<WorkspaceEditorState>();
         let (section, mut profile) = self.editor.position.get();
         if !matches!(section, PANEL | GESTURE) {
@@ -517,7 +685,7 @@ impl Controller {
         self.refresh_editor(app, changed);
     }
 
-    fn refresh_editor(&self, app: &AppWindow, load_selection: bool) {
+    fn refresh_editor(&self, app: &WorkspaceEditorWindow, load_selection: bool) {
         let model = app.global::<WorkspaceEditorState>();
         let groups = self
             .business
@@ -587,7 +755,7 @@ impl Controller {
                         directions.slots.as_slice(),
                         profile_view.and_then(|p| p.template),
                         profile_view.map(|p| &p.app),
-                        std::iter::once("默认手势".into())
+                        std::iter::once("模板 · 仅供复制".into())
                             .chain(dual.gesture_profiles.iter().map(|p| p.name.as_str().into()))
                             .collect(),
                     )
@@ -662,7 +830,7 @@ impl Controller {
         self.editor.updating.set(false);
     }
 
-    fn select_library(&self, app: &AppWindow, index: i32) {
+    fn select_library(&self, app: &WorkspaceEditorWindow, index: i32) {
         self.editor.updating.set(true);
         app.global::<WorkspaceEditorState>()
             .set_library_index(index);
@@ -671,7 +839,7 @@ impl Controller {
         self.editor.updating.set(false);
     }
 
-    fn load_action_form(&self, app: &AppWindow, index: i32) {
+    fn load_action_form(&self, app: &WorkspaceEditorWindow, index: i32) {
         let draft = self.editor.draft.borrow();
         let selected = draft.as_ref().map(|config| &config.dual).and_then(|dual| {
             let (id, action) = library_item(dual, index)?;
@@ -703,7 +871,7 @@ impl Controller {
         self.editor.confirm_delete.borrow_mut().take();
     }
 
-    pub(super) fn apply_action_form(&self, app: &AppWindow) -> bool {
+    pub(super) fn apply_action_form(&self, app: &WorkspaceEditorWindow) -> bool {
         if self.editor.position.get().0 != LIBRARY {
             return true;
         }
@@ -752,7 +920,7 @@ impl Controller {
         true
     }
 
-    fn delete_action(&self, app: &AppWindow) {
+    fn delete_action(&self, app: &WorkspaceEditorWindow) {
         {
             let mut draft = self.editor.draft.borrow_mut();
             let Some(dual) = draft.as_mut().map(|config| &mut config.dual) else {
@@ -777,7 +945,7 @@ impl Controller {
         app.set_workspace_notice("动作已从草稿移除".into());
     }
 
-    fn disable_script(&self, app: &AppWindow) {
+    fn disable_script(&self, app: &WorkspaceEditorWindow) {
         let selected = self.editor.library_index.get();
         {
             let mut draft = self.editor.draft.borrow_mut();
@@ -800,7 +968,7 @@ impl Controller {
         app.set_workspace_notice("脚本已在草稿中停用，保存设置后生效".into());
     }
 
-    fn test_action(&self, app: &AppWindow) {
+    fn test_action(&self, app: &WorkspaceEditorWindow) {
         let model = app.global::<WorkspaceEditorState>();
         if model.get_recording() {
             return;
@@ -826,7 +994,7 @@ impl Controller {
             app.set_workspace_notice("请保存并确认信任后再测试脚本".into());
             return;
         }
-        let Some(native) = native_window_from_app(app) else {
+        let Some(native) = app.window().with_winit_window(native_window).flatten() else {
             return;
         };
         let target = self.editor.test_target.borrow().clone();
@@ -839,7 +1007,15 @@ impl Controller {
             return;
         }
         if self.business.upgrade().is_some_and(|business| {
-            self.submit_user_action(app, &business, &action, target, native.hwnd() as isize)
+            self.launcher.upgrade().is_some_and(|launcher| {
+                self.submit_user_action(
+                    &launcher,
+                    &business,
+                    &action,
+                    target,
+                    native.hwnd() as isize,
+                )
+            })
         }) {
             app.set_workspace_notice("正在测试动作".into());
         } else {
@@ -847,13 +1023,17 @@ impl Controller {
         }
     }
 
-    fn browse_dual(&self, app: &AppWindow, request: i32) {
-        let Some(owner) = native_window_from_app(app) else {
+    fn browse_dual(&self, app: &WorkspaceEditorWindow, request: i32) {
+        let Some(owner) = app.window().with_winit_window(native_window).flatten() else {
             return;
         };
         let owner = owner.hwnd() as isize;
         app.set_native_dialog_active(true);
-        app.invoke_suspend_input();
+        if let Some(launcher) = self.launcher.upgrade() {
+            launcher.set_native_dialog_active(true);
+            launcher.invoke_suspend_input();
+        }
+        let launcher = self.launcher.clone();
         let weak = app.as_weak();
         if std::thread::Builder::new()
             .name("velo-workspace-picker".into())
@@ -878,29 +1058,37 @@ impl Controller {
                     if !result.error.is_empty() {
                         app.set_workspace_notice(result.error.into());
                     }
-                    app.invoke_native_interaction_finished();
+                    if let Some(launcher) = launcher.upgrade() {
+                        launcher.set_native_dialog_active(false);
+                        launcher.invoke_native_interaction_finished();
+                    }
                 });
             })
             .is_err()
         {
             app.set_native_dialog_active(false);
             app.set_workspace_notice("无法打开文件选择器，请输入完整路径".into());
-            app.invoke_native_interaction_finished();
+            if let Some(launcher) = self.launcher.upgrade() {
+                launcher.set_native_dialog_active(false);
+                launcher.invoke_native_interaction_finished();
+            }
         }
     }
 
-    pub fn stop_action_recording(&self, app: &AppWindow) {
+    fn stop_action_recording(&self, app: &WorkspaceEditorWindow) {
         app.global::<WorkspaceEditorState>().set_recording(false);
-        app.set_workspace_recording(false);
+        if let Some(launcher) = self.launcher.upgrade() {
+            launcher.set_workspace_recording(false);
+        }
     }
 
-    pub fn record_action_key(
+    fn record_action_key(
         &self,
-        app: &AppWindow,
+        app: &WorkspaceEditorWindow,
         event: &KeyEvent,
         modifiers: ModifiersState,
     ) -> bool {
-        if !app.get_workspace_recording() {
+        if !app.global::<WorkspaceEditorState>().get_recording() {
             return false;
         }
         if event.repeat || !event.state.is_pressed() {
@@ -916,13 +1104,16 @@ impl Controller {
                 | u32::from(modifiers.control_key()) << 1
                 | u32::from(modifiers.shift_key()) << 2
                 | u32::from(modifiers.super_key()) << 3;
-            self.append_chord(app, &Key { code, modifiers }.to_string());
+            self.append_chord(&Key { code, modifiers }.to_string());
         }
         true
     }
 
-    pub(super) fn append_chord(&self, app: &AppWindow, chord: &str) {
-        if !app.get_workspace_recording() {
+    pub(super) fn append_chord(&self, chord: &str) {
+        let Some(app) = self.editor_window() else {
+            return;
+        };
+        if !app.global::<WorkspaceEditorState>().get_recording() {
             return;
         }
         let model = app.global::<WorkspaceEditorState>();
@@ -933,7 +1124,7 @@ impl Controller {
             format!("{}\n{chord}", fields.content.trim_end()).into()
         };
         model.set_action(fields);
-        self.stop_action_recording(app);
+        self.stop_action_recording(&app);
     }
 }
 
@@ -944,7 +1135,7 @@ fn clear_layout_models(model: &WorkspaceEditorState) {
     model.set_slots(Default::default());
 }
 
-fn set_identity(app: &AppWindow, identity: &str) {
+fn set_identity(app: &WorkspaceEditorWindow, identity: &str) {
     let model = app.global::<WorkspaceEditorState>();
     let mut fields = model.get_draft();
     fields.application = identity.into();
@@ -1040,8 +1231,8 @@ fn create_profile(
     {
         return (!copy).then_some(index as i32 + 1);
     }
-    let mut directions = GestureMap::default();
-    let mut match_template = template;
+    let mut match_template = template.or_else(|| Template::suggest(&app));
+    let mut directions = GestureMap::preset(match_template);
     if copy {
         if let Some(source) = source
             .checked_sub(1)
@@ -1051,6 +1242,7 @@ fn create_profile(
             match_template = source.template;
         } else {
             directions = dual.default_gestures.clone();
+            match_template = template;
         }
     }
     dual.gesture_profiles.push(GestureProfile {
@@ -1065,8 +1257,10 @@ fn create_profile(
 
 fn reset_layout(dual: &mut DualConfig, section: i32, profile: i32) {
     if section == GESTURE {
-        if let Some((_, slots, _)) = columns_slots(dual, section, profile) {
-            slots.fill(None);
+        if profile == 0 {
+            dual.default_gestures.slots.fill(None);
+        } else if let Some(group) = dual.gesture_profiles.get_mut((profile - 1) as usize) {
+            group.directions.slots = GestureMap::preset(group.template).slots;
         }
         return;
     }
@@ -1193,7 +1387,7 @@ fn form_for(spec: &UserAction) -> WorkspaceActionDraft {
     form
 }
 
-fn parse_form(
+pub(super) fn parse_form(
     form: &WorkspaceActionDraft,
     old: Option<&UserAction>,
     group_ids: &[String],

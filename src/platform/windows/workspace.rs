@@ -3,16 +3,22 @@
 use std::{io, time::Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateEllipticRgn, DeleteObject, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, SetWindowRgn,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos,
     GetDesktopWindow, GetForegroundWindow, GetGUIThreadInfo, GetShellWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, HTTRANSPARENT, IsWindowVisible, MA_NOACTIVATE, STYLESTRUCT,
-    SWP_NOACTIVATE, SetForegroundWindow, SetWindowLongPtrW, WINDOWPOS, WM_MOUSEACTIVATE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE,
-    WindowFromPoint,
+    GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IsWindowVisible, MA_NOACTIVATE,
+    STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WM_MOUSEACTIVATE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_CAPTION,
+    WS_EX_NOACTIVATE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WindowFromPoint,
 };
 
 use super::geometry::{self, Bounds, Layout};
@@ -53,7 +59,7 @@ impl Foreground {
         Self::identify(unsafe { GetForegroundWindow() })
     }
 
-    fn under(point: (i32, i32)) -> Option<Self> {
+    pub(super) fn under(point: (i32, i32)) -> Option<Self> {
         // SAFETY: all HWNDs returned here are borrowed. GetAncestor accepts a window
         // hit by WindowFromPoint, and the snapshot verifies PID and thread below.
         unsafe {
@@ -128,17 +134,17 @@ impl Foreground {
     }
 
     pub fn restore(self, workspace: NativeWindow) -> bool {
+        self.request_restore(workspace) && Self::current() == Some(self)
+    }
+
+    pub fn request_restore(self, workspace: NativeWindow) -> bool {
         let hwnd = self.hwnd as HWND;
         if hwnd == workspace.hwnd() || Self::identify(hwnd) != Some(self) {
             return false;
         }
         // SAFETY: the target is a still-visible window with the captured identity.
         // The caller currently owns the foreground and never forces activation.
-        unsafe {
-            IsWindowVisible(hwnd) != 0
-                && SetForegroundWindow(hwnd) != 0
-                && GetForegroundWindow() == hwnd
-        }
+        unsafe { IsWindowVisible(hwnd) != 0 && SetForegroundWindow(hwnd) != 0 }
     }
 }
 
@@ -283,6 +289,14 @@ unsafe extern "system" fn workspace_frame(
                 // SAFETY: the style change belongs to this HWND until the callback returns.
                 unsafe { (*(lparam as *mut STYLESTRUCT)).styleNew |= WS_EX_NOACTIVATE };
             }
+            WM_STYLECHANGING
+                if data == Activation::ClickThrough as usize
+                    && wparam as i32 == GWL_STYLE
+                    && lparam != 0 =>
+            {
+                // SAFETY: winit may reapply frame bits when showing the shared HWND.
+                unsafe { (*(lparam as *mut STYLESTRUCT)).styleNew &= !FRAME_BITS };
+            }
             WM_WINDOWPOSCHANGING if lparam != 0 => {
                 // Winit shows its window through Win32. Prevent activation even
                 // when it reapplies its own visibility flags on a reused HWND.
@@ -353,19 +367,95 @@ impl Anchor {
     }
 }
 
-/// Size the HWND to the visible cell. A GDI clip would disable DWM rounding.
-/// Clamp the full pad first so expanding near a screen edge keeps the hub still.
-pub fn center_cell(mut layout: Layout) -> Layout {
-    let gutters = ((32 * layout.dpi + 48) / 96) as i32;
-    let bounds = &mut layout.bounds;
-    let cell = |span| (span - gutters) / 3;
-    let width = cell(bounds.width);
-    let height = cell(bounds.height);
-    bounds.x += (bounds.width - width) / 2;
-    bounds.y += (bounds.height - height) / 2;
-    bounds.width = width;
-    bounds.height = height;
-    layout
+const FRAME_BITS: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+
+/// Winit keeps a caption on borderless windows for Windows 11 rounding.
+/// On an elliptic window that can leave a title strip and a square shadow.
+#[derive(Clone, Copy)]
+pub struct PanelFrame(u32);
+
+impl PanelFrame {
+    pub fn capture(native: NativeWindow) -> Self {
+        // SAFETY: the UI thread just acquired this live Workspace HWND.
+        Self(unsafe { GetWindowLongPtrW(native.hwnd(), GWL_STYLE) } as u32 & FRAME_BITS)
+    }
+
+    pub fn apply(self, native: NativeWindow, wheel: Option<Bounds>) -> io::Result<()> {
+        let hwnd = native.hwnd();
+        // SAFETY: these style changes run on the UI thread. The region uses physical
+        // client pixels and transfers to Windows only if SetWindowRgn succeeds.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let desired = (style & !FRAME_BITS) | if wheel.is_some() { 0 } else { self.0 };
+            if desired != style {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, desired as isize);
+                if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & FRAME_BITS != desired & FRAME_BITS {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            // This optional preference has no effect on Windows 10.
+            let corners = if wheel.is_some() {
+                DWMWCP_DONOTROUND
+            } else {
+                DWMWCP_ROUND
+            };
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const corners).cast(),
+                std::mem::size_of_val(&corners) as u32,
+            );
+            let region = if let Some(bounds) = wheel {
+                let region = CreateEllipticRgn(0, 0, bounds.width + 1, bounds.height + 1);
+                if region.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                region
+            } else {
+                std::ptr::null_mut()
+            };
+            if SetWindowRgn(hwnd, region, 1) == 0 {
+                let error = io::Error::last_os_error();
+                if !region.is_null() {
+                    DeleteObject(region);
+                }
+                return Err(error);
+            }
+            if desired != style
+                && SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+                ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn raise_wheel(native: NativeWindow) -> io::Result<()> {
+    // SAFETY: restoring z-order after show must not take focus from the target.
+    if unsafe {
+        SetWindowPos(
+            native.hwnd(),
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -408,17 +498,6 @@ mod tests {
                 y: 507,
                 width: 348,
                 height: 273
-            }
-        );
-
-        let hub = center_cell(pad);
-        assert_eq!(
-            hub.bounds,
-            Bounds {
-                x: -225,
-                y: 605,
-                width: 102,
-                height: 77
             }
         );
 
