@@ -30,7 +30,7 @@
 
 - **极轻原生单进程**：Rust 业务与 Slint 界面运行在同一进程，不依赖 Electron 或 WebView2；托盘菜单可实时查看当前内存占用（实测条件与数据见[基线索引](docs/baselines/README.md)）。
 - **场景化「启动组合」与精准切回**：在搜索结果里跨查询勾选多个应用（如「写代码」「剪辑」「开黑」），一键批量启动；**需要管理员权限的成员共用一次 UAC 确认**；再次启动自动跳过已运行程序、只补开缺项；整组都已运行时可就地直接**切回唯一窗口**。
-- **为中文与键盘流打磨**：支持全拼、首字母、常用多音词、单字符拼写容错与右键自定义别名；按住 `Ctrl` 显示 `1–9` 编号直达；可选对接 **Everything** 极速搜文件，或开启侧键 **工作台 / 快捷盘**。
+- **为中文与键盘流打磨**：支持全拼、首字母、常用多音词、单字符拼写容错与右键自定义别名；按住 `Ctrl` 显示 `1–9` 编号直达；可选对接 **Everything** 极速搜文件，或开启 **工作台 / 中键圆盘**。
 - **本地优先、MIT 开源**：无需账号，应用搜索在本机完成，设置、索引与使用记录全部保存在本地（详见[匿名使用统计](#匿名使用统计)）。
 
 > **最新版本 [v0.14.1](docs/releases/0.14.1.md)**：新增启动列表与最近活动、托盘实时内存查看、搜索结果跨查询建组合、单窗口切回与 `Ctrl+1–9` 编号直达，并修复退出启动器后更新进度中断的问题。
@@ -39,7 +39,7 @@
 
 - [启动组合](docs/user-guide.md#混合与嵌套组合)可以一起打开应用、项目文件夹和文档网页，也可以引用其他组合。再次运行时跳过已运行的应用，文件夹和网页每次都会打开。
 - 在[应用搜索框](docs/user-guide.md#网址目录与算式)输入完整网址或本地目录路径，按 `Enter` 打开。输入 `=(1280+320)*0.8`，按 `Enter` 复制 `1280`。
-- 可以把组合绑定到[工作台](docs/user-guide.md#工作台测试版)的短按槽位或长按方向，也可以开启[双击 Ctrl 或 Alt 呼出](docs/user-guide.md#录制全局快捷键)。
+- 可以把组合绑定到[工作台](docs/user-guide.md#工作台测试版)的面板格子或应用手势，也可以开启[双击 Ctrl 或 Alt 呼出](docs/user-guide.md#录制全局快捷键)。
 
 试用前请[备份配置](docs/user-guide.md#备份与恢复配置)。保存混合组合会升级组合文件格式，回到 v0.14.1 时需要恢复旧文件。
 
@@ -76,10 +76,10 @@
     <td align="center" valign="top"><a href="docs/images/v0.14.1/search-grid.png"><img src="docs/images/v0.14.1/search-grid.png" alt="深色网格中一行展示八个应用" width="420" /></a><br />图标与名称按网格排列，支持四个方向键快速选择。</td>
     <td align="center" valign="top"><a href="docs/images/v0.14.1/context-menu.png"><img src="docs/images/v0.14.1/context-menu.png" alt="7-Zip 的深色菜单包含用此应用建组合和设置搜索别名" width="226" /></a><br />右键或按 Shift+F10，给应用设置搜索别名，或直接用它新建组合。</td>
   </tr>
-  <tr><th width="50%">工作台（测试版）</th><th width="50%">快捷盘（测试版）</th></tr>
+  <tr><th width="50%">工作台（测试版）</th><th width="50%">中键圆盘（测试版）</th></tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/images/v0.14.1/workspace-panel.png"><img src="docs/images/v0.14.1/workspace-panel.png" alt="工作台上方是全局动作，下方是当前应用的专属动作" width="320" /></a><br />短按鼠标侧键打开双区矩阵（全局动作 + 当前应用专属动作）。</td>
-    <td align="center" valign="top"><a href="docs/images/v0.14.1/workspace-gesture.png"><img src="docs/images/v0.14.1/workspace-gesture.png" alt="快捷盘向上选中启动器，中央显示松开执行" width="278" /></a><br />长按鼠标侧键划向绑定方向，松开即刻执行。</td>
+    <td align="center" valign="top"><img src="docs/images/workspace-edit.png" alt="工作台面板处于编辑状态，空格可添加动作" width="320" /><br />按侧键或快捷键呼出，直接编辑格子并锁定。</td>
+    <td align="center" valign="top"><img src="docs/images/workspace-wheel.png" alt="浏览器预设圆盘，右侧选中下一标签" width="320" /><br />在已绑定的应用里按住中键，拖到动作后松开。</td>
   </tr>
 </table>
 
@@ -91,7 +91,7 @@
 - **[编号直达与窗口切回](docs/user-guide.md#候选项排列与右键菜单)**：右键可为应用设置搜索别名。按住 `Ctrl` 显示编号，用主键盘上排 `1–9` 直接打开对应结果（系统快捷只选中，仍需按 `Enter` 确认）。在「设置 → 常规」开启「优先切回已打开的应用」后，支持直接切回唯一可确认的窗口。
 - **[启动组合](docs/user-guide.md#启动组合)**：在搜索结果底栏点「建组合」，可跨多次搜索勾选成员，命名后一键保存并启动。同一组中需要管理员权限的成员共用一次 UAC 确认；再次运行自动跳过已运行成员；「最近活动」保留本次运行中最近 20 次启动与重试记录，最新一条支持单独重试未完成项。
 - **[Everything 文件搜索](docs/user-guide.md#everything-文件搜索)**：在「设置 → 搜索」启用并保存（默认关闭，需运行 Everything 默认实例）。按 `Tab` 切换文件模式，支持名称、路径及 Everything 语法，以及打开、定位所在目录和复制完整路径。
-- **[工作台与快捷盘（测试版）](docs/user-guide.md#工作台测试版)**：可为不同应用配置文本、快捷键与文件入口，支持鼠标侧键或备用快捷键呼出（默认关闭）。
+- **[工作台与快捷盘（测试版）](docs/user-guide.md#工作台测试版)**：可为不同应用配置文本、快捷键与文件入口，可用侧键或快捷键呼出面板，按住中键操作应用圆盘（默认关闭）。
 - **自动索引与自定义项目**：自动发现开始菜单、桌面、Windows Apps、Program Files、Steam 游戏快捷方式及自定义目录中的应用并去重过滤；支持拖入、选择或粘贴文件夹、`.exe`、`.lnk`、`.url` 路径，直接搜索并固定到首页。
 - **外观、布局与多屏会话**：支持[自定义首页布局](docs/user-guide.md#自定义首页布局)（含精简仅搜索框）、浅/深色/跟随系统主题、列表/网格排列及 Windows 11 系统圆角。默认在鼠标所在显示器呼出，隐藏后再呼出自动保留当前页面、查询与草稿状态。
 - **本地备份与安全更新**：所有配置与记录存于本机，支持一键[备份与恢复](docs/user-guide.md#备份与恢复配置)（设置、工作台、自定义项目、固定项与启动组合）。内置 GitHub Releases 更新检查，下载后校验 SHA-256、安装前自动备份配置，并通过[独立进度窗口](docs/user-guide.md#更新-velo)展示更新阶段。

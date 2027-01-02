@@ -1,0 +1,120 @@
+{
+  "software": {
+    "verification": {
+      "RecordedAtUtc": "2027-01-02T10:00:35.8976803Z",
+      "Renderer": "software",
+      "ProductIdentity": false,
+      "ChecksPassed": true,
+      "SmokeTestPassed": true,
+      "VerificationScope": "desktop",
+      "ExecutableSHA256": "74F7B59981455BAA89DFAEC410C7A37881D8E47F64213E2107EF10557D8CE12B",
+      "BuildIdentitySHA256": "3A9FB0ADB0E582EDD71652978CF871657F19146BD9AA822523491FBC1F7A39C4",
+      "CargoMetadataSHA256": "9F5DE45863831F94864D0B169C9B5CBC2BC9E642FCE4916D0975670C807083FC"
+    },
+    "workspace": {
+      "Mode": "dual",
+      "ExecutableSHA256": "74F7B59981455BAA89DFAEC410C7A37881D8E47F64213E2107EF10557D8CE12B",
+      "WindowsBuild": 26340,
+      "MonitorCount": 1,
+      "MonitorDevice": "\\\\.\\DISPLAY1",
+      "MonitorPrimary": true,
+      "MonitorBounds": "0,0,1920,1080",
+      "EffectiveDpi": 96,
+      "WorkArea": "0,0,1920,1032",
+      "LauncherHotkey": "Alt+Space",
+      "WorkspaceHotkey": "Ctrl+Alt+W",
+      "SideButton": "xbutton1",
+      "ResourceStates": [],
+      "SideMeasurements": [
+        {
+          "ReleaseToPanelFrameMs": 46.9814,
+          "MoveToHighlightMs": 27.7975,
+          "MoveToSelectionUs": 170,
+          "ReleaseToLauncherDispatchUs": 20140
+        },
+        {
+          "ReleaseToPanelFrameMs": 21.39,
+          "MoveToHighlightMs": 27.9247,
+          "MoveToSelectionUs": 122,
+          "ReleaseToLauncherDispatchUs": 25262
+        }
+      ],
+      "BackgroundReadyMs": 1568.343,
+      "LauncherScreenMs": [
+        564.5666,
+        84.1506,
+        199.77,
+        75.8799,
+        170.0939,
+        164.7867
+      ],
+      "WorkspaceScreenMs": [
+        117.241
+      ],
+      "WorkspacePaintSamples": 30,
+      "WorkspaceBlankSamples": 0,
+      "IdlePrivateBytes": 18829312,
+      "IdleCpuMs": 15.625,
+      "IdleWallMs": 3093.6706
+    }
+  },
+  "femtovg": {
+    "verification": {
+      "RecordedAtUtc": "2027-01-02T09:42:50.2693805Z",
+      "Renderer": "femtovg",
+      "ProductIdentity": false,
+      "ChecksPassed": true,
+      "SmokeTestPassed": true,
+      "VerificationScope": "desktop",
+      "ExecutableSHA256": "2634DD9A80A81C135995F3EA84EA70F13A9FB427D667E2DFD3FA249648D0AD42",
+      "BuildIdentitySHA256": "864A50CDF45DB15A469EE8D0FB9453C5BEAEA003C2DDB0D97C29BDE38FC0E064",
+      "CargoMetadataSHA256": "76E1D4A6D04B0B8DD5AC1DB198A6F7236A9A20A223C54C4FE50999EDA9E995A9"
+    },
+    "workspace": {
+      "Mode": "dual",
+      "ExecutableSHA256": "2634DD9A80A81C135995F3EA84EA70F13A9FB427D667E2DFD3FA249648D0AD42",
+      "WindowsBuild": 26340,
+      "MonitorCount": 1,
+      "MonitorDevice": "\\\\.\\DISPLAY1",
+      "MonitorPrimary": true,
+      "MonitorBounds": "0,0,1920,1080",
+      "EffectiveDpi": 96,
+      "WorkArea": "0,0,1920,1032",
+      "LauncherHotkey": "Alt+Space",
+      "WorkspaceHotkey": "Ctrl+Alt+W",
+      "SideButton": "xbutton2",
+      "ResourceStates": [],
+      "SideMeasurements": [
+        {
+          "ReleaseToPanelFrameMs": 69.0593,
+          "MoveToHighlightMs": 58.5452,
+          "MoveToSelectionUs": 184,
+          "ReleaseToLauncherDispatchUs": 21252
+        },
+        {
+          "ReleaseToPanelFrameMs": 18.41,
+          "MoveToHighlightMs": 31.3649,
+          "MoveToSelectionUs": 146,
+          "ReleaseToLauncherDispatchUs": 21435
+        }
+      ],
+      "BackgroundReadyMs": 1923.018,
+      "LauncherScreenMs": [
+        438.2512,
+        66.3114,
+        89.7371,
+        74.0729,
+        53.9847,
+        59.3234
+      ],
+      "WorkspaceScreenMs": [
+        342.9991
+      ],
+      "WorkspacePaintSamples": 30,
+      "WorkspaceBlankSamples": 0,
+      "IdlePrivateBytes": 76910592,
+      "IdleCpuMs": 31.25,
+      "IdleWallMs": 3083.061
+    }
+  }
+}

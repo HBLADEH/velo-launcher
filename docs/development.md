@@ -65,7 +65,7 @@ cargo test --locked --no-default-features --features renderer-femtovg --bin velo
 
 ### Workspace 双模式预览
 
-从仓库根目录构建并运行隔离实例。备用快捷键打开短按工作台，实体前进侧键可用于短按或划向已绑定的方向。可在 **设置 → 工作台 → 配置工作台 → 手势布局** 分配方向。
+从仓库根目录构建并运行隔离实例。备用快捷键和选定侧键打开工作台。在 **设置 → 工作台 → 配置工作台 → 手势布局** 添加应用并绑定方向，保存后在该窗口内按住中键呼出圆盘。
 
 ```powershell
 ./scripts/verify-rust.ps1 -SmokeTest
@@ -82,11 +82,11 @@ pwsh -NoProfile -STA -File ./scripts/test-workspace-preview.ps1 -Executable targ
 
 备用键冲突时可为隔离预览指定 `--workspace-hotkey=Ctrl+Alt+W`。用 `-Mode legacy` 验证旧配置经普通入口启动、首次保存、原文备份和禁用。`-Mode disabled` 验证默认关闭及两侧键透传。`-MeasureResources` 记录资源读数，双模式可附加 `-SideSamples 8` 采集延迟。`-Monitor` 按系统枚举顺序选屏，编号从 0 开始。两块显示器都启用时，可附加 `-CrossMonitors` 验证窗口跨屏复用和 DPI。
 
-实体侧键复验时逐个运行渲染器。在普通应用窗口中检查短按、划向已绑定方向、回到中心和 `Esc` 取消。在日志中用 `workspace_side_release` 核对选择，用 `workspace_action_dispatched` 核对派发次数，用 `workspace_hidden` 核对收起原因与焦点归还。
+实体鼠标复验时逐个运行渲染器。检查侧键呼出、短按中键的原用途、按住中键选择扇区、回到圆心、拖出圆盘和 `Esc` 取消。在日志中用 `workspace_wheel_release` 核对选择，用 `workspace_action_dispatched` 核对派发次数，用 `workspace_hidden` 核对收起原因与焦点归还。
 
 - **浏览器透传**　在独立浏览器窗口准备两条历史记录。分别保存工作台禁用、浏览器按完整路径排除两种配置，用实体侧键检查前进和后退。清除排除规则并启用工作台后，再检查浏览器进入和退出 F11 全屏时侧键的去向。
 - **驱动改键**　用鼠标驱动把当前绑定的侧键改为普通键盘按键，确认测试窗口收到按键且工作台保持隐藏。用备用热键呼出后，恢复鼠标默认映射，再确认侧键可呼出。
-- **活动手势中拔插**　在副屏按住侧键并划至方向卡片高亮，在 8 秒长按上限内拔掉副屏。核对工作台在松开前以 `display_changed` 收起且派发次数为零。保持同一实例运行，在主屏分别用备用热键和侧键呼出。接回后在两屏复验定位和焦点归还。
+- **活动手势中拔插**　在副屏已配置的应用里按住中键并拖至扇区高亮，在 8 秒长按上限内拔掉副屏。核对工作台在松开前以 `display_changed` 收起且派发次数为零。保持同一实例运行，在主屏分别用备用热键和侧键呼出。接回后在两屏复验定位和焦点归还。
 
 ## 清理磁盘空间
 

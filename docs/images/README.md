@@ -2,6 +2,10 @@
 
 [项目首页](../../README.md) · [用户指南](../user-guide.md) · [v0.14.1 版本说明](../releases/0.14.1.md) · [v0.14.1 采集清单与校验值](v0.14.1/capture-manifest.json)
 
+## 工作台开发版
+
+2027-01-02 的 Windows 11 Software 隔离实例，100% 缩放。[面板编辑](workspace-edit.png)使用测试动作。[浏览器圆盘](workspace-wheel.png)与[独立配置窗](workspace-config.png)使用独立 Chrome 配置，配置窗裁去外侧背景。详见[测试记录](../baselines/2027-01-02-workspace/README.md)。
+
 ## v0.14.1 Software
 
 这 10 张图采自 GitHub Releases 发布的 Windows x64 免安装版。采集前已核对 ZIP 的 SHA-256。使用 Windows 11（26340）、100% 缩放、独立实例、独立热键和演示数据目录。保留窗口位图原始像素，不含鼠标指针和操作光晕。
