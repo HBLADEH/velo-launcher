@@ -301,7 +301,7 @@ impl StartupChange {
 impl Drop for StartupChange {
     fn drop(&mut self) {
         if self.rollback().is_err() {
-            eprintln!("event=startup_rollback_failed");
+            crate::diagnostic!("event=startup_rollback_failed");
         }
     }
 }

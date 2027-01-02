@@ -6,6 +6,7 @@ pub mod config;
 pub mod data;
 pub mod direct_open;
 pub mod file_search;
+pub mod group_layout;
 pub mod group_run;
 pub mod history;
 pub mod icons;
@@ -80,8 +81,13 @@ pub trait JsonDocument: Serialize + DeserializeOwned + Clone + Send + Sync + 'st
     fn normalize(value: &mut Value) -> Result<()>;
     fn validate(&self) -> Result<()>;
 
-    /// Runs inside the store writer lock, before atomic replacement.
-    fn before_commit(&self, _path: &std::path::Path, _current: &Self) -> Result<()> {
+    /// Runs inside the writer lock. Tracked files supply verified original bytes.
+    fn before_commit(
+        &self,
+        _path: &std::path::Path,
+        _current: &Self,
+        _original: Option<&[u8]>,
+    ) -> Result<()> {
         Ok(())
     }
 

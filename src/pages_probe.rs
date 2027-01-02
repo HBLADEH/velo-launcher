@@ -13,7 +13,7 @@ use slint::{ComponentHandle, Model};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,7 @@ pub struct Controller {
     manual: String,
     phase_file: std::path::PathBuf,
     sender: RefCell<Option<SyncSender<Picture>>>,
+    pending_picture: RefCell<Option<Picture>>,
     writer: RefCell<Option<JoinHandle<std::io::Result<()>>>>,
 }
 impl Controller {
@@ -88,6 +89,7 @@ impl Controller {
             manual,
             phase_file,
             sender: RefCell::new(Some(sender)),
+            pending_picture: RefCell::new(None),
             writer: RefCell::new(Some(writer)),
         });
         let weak = Rc::downgrade(&controller);
@@ -103,7 +105,7 @@ impl Controller {
         Ok(controller)
     }
     fn check(&self, passed: bool, name: &str) -> Result<(), String> {
-        eprintln!("event=pages_smoke_assert name={name} passed={passed}");
+        velo_slint::diagnostic!("event=pages_smoke_assert name={name} passed={passed}");
         if passed { Ok(()) } else { Err(name.into()) }
     }
     fn hold_memory_phase(&self, phase: &'static str) -> bool {
@@ -121,7 +123,7 @@ impl Controller {
                 }
             }
             _ => {
-                eprintln!("event=pages_memory_phase phase={phase}");
+                velo_slint::diagnostic!("event=pages_memory_phase phase={phase}");
                 let _ = std::fs::write(&self.phase_file, phase);
                 self.memory_phase.set(Some((phase, Instant::now())));
                 true
@@ -140,17 +142,30 @@ impl Controller {
                 "confirmation_snapshot_uses_resized_window",
             )?;
         }
-        self.sender
+        self.enqueue_picture((
+            name,
+            pixels.width(),
+            pixels.height(),
+            pixels.as_bytes().to_vec(),
+        ))
+    }
+
+    fn enqueue_picture(&self, picture: Picture) -> Result<(), String> {
+        match self
+            .sender
             .borrow()
             .as_ref()
             .ok_or("writer closed")?
-            .try_send((
-                name,
-                pixels.width(),
-                pixels.height(),
-                pixels.as_bytes().to_vec(),
-            ))
-            .map_err(|_| "snapshot queue full".into())
+            .try_send(picture)
+        {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Disconnected(_)) => Err("snapshot writer stopped".into()),
+            Err(TrySendError::Full(picture)) => {
+                // Preserve the captured frame without blocking the UI on PNG encoding.
+                self.pending_picture.replace(Some(picture));
+                Ok(())
+            }
+        }
     }
     fn query(app: &AppWindow, text: &str) {
         app.set_input_text(text.into());
@@ -255,12 +270,17 @@ impl Controller {
             self.step(&app)
         };
         if let Err(reason) = result {
-            eprintln!("event=pages_smoke_result passed=false reason={reason}");
+            velo_slint::diagnostic!("event=pages_smoke_result passed=false reason={reason}");
             self.timer.stop();
             app.invoke_quit_requested();
         }
     }
     fn step(&self, app: &AppWindow) -> Result<(), String> {
+        // Do not repeat the preceding stage's clicks while the writer catches up.
+        let pending = self.pending_picture.take();
+        if let Some(picture) = pending {
+            return self.enqueue_picture(picture);
+        }
         match self.stage.get() {
             0 if app.get_business_revision() > 0
                 && !app.get_scanning()
@@ -413,32 +433,41 @@ impl Controller {
                         .iter()
                         .find(|control| control.name == "copy-qq")
                         .ok_or("missing QQ group copy button")?;
-                    let copied = Rc::new(Cell::new(false));
-                    let result = Rc::clone(&copied);
-                    // Check the product's pointer path without replacing the desktop clipboard.
-                    app.on_copy_text(move |text| {
-                        let correct = text == "953682831";
-                        result.set(correct);
-                        correct
-                    });
-                    crate::interaction_probe::click(
-                        app,
-                        copy.x + copy.width / 2.0,
-                        copy.y + copy.height / 2.0,
-                    );
-                    self.check(copied.get(), "about_copies_user_qq_group_number")?;
-                }
-                if tab == 6 {
-                    self.check(
-                        Self::setting_center(app, "telemetry").is_err(),
-                        "about_only_shows_privacy_link",
-                    )?;
-                    Self::click_setting(app, "privacy-link")?;
-                    self.stage.set(if dark { 55 } else { 53 });
+                    // Short work areas can put the contact row below the fixed footer.
+                    // Let Slint publish the scrolled bounds before sending the click.
+                    let bottom = Self::window_height(app) - 68.0;
+                    app.set_settings_scroll_y((bottom - copy.y - copy.height).min(0.0));
+                    self.stage.set(99);
                     return Ok(());
                 }
-                app.set_settings_tab(i32::from(tab + 1));
-                self.stage.set(stage + 1);
+                if tab != 6 {
+                    app.set_settings_tab(i32::from(tab + 1));
+                    self.stage.set(stage + 1);
+                    return Ok(());
+                }
+                self.stage.set(101);
+            }
+            99 => {
+                let copied = Rc::new(Cell::new(false));
+                let result = Rc::clone(&copied);
+                // Check the product's pointer path without replacing the desktop clipboard.
+                app.on_copy_text(move |text| {
+                    let correct = text == "953682831";
+                    result.set(correct);
+                    correct
+                });
+                Self::click_setting(app, "copy-qq")?;
+                self.check(copied.get(), "about_copies_user_qq_group_number")?;
+                app.set_settings_scroll_y(0.0);
+                self.stage.set(100);
+            }
+            stage @ (100 | 101) => {
+                self.check(
+                    Self::setting_center(app, "telemetry").is_err(),
+                    "about_only_shows_privacy_link",
+                )?;
+                Self::click_setting(app, "privacy-link")?;
+                self.stage.set(if stage == 101 { 55 } else { 53 });
             }
             stage @ (53 | 55) => {
                 self.check(
@@ -1274,7 +1303,7 @@ impl Controller {
     fn complete(&self, app: &AppWindow) {
         self.timer.stop();
         self.passed.set(true);
-        eprintln!(
+        velo_slint::diagnostic!(
             "event=pages_smoke_result passed=true restart={}",
             self.restart
         );

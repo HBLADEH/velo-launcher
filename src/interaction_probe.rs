@@ -21,7 +21,7 @@ fn press(app: &AppWindow, text: impl Into<slint::SharedString>) {
 }
 
 fn check(passed: bool, name: &str) -> Result<(), String> {
-    eprintln!("event=input_smoke_assert name={name} passed={passed}");
+    velo_slint::diagnostic!("event=input_smoke_assert name={name} passed={passed}");
     if passed { Ok(()) } else { Err(name.into()) }
 }
 

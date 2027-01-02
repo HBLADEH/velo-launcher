@@ -528,7 +528,8 @@ export component SettingsPanel inherits FocusScope {
                 layout-stage := Rectangle {
                     y: pinned-help.y + pinned-help.height + 14px; width: parent.width;
                     height: min(root.layout-preview-height(LauncherMetrics.columns(max(1px, self.width - 2px))),
-                        max(148px, body.height - root.layout-top-padding - self.y - root.layout-bottom-padding));
+                        // On a short display, scroll the settings body instead of clipping all preview icons.
+                        max(layout-preview.first-row-height + 2px, body.height - root.layout-top-padding - self.y - root.layout-bottom-padding));
                     border-radius: 13px; border-width: 1px; border-color: Theme.accent-line;
                     background: Theme.surface; clip: true;
                     animate height { duration: Theme.reduce-motion || !Theme.presented ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }

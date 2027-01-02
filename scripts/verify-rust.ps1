@@ -149,6 +149,8 @@ try {
             $smokeOutput = Join-Path $outputDirectory 'smoke.stdout.log'
             $process = Start-Process -FilePath $executable -ArgumentList '--smoke-test', '--diagnostics' `
                 -WindowStyle Hidden -PassThru -RedirectStandardError $smokeLog -RedirectStandardOutput $smokeOutput
+            # Retain ExitCode for redirected processes on Windows PowerShell 5.1.
+            [void]$process.Handle
             if (-not $process.WaitForExit(15000)) {
                 Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
                 throw "Window smoke test timed out: $name"
@@ -165,6 +167,7 @@ try {
             $inputOutput = Join-Path $outputDirectory 'input-smoke.stdout.log'
             $inputProcess = Start-Process -FilePath $executable -ArgumentList '--input-smoke-test', '--diagnostics' `
                 -WindowStyle Hidden -PassThru -RedirectStandardError $inputLog -RedirectStandardOutput $inputOutput
+            [void]$inputProcess.Handle
             if (-not $inputProcess.WaitForExit(15000)) {
                 Stop-Process -Id $inputProcess.Id -ErrorAction SilentlyContinue
                 throw "Input component smoke test timed out: $name"

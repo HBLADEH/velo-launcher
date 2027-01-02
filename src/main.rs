@@ -57,6 +57,11 @@ struct Probe {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if let Some(code) =
+        platform::windows::group_elevation::layout_child_exit_code(std::env::args_os())
+    {
+        std::process::exit(code);
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--update-progress")) {
         return update_window::run();
     }
@@ -355,7 +360,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && !rendering_probe.borrow().opengl_frame
             {
                 rendering_probe.borrow_mut().opengl_frame = true;
-                eprintln!("event=renderer_observed renderer=femtovg graphics_api=NativeOpenGL");
+                velo_slint::diagnostic!(
+                    "event=renderer_observed renderer=femtovg graphics_api=NativeOpenGL"
+                );
                 measurement::event(
                     &rendering_measurement,
                     "first_opengl_frame",
@@ -394,7 +401,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     &format!("scale={scale_factor}"),
                 );
                 if diagnostics {
-                    eprintln!("event=native_dpi_changed scale={scale_factor}");
+                    velo_slint::diagnostic!("event=native_dpi_changed scale={scale_factor}");
                 }
                 if let Some(controller) = &event_lifecycle {
                     controller.queue_layout("dpi");
@@ -484,7 +491,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             WindowEvent::DroppedFile(path) => {
                 event_probe.borrow_mut().dropped_files += 1;
                 let count = event_probe.borrow().dropped_files;
-                eprintln!("event=file_dropped count={count}");
+                velo_slint::diagnostic!("event=file_dropped count={count}");
                 event_imports.add_paths(vec![path.clone()], "ole_drop");
             }
             WindowEvent::Focused(focused) => {
@@ -527,7 +534,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         });
                     }
                     if diagnostics {
-                        eprintln!("event=window_focus focused={focused}");
+                        velo_slint::diagnostic!("event=window_focus focused={focused}");
                     }
                 }
             }
@@ -547,7 +554,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     slint::winit_030::winit::event::Ime::Commit(..) => "commit",
                 };
                 if diagnostics {
-                    eprintln!("event=ime kind={kind} composing={active}");
+                    velo_slint::diagnostic!("event=ime kind={kind} composing={active}");
                 }
             }
             _ => {}
@@ -571,7 +578,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             &format!("focused={focused}"),
         );
         if diagnostics {
-            eprintln!("event=input_focus focused={focused}");
+            velo_slint::diagnostic!("event=input_focus focused={focused}");
         }
     });
 
@@ -596,7 +603,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(app) = weak_app.upgrade() {
                 let input_passed = if input_smoke_test {
                     let check = interaction_probe::run(&app, &confirmations).await;
-                    eprintln!(
+                    velo_slint::diagnostic!(
                         "event=input_smoke_result passed={} error={:?}",
                         check.is_ok(),
                         check.as_ref().err()
@@ -618,7 +625,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     && state.logical_size_ok
                     && rendered
                     && (RENDERER == "software" || state.opengl_frame);
-                eprintln!(
+                velo_slint::diagnostic!(
                     "event=smoke_result passed={passed} backend=winit renderer={RENDERER} hwnd={} redraw_events={} logical_size_ok={} nonuniform_snapshot={rendered} opengl_frame={}",
                     state.hwnd.is_some(),
                     state.redraw_events,
@@ -655,7 +662,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // before winit has registered the HWND for focus events.
                 slint::Timer::single_shot(Duration::ZERO, move || controller.native_ready(hwnd));
             } else {
-                eprintln!("event=lifecycle_error operation=native_window");
+                velo_slint::diagnostic!("event=lifecycle_error operation=native_window");
                 controller.quit();
             }
         })?;
@@ -760,9 +767,10 @@ fn prepare_native_window(
                 size.width, size.height
             ),
         );
-        eprintln!(
+        velo_slint::diagnostic!(
             "event=native_window backend=winit renderer={RENDERER} hwnd={hwnd:#x} scale={scale} physical_width={} physical_height={}",
-            size.width, size.height
+            size.width,
+            size.height
         );
         app.set_native_status(
             format!(

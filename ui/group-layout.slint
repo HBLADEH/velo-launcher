@@ -1,0 +1,248 @@
+import { ActionButton, Glyph, LauncherIcon, LauncherItem, Theme } from "components.slint";
+import { RotatingGlyph } from "rotating-icons.slint";
+import { SettingSwitch, SettingCheck } from "settings-controls.slint";
+
+export enum LayoutAction { record, discard, apply, toggle, automatic, existing, order, restore, clear }
+export struct LayoutRect {
+    left: float, top: float, w: float, h: float, member: int, rank: int,
+}
+export struct LayoutDetail {
+    member: int, title: string, geometry: string, reason: string, choice: string,
+    selectable: bool, checked: bool,
+}
+export struct LayoutView {
+    summary: string, hint: string, difference: string, blocked: bool, recorded: bool,
+    automatic: bool, existing: bool, order: bool,
+    capturing: bool, preview: bool, can-apply: bool, aspect: float,
+    icon-members: [bool], screens: [LayoutRect], frames: [LayoutRect], rows: [LayoutDetail],
+}
+export global LayoutEditor {
+    in property <LayoutView> view;
+    in-out property <bool> expanded;
+    in-out property <int> selected: -1;
+    callback act(LayoutAction, int);
+    callback restore-report(string);
+}
+
+component DesktopMap inherits Rectangle {
+    in property <[LauncherItem]> items;
+    in property <bool> enabled;
+    background: Theme.surface;
+    border-radius: 10px;
+    clip: true;
+    private property <float> aspect: max(0.001, LayoutEditor.view.aspect);
+    canvas := Rectangle {
+        width: min(parent.width - 28px, (parent.height - 18px) * root.aspect);
+        height: self.width / root.aspect;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        for screen in LayoutEditor.view.screens: Rectangle {
+            x: screen.left * canvas.width; y: screen.top * canvas.height;
+            width: screen.w * canvas.width; height: screen.h * canvas.height;
+            background: Theme.field; border-width: 1px; border-color: Theme.muted;
+        }
+        // Back to front. A separate outline keeps an occluded selection visible.
+        for frame in LayoutEditor.view.frames: Rectangle {
+            x: frame.left * canvas.width; y: frame.top * canvas.height;
+            width: frame.w * canvas.width; height: frame.h * canvas.height;
+            private property <bool> large: self.width >= 84px && self.height >= 42px;
+            private property <bool> active: LayoutEditor.selected == frame.member;
+            background: self.active ? Theme.selected : Theme.surface;
+            border-width: 1px; border-color: Theme.accent-line;
+            if self.large && frame.member < root.items.length: Rectangle {
+                x: 6px; y: (parent.height - self.height) / 2; width: parent.width - 34px; height: 24px;
+                LauncherIcon { x: 0px; y: 2px; width: 20px; height: 20px; item: root.items[frame.member]; }
+                Text {
+                    x: 24px; width: parent.width - self.x; height: parent.height;
+                    vertical-alignment: center; text: root.items[frame.member].name;
+                    overflow: elide; font-size: 12px; color: Theme.fg;
+                }
+            }
+            Rectangle {
+                width: 19px; height: 17px; border-radius: 4px;
+                x: parent.large ? parent.width - 23px : (parent.width - self.width) / 2;
+                y: parent.large ? 4px : (parent.height - self.height) / 2;
+                background: parent.active ? Theme.primary : Theme.hover;
+                Text { text: frame.rank; font-size: 11px; font-weight: 600;
+                    color: LayoutEditor.selected == frame.member ? Theme.primary-ink : Theme.fg;
+                    horizontal-alignment: center; vertical-alignment: center; }
+            }
+            TouchArea {
+                enabled: root.enabled; mouse-cursor: pointer;
+                clicked => { LayoutEditor.selected = frame.member; }
+            }
+        }
+        for frame in LayoutEditor.view.frames: Rectangle {
+            visible: LayoutEditor.selected == frame.member;
+            x: frame.left * canvas.width; y: frame.top * canvas.height;
+            width: frame.w * canvas.width; height: frame.h * canvas.height;
+            border-width: 2px; border-color: Theme.accent;
+        }
+    }
+}
+
+component LayoutButton inherits ActionButton {
+    in property <LayoutAction> action;
+    callback reveal(length, length);
+    text-size: 12px; focus-ring: true;
+    opacity: self.enabled ? 1 : 0.58;
+    changed has-keyboard-focus => { if self.has-keyboard-focus { root.reveal(self.y - 5px, self.height + 10px); } }
+    activated => { if self.enabled { LayoutEditor.act(root.action, -1); } }
+}
+
+export component WindowLayoutPanel inherits Rectangle {
+    in property <[LauncherItem]> items;
+    in property <bool> enabled;
+    in property <bool> restoring;
+    callback cancel();
+    callback reveal(length, length);
+    callback viewport-changed();
+    private property <LayoutView> data: LayoutEditor.view;
+    private property <bool> opened: LayoutEditor.expanded;
+    private property <bool> options: root.data.recorded && !root.data.preview;
+    private property <bool> available: root.enabled && !root.data.blocked && !root.restoring;
+    private property <length> map-y: hint.y + hint.height;
+    private property <length> options-y: root.map-y + map.height + 8px;
+    private property <length> options-height: 72px;
+    private property <length> actions-y: root.options ? root.options-y + root.options-height + 8px
+        : root.map-y + map.height + (root.data.preview ? 32px : 6px);
+    private property <length> rows-y: root.actions-y + (root.options ? 68px : 44px);
+    private property <length> step: root.data.preview ? 76px : 68px;
+    height: !root.opened ? 58px : root.rows-y + root.data.rows.length * root.step + 6px;
+    changed height => { root.viewport-changed(); }
+    public function locate() {
+        LayoutEditor.expanded = true;
+        header.focus();
+        root.reveal(0px, self.height);
+    }
+    public function icon-visible(i: int, top: length, bottom: length) -> bool {
+        if !root.opened || root.map-y + map.height <= top || root.map-y >= bottom { return false; }
+        return i < root.data.icon-members.length && root.data.icon-members[i];
+    }
+    Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+    header := ActionButton {
+        y: 7px; width: parent.width; height: 44px; text: "窗口布局 " + root.data.summary;
+        accessible-label: (root.opened ? "收起" : "展开") + self.text;
+        show-text: false; enabled: root.enabled && !root.restoring;
+        changed has-keyboard-focus => { if self.has-keyboard-focus { root.reveal(0px, 54px); } }
+        activated => {
+            LayoutEditor.expanded = !LayoutEditor.expanded;
+            root.reveal(0px, root.height);
+        }
+        Glyph { x: 12px; y: 12px; width: 20px; height: 20px; icon-key: "monitor"; }
+        Text { x: 40px; height: parent.height; vertical-alignment: center;
+            text: "窗口布局"; font-size: 15px; font-weight: 600; color: Theme.fg; }
+        Text { x: 119px; width: parent.width - 160px; height: parent.height; vertical-alignment: center;
+            text: root.data.summary; font-size: 12px; color: Theme.muted; overflow: elide; horizontal-alignment: right; }
+        RotatingGlyph { x: parent.width - 28px; y: 14px; width: 16px; height: 16px; icon-key: "chevron";
+            tint: Theme.accent; angle: root.opened ? 180deg : 0deg; }
+    }
+    hint := Text {
+        visible: root.opened; y: 54px; width: parent.width;
+        height: root.opened && self.text != "" ? self.preferred-height + 8px : 0px;
+        text: root.data.hint; font-size: 12px; color: Theme.muted; wrap: word-wrap;
+    }
+    map := DesktopMap {
+        y: root.map-y; width: parent.width; height: root.opened && root.data.frames.length > 0 ? 150px : 0px;
+        visible: self.height > 0px; items: root.items; enabled: root.enabled;
+    }
+    if root.opened && root.options: Rectangle {
+        y: root.options-y; height: root.options-height; width: parent.width;
+        background: Theme.surface; border-radius: 10px;
+        automatic := SettingSwitch {
+            x: 10px; y: 1px; width: parent.width - 20px;
+            label: "启动组合时自动恢复布局";
+            enabled: root.available && !root.data.capturing;
+            checked: root.data.automatic;
+            toggle-requested => { LayoutEditor.act(LayoutAction.automatic, -1); }
+            changed has-focus => { if self.has-focus { root.reveal(root.options-y, root.options-height); } }
+            Text {
+                x: 4px; height: parent.height; vertical-alignment: center;
+                text: automatic.label; font-size: 14px; font-weight: 600; color: Theme.fg;
+            }
+        }
+        for opt[i] in ["同时调整已打开的窗口", "恢复窗口前后顺序"]: SettingCheck {
+            x: 14px + i * self.width; y: 36px;
+            width: (parent.width - 28px) / 2; height: 32px;
+            text: opt; checked: i == 0 ? root.data.existing : root.data.order;
+            enabled: automatic.enabled && automatic.checked;
+            opacity: self.enabled ? 1 : 0.55;
+            toggle-requested => { LayoutEditor.act(i == 0 ? LayoutAction.existing : LayoutAction.order, -1); }
+            changed has-focus => { if self.has-focus { root.reveal(root.options-y, root.options-height); } }
+        }
+    }
+    if root.opened && root.data.preview: Text {
+        y: map.y + map.height; width: parent.width; height: 31px;
+        vertical-alignment: center; text: root.data.difference; font-size: 13px; color: Theme.fg;
+    }
+    if root.opened && !root.restoring: LayoutButton {
+        x: 0px; y: root.actions-y; width: 125px; primary: self.enabled;
+        // 采集回执会在按钮上方插入预览，焦点本身没有变化。
+        changed y => { if self.has-keyboard-focus { root.reveal(self.y - 5px, self.height + 10px); } }
+        text: root.data.capturing ? "取消记录" : root.data.preview ? "使用此布局" : root.data.recorded ? "更新当前布局" : "记录当前布局";
+        action: root.data.capturing ? LayoutAction.discard : root.data.preview ? LayoutAction.apply : LayoutAction.record;
+        enabled: root.available && (!root.data.preview || root.data.can-apply);
+        reveal(y,h) => { root.reveal(y,h); }
+    }
+    if root.opened && root.restoring: ActionButton {
+        changed has-keyboard-focus => { if self.has-keyboard-focus { root.reveal(self.y, self.height); } }
+        x: 0px; y: root.actions-y; width: 125px; text: "取消恢复"; enabled: root.enabled; activated => { root.cancel(); }
+    }
+    if root.opened && root.data.preview: LayoutButton {
+        x: 135px; y: root.actions-y; width: 108px; text: "取消预览"; action: LayoutAction.discard;
+        enabled: root.enabled; reveal(y,h) => { root.reveal(y,h); }
+    }
+    if root.opened && root.options: LayoutButton {
+        x: 135px; y: root.actions-y; width: 108px; text: "仅恢复布局"; action: LayoutAction.restore;
+        enabled: root.available && !root.data.capturing; reveal(y,h) => { root.reveal(y,h + 24px); }
+    }
+    if root.opened && root.options: LayoutButton {
+        x: parent.width - 94px; y: root.actions-y; width: 94px; flat: true; label-color: Theme.danger-ink;
+        text: "清除布局"; action: LayoutAction.clear;
+        enabled: root.enabled && !root.restoring && !root.data.capturing; reveal(y,h) => { root.reveal(y,h); }
+    }
+    if root.opened && root.options: Text {
+        y: root.actions-y + 37px; width: parent.width; color: Theme.muted; font-size: 12px;
+        text: root.data.blocked ? "移除全部子组合后可使用窗口布局" : "仅恢复布局使用当前草稿，会立即移动窗口，取消编辑不会撤销移动";
+    }
+    for row[i] in root.data.rows: FocusScope {
+        visible: root.opened; enabled: self.visible && root.enabled;
+        x: 3px; width: parent.width - 6px; y: root.rows-y + i * root.step; height: root.step - 4px;
+        accessible-role: button; accessible-label: row.title + " " + row.geometry + " " + row.reason + " " + row.choice;
+        accessible-checkable: row.selectable; accessible-checked: row.checked;
+        function choose() {
+            LayoutEditor.selected = row.member;
+            if row.selectable && self.enabled { LayoutEditor.act(LayoutAction.toggle,row.member); }
+        }
+        accessible-action-default => { self.choose(); }
+        changed has-focus => {
+            if self.has-focus {
+                LayoutEditor.selected = row.member;
+                root.reveal(self.y,self.height);
+            }
+        }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                if !event.repeat { self.choose(); }
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            border-radius: 8px; background: LayoutEditor.selected == row.member ? Theme.selected : Theme.surface;
+            border-color: parent.has-focus ? Theme.accent : LayoutEditor.selected == row.member ? Theme.accent-line : transparent;
+            border-width: 1px;
+            Text { x: 10px; y: 5px; width: parent.width - 128px; text: row.title; font-size: 13px;
+                font-weight: 600; color: Theme.fg; overflow: elide; }
+            Text { x: 10px; y: 27px; width: parent.width - 20px; text: row.geometry; font-size: 12px; color: Theme.muted; }
+            Text { x: 10px; y: row.geometry == "" ? 31px : 48px; width: parent.width - 20px; text: row.reason; font-size: 12px; color: Theme.muted; }
+            Text { x: parent.width - 118px; y: 6px; width: 108px; horizontal-alignment: right;
+                text: row.choice; font-size: 12px; color: row.selectable ? Theme.accent : Theme.muted; }
+        }
+        TouchArea { enabled: parent.enabled; clicked => { parent.focus(); LayoutEditor.selected = row.member; } }
+        if row.selectable: TouchArea {
+            x: parent.width - 120px; width: 120px; height: 30px;
+            enabled: root.enabled; mouse-cursor: pointer;
+            clicked => { LayoutEditor.selected = row.member; LayoutEditor.act(LayoutAction.toggle,row.member); }
+        }
+    }
+}

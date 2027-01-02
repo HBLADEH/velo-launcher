@@ -125,7 +125,7 @@ pub fn preserve(data: &Path, id: &str) -> Result<()> {
     verify(temporary.path(), id)?;
     // Same-volume rename publishes only a fully flushed, re-read snapshot.
     crate::atomic_file::move_file(temporary.path(), &accepted, false).map_err(|_| failure())?;
-    eprintln!(
+    crate::diagnostic!(
         "event=product_migration_backup_verified files={}",
         manifest.files.len()
     );

@@ -3,13 +3,33 @@
 use super::*;
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Document {
+pub(super) struct Document<G = Value> {
     version: u32,
-    groups: Vec<Group<Value>>,
+    groups: Vec<G>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pinned: Vec<String>,
     #[serde(flatten)]
     unknown: UnknownFields,
+}
+
+// Missing is handled by Group's default. A present null is never a v3 layout.
+pub(super) fn layout<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<WindowLayout>, D::Error> {
+    WindowLayout::deserialize(deserializer).map(|l| (!l.windows.is_empty()).then_some(l))
+}
+
+impl Group {
+    /// Once v3 reserves "layout", keep the old extension under a free inert key.
+    pub(super) fn preserve_legacy_layout(&mut self) {
+        if let Some(value) = self.unknown.remove("layout") {
+            let mut key = String::from("legacy_layout");
+            while self.unknown.contains_key(&key) {
+                key.push('_');
+            }
+            self.unknown.insert(key, value);
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -113,6 +133,7 @@ impl<M> Group<M> {
             id: self.id,
             name: self.name,
             aliases: self.aliases,
+            layout: self.layout,
             unknown: self.unknown,
             members: self
                 .members
@@ -128,7 +149,7 @@ impl TryFrom<Document> for Collection {
     fn try_from(doc: Document) -> Result<Self> {
         let decode = |value: Value| match doc.version {
             1 => super::super::decode_fields::<Member>(&value),
-            2 => super::super::decode_fields::<Action>(&value).map(Member::from),
+            2 | 3 => super::super::decode_fields::<Action>(&value).map(Member::from),
             _ => Err(invalid("unsupported group version")),
         };
         Ok(Self {
@@ -138,7 +159,20 @@ impl TryFrom<Document> for Collection {
             groups: doc
                 .groups
                 .into_iter()
-                .map(|g| g.map_members(decode))
+                .map(|mut raw| {
+                    // In v1/v2 this key can hold arbitrary data, even a valid-looking layout.
+                    let legacy = if doc.version < 3 {
+                        raw.as_object_mut()
+                            .and_then(|object| object.remove("layout"))
+                    } else {
+                        None
+                    };
+                    let mut group: Group<Value> = super::super::decode_fields(&raw)?;
+                    if let Some(value) = legacy {
+                        group.unknown.insert("layout".into(), value);
+                    }
+                    group.map_members(decode)
+                })
                 .collect::<Result<_>>()?,
         })
     }

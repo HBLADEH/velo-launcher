@@ -219,7 +219,7 @@ pub fn connect(
             match snapshot.query(&text) {
                 Ok(items) => items,
                 Err(_) => {
-                    eprintln!("event=search_error operation=fixture_query");
+                    velo_slint::diagnostic!("event=search_error operation=fixture_query");
                     app.set_selection_notice("搜索失败，请重启后重试".into());
                     return;
                 }
@@ -240,7 +240,7 @@ pub fn connect(
             observer.input(&app, text.len());
         }
         if diagnostics {
-            eprintln!(
+            velo_slint::diagnostic!(
                 "event=input_edited utf8_bytes={} fixture_results={} home={home}",
                 text.len(),
                 query_visible.borrow().len()
@@ -260,7 +260,7 @@ pub fn connect(
             app.invoke_focus_input();
         }
         // Only fixed, synthetic IDs are logged. Never execute a fixture path.
-        eprintln!("event=fixture_chosen id={} action=record_only", item.id);
+        velo_slint::diagnostic!("event=fixture_chosen id={} action=record_only", item.id);
     });
     connect_commands(app, move |app, home, direction| {
         let items = visible.borrow();
@@ -281,7 +281,7 @@ pub fn connect(
             app.set_selection_notice("".into());
             app.invoke_ensure_selection_visible(index as i32);
             if diagnostics {
-                eprintln!(
+                velo_slint::diagnostic!(
                     "event=keyboard_navigation direction={direction:?} index={index} home={home}"
                 );
             }

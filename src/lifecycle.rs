@@ -421,7 +421,7 @@ impl Controller {
     fn log(&self, name: &str, fields: &str) {
         measurement::event(&self.observer, name, fields);
         if self.diagnostics {
-            eprintln!("event={name} {fields}");
+            velo_slint::diagnostic!("event={name} {fields}");
         }
     }
 

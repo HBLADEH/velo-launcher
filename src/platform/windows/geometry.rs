@@ -6,7 +6,7 @@ use std::io;
 use super::window::NativeWindow;
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromPoint,
     MonitorFromWindow,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
@@ -65,12 +65,14 @@ pub enum AutomaticPlacement {
 }
 
 pub(crate) fn monitor_dpi(monitor: HMONITOR) -> u32 {
-    let (mut x, mut y) = (96, 96);
-    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } < 0 {
-        96
-    } else {
-        x.max(96)
-    }
+    effective_dpi(monitor).unwrap_or(96).max(96)
+}
+
+pub(super) fn effective_dpi(monitor: HMONITOR) -> Option<u32> {
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: borrowed monitor and two writable outputs for this call.
+    (unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } >= 0 && x != 0)
+        .then_some(x)
 }
 
 #[derive(Clone, Copy)]
@@ -171,15 +173,18 @@ fn monitor_under_cursor() -> Option<HMONITOR> {
 }
 
 pub(crate) fn monitor_work_area(monitor: HMONITOR) -> Option<(Bounds, u32)> {
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: info is writable and initialized for GetMonitorInfoW.
-    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
-        return None;
-    }
-    Some((Bounds::from_rect(info.rcWork), monitor_dpi(monitor)))
+    let info = monitor_info(monitor)?;
+    Some((
+        Bounds::from_rect(info.monitorInfo.rcWork),
+        monitor_dpi(monitor),
+    ))
+}
+
+pub(super) fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFOEXW> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: MONITORINFO is the first field; cbSize covers the device name too.
+    (unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } != 0).then_some(info)
 }
 
 fn window_monitor(native: NativeWindow) -> HMONITOR {

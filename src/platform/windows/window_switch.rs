@@ -5,14 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::processes::{self, AppProcess, FileIdentity, SwitchScope};
+use super::processes::{self, AppProcess, FileIdentity, ProcessScope};
+#[cfg(test)]
+use super::window_probe::visible_on_desktop;
+use super::window_probe::{eligible, enumerate};
 use super::workspace::{Foreground, current_input_desktop};
 use super::{group_launch, shell};
 use crate::core::launch_groups::{Detection, Member, generic_host, supports_admin_launch};
@@ -340,7 +341,7 @@ struct Native<'a> {
     start: Instant,
     item: &'a AppItem,
     apartment: &'a shell::Apartment,
-    scope: SwitchScope,
+    scope: ProcessScope,
     ticket: &'a SwitchTicket,
     stopping: &'a AtomicBool,
     image: Option<FileIdentity>,
@@ -379,7 +380,7 @@ pub fn switch(
     {
         return stopped(Outcome::Cancelled);
     }
-    let Some(scope) = SwitchScope::current() else {
+    let Some(scope) = ProcessScope::current() else {
         return stopped(Outcome::Unknown);
     };
     run(
@@ -418,10 +419,7 @@ impl Native<'_> {
                 return Err(std::io::ErrorKind::Interrupted.into());
             }
             // Names only scope access failures. Hard links may have different names.
-            let Ok((process, actual)) = AppProcess::open(pid).and_then(|process| {
-                let actual = process.image_identity()?;
-                Ok((process, actual))
-            }) else {
+            let Ok((process, actual)) = AppProcess::open_image(pid) else {
                 matched.incomplete |= String::from_utf16_lossy(raw).to_lowercase() == name;
                 return Ok(());
             };
@@ -458,18 +456,18 @@ impl Desktop for Native<'_> {
         let Ok(processes) = self.collect(&path, image) else {
             return Probe::Unknown;
         };
-        let mut snapshot = Windows {
-            processes: &processes,
-            windows: Vec::new(),
-            cancelled: &self.ticket.cancelled,
-        };
-        if !processes.births.is_empty() && !processes.incomplete {
-            // SAFETY: EnumWindows invokes the callback synchronously on this thread.
-            if unsafe { EnumWindows(Some(visit_window), (&raw mut snapshot) as LPARAM) } == 0 {
+        let windows = if !processes.births.is_empty() && !processes.incomplete {
+            let Some(windows) = enumerate(
+                &|pid| processes.births.contains_key(&pid),
+                &self.ticket.cancelled,
+            ) else {
                 return Probe::Unknown;
-            }
-        }
-        let probe = classify(image, &processes, &snapshot.windows);
+            };
+            windows
+        } else {
+            Vec::new()
+        };
+        let probe = classify(image, &processes, &windows);
         // A slow process scan must not allow a retargeted link to slip through.
         if matches!(probe, Probe::Single(_) | Probe::Absent)
             && !checked_image(self.item, self.apartment).is_ok_and(|(_, current)| current == image)
@@ -515,59 +513,6 @@ impl Desktop for Native<'_> {
     fn wait(&mut self, duration: Duration) {
         std::thread::sleep(duration)
     }
-}
-
-struct Windows<'a> {
-    processes: &'a Processes,
-    windows: Vec<(Foreground, Option<bool>)>,
-    cancelled: &'a AtomicBool,
-}
-
-unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> i32 {
-    // SAFETY: data points to the caller's exclusive stack snapshot for this enumeration.
-    let snapshot = unsafe { &mut *(data as *mut Windows<'_>) };
-    if snapshot.cancelled.load(Ordering::Acquire) {
-        return 0;
-    }
-    if let Some(window) = Foreground::identify(hwnd)
-        && snapshot.processes.births.contains_key(&window.process())
-    {
-        snapshot.windows.push((window, eligible(window)));
-    }
-    1
-}
-
-fn eligible(window: Foreground) -> Option<bool> {
-    let hwnd = window.hwnd();
-    // SAFETY: these queries borrow the HWND. The DWORD output is live and
-    // correctly sized. A failed DWM query is not evidence of visibility.
-    unsafe {
-        if !window.external_application()
-            || IsWindowVisible(hwnd) == 0
-            || IsWindowEnabled(hwnd) == 0
-            || GetAncestor(hwnd, GA_ROOT) != hwnd
-            || !GetWindow(hwnd, GW_OWNER).is_null()
-            || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
-                != 0
-        {
-            return Some(false);
-        }
-        let mut cloaked = 0u32;
-        let status = DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED as u32,
-            (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        );
-        if !window.exists() {
-            return None;
-        }
-        visible_on_desktop(status, cloaked)
-    }
-}
-
-fn visible_on_desktop(status: i32, cloaked: u32) -> Option<bool> {
-    (status >= 0).then_some(cloaked == 0)
 }
 
 #[cfg(test)]

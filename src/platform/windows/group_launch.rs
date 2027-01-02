@@ -15,6 +15,8 @@ use crate::core::launch_groups::{Group, Member, Target, generic_host, supports_a
 use crate::core::library;
 use crate::core::model::{AppItem, identity};
 
+pub(super) mod layout;
+
 const STARTUP_GRACE: Duration = Duration::from_secs(15);
 
 // Distinct catalogue entries can deliberately monitor the same executable.
@@ -85,25 +87,33 @@ pub(crate) fn run(
                 },
             )
         },
-        |request, index| {
-            let Ok(apartment) = shell::Apartment::new() else {
-                return (State::Failed, "Windows Shell 初始化失败");
-            };
-            let member = &request.group.members[index];
-            if !member.is_app() {
-                return open_target(member, request, || {
-                    stopping.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire)
-                });
-            }
-            if let Some(item) = &request.items[index] {
-                execute(
-                    member, item, &apartment, request, pending, stopping, cancelled,
-                )
-            } else {
-                (State::Failed, "应用入口不可用，请重新选择应用")
-            }
-        },
+        |request, index| ordinary(request, index, pending, stopping, cancelled),
     )
+}
+
+fn ordinary(
+    request: &Request,
+    index: usize,
+    pending: &Pending,
+    stopping: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> Outcome {
+    let Ok(apartment) = shell::Apartment::new() else {
+        return (State::Failed, "Windows Shell 初始化失败");
+    };
+    let member = &request.group.members[index];
+    if !member.is_app() {
+        return open_target(member, request, || {
+            stopping.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire)
+        });
+    }
+    if let Some(item) = &request.items[index] {
+        execute(
+            member, item, &apartment, request, pending, stopping, cancelled,
+        )
+    } else {
+        (State::Failed, "应用入口不可用，请重新选择应用")
+    }
 }
 
 fn open_target(member: &Member, request: &Request, cancelled: impl Fn() -> bool) -> Outcome {
@@ -158,10 +168,12 @@ fn coordinate(
             .map(|(member, id)| Entry {
                 id: id.clone(),
                 name: member.display_name.clone(),
+                layout: None,
                 state: State::Queued,
                 message: "",
             })
             .collect(),
+        dispatched: false,
         done: false,
         history_saved: true,
         whole_group: request.whole_group,
@@ -211,7 +223,7 @@ fn coordinate(
         // not strand the service's busy flag with an incomplete result.
         for worker in workers {
             if worker.join().is_err() {
-                eprintln!("event=group_worker_failed");
+                crate::diagnostic!("event=group_worker_failed");
             }
         }
     });
@@ -230,6 +242,7 @@ fn coordinate(
         urls: request.calls.urls.into_inner(),
         brokers: request.calls.brokers.into_inner(),
     };
+    final_report.dispatched = true;
     final_report.done = true;
     final_report
 }
@@ -709,6 +722,64 @@ mod tests {
         request.group.members[2] = Member::from_app(&running).unwrap();
         request.items[2] = Some(running);
         request
+    }
+
+    #[test]
+    fn wl05_incomplete_batch_preserves_known_success_and_blocks_resubmission() {
+        use super::super::group_layout::{Cancellation, batch::Batch};
+        let dir = tempfile::tempdir().unwrap();
+        let request = elevation_request(dir.path());
+        let items = request
+            .items
+            .into_iter()
+            .flatten()
+            .map(|item| (item.id.clone(), item))
+            .collect();
+        let sta = shell::Apartment::new().unwrap();
+        let cancel = Cancellation::new().unwrap();
+        let batch = Batch {
+            group: &request.group,
+            items: &items,
+            apartment: &sta,
+            cancel: &cancel,
+            owner: 0,
+            run_id: 90,
+        };
+        let pending = Pending::default();
+        let id = request.group.members[0].app_id.clone();
+        let (report, launches) = layout::dispatch(
+            &batch,
+            &pending,
+            |_| {},
+            |targets, _| {
+                assert_eq!(targets.len(), 2);
+                Ok(vec![(id.clone(), true)])
+            },
+        );
+        assert_eq!(report.entries[0].state, State::Submitted);
+        assert_eq!(report.entries[1].state, State::NeedsReview);
+        assert_eq!(report.entries[2].state, State::AlreadyRunning);
+        assert!(launches.contains_key(&id));
+        assert!(!launches.contains_key(&request.group.members[1].app_id));
+        let next = Batch {
+            run_id: 91,
+            ..batch
+        };
+        let (report, _) = layout::dispatch(
+            &next,
+            &pending,
+            |_| {},
+            |targets, _| {
+                assert!(targets.is_empty());
+                Ok(Vec::new())
+            },
+        );
+        assert!(
+            report.entries[..2]
+                .iter()
+                .all(|e| e.state == State::Pending)
+        );
+        assert_eq!(report.calls.apps, 0);
     }
 
     #[test]

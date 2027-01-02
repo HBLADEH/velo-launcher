@@ -2,6 +2,7 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
+    NotRequested,
     Queued,
     Checking,
     Submitted,
@@ -27,6 +28,7 @@ impl State {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::NotRequested => "未请求启动",
             Self::Queued => "等待启动",
             Self::Checking => "正在检查",
             Self::Submitted => "已发送启动请求",
@@ -78,8 +80,89 @@ pub struct Retry {
     pub force: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Skip {
+    ElevationSkipped,
+    SessionLost,
+    EntryUnavailable,
+    MainProgramRequired,
+    GenericHost,
+    PackagedApp,
+    NotRunning,
+    RunningWithoutWindow,
+    Minimized,
+    MultipleCandidates,
+    ConflictingClaims,
+    ElevationRequired,
+    Unverified,
+    BoundsUnavailable,
+}
+
+impl Skip {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ElevationSkipped => "已跳过管理员授权",
+            Self::SessionLost => "管理员会话中断，请核对窗口状态后重试",
+            Self::EntryUnavailable => "应用入口已变化或无法读取，请重新选择应用",
+            Self::MainProgramRequired => "无法确认运行目标，请先配置运行检测主程序",
+            Self::GenericHost => "通用宿主无法识别应用窗口，请指定实际主程序",
+            Self::PackagedApp => "暂不支持商店包应用或应用执行别名",
+            Self::NotRunning => "应用未运行，请先打开应用",
+            Self::RunningWithoutWindow => "进程在后台运行，暂无可见窗口",
+            Self::Minimized => "窗口已最小化，请先还原到期望位置再重新记录",
+            Self::MultipleCandidates => "找到多个窗口，请只保留一个目标窗口",
+            Self::ConflictingClaims => "多个成员对应同一窗口，请检查运行检测主程序",
+            Self::ElevationRequired => "目标进程权限较高或访问受限，需要管理员授权",
+            Self::Unverified => "无法核验窗口身份，请检查应用后重试",
+            Self::BoundsUnavailable => "无法读取窗口位置，请还原窗口后重新记录",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutReason {
+    Probe(Skip),
+    MonitorFallback,
+    PartialRestore,
+    ExistingDisabled,
+    LaunchUnavailable,
+    UserMoved,
+    Timeout,
+    WriteFailed,
+    EnvironmentUnavailable,
+    MissingReceipt,
+}
+
+impl LayoutReason {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Probe(skip) => skip.message(),
+            Self::MonitorFallback => "显示器未连接，已移至主屏",
+            Self::PartialRestore => "位置、大小或前后顺序未完全恢复",
+            Self::ExistingDisabled => "未开启同时调整已打开的窗口",
+            Self::LaunchUnavailable => "启动未完成，未调整窗口",
+            Self::UserMoved => "用户已移动窗口，已停止调整",
+            Self::Timeout => "等待窗口超时，请在应用打开后重试",
+            Self::WriteFailed => "无法调整窗口，请检查权限后重试",
+            Self::EnvironmentUnavailable => "无法读取桌面或显示器，请重试",
+            Self::MissingReceipt => "未收到操作结果，请核对窗口后重试",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutState {
+    Waiting,
+    Restored,
+    Partial(LayoutReason),
+    Skipped(LayoutReason),
+    Failed(LayoutReason),
+    Cancelled,
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
+    pub layout: Option<LayoutState>,
     pub id: EntryId,
     pub name: String,
     pub state: State,
@@ -102,6 +185,7 @@ pub struct Report {
     pub group_id: String,
     pub name: String,
     pub entries: Vec<Entry>,
+    pub dispatched: bool,
     pub done: bool,
     pub history_saved: bool,
     pub whole_group: bool,
@@ -165,10 +249,44 @@ impl Report {
                 .all(|entry| entry.state == State::AlreadyRunning)
     }
 
+    pub fn layout_counts(&self) -> (usize, usize) {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.layout)
+            .fold((0, 0), |(ok, total), state| {
+                (ok + usize::from(state == LayoutState::Restored), total + 1)
+            })
+    }
+
+    pub fn hide_after_restore(&self) -> bool {
+        let (ok, total) = self.layout_counts();
+        self.all_already_running() && total > 0 && ok == total
+    }
+
+    pub fn restore_only(&self) -> bool {
+        self.entries
+            .first()
+            .is_some_and(|e| e.state == State::NotRequested)
+    }
+
     /// Keep the name and per-application details out of the compact timeline header.
     pub fn activity_summary(&self) -> String {
         if self.entries.is_empty() {
             return "组合不可用".into();
+        }
+        let (ok, total) = self.layout_counts();
+        if total > 0 && (self.restore_only() || self.dispatched) {
+            let status = if self.done {
+                "已恢复"
+            } else {
+                "正在恢复"
+            };
+            let failed = self.entries.iter().filter(|e| e.state.retryable()).count();
+            return if failed > 0 {
+                format!("{failed} 项启动未完成 · 布局{status} {ok}/{total}")
+            } else {
+                format!("布局{status} {ok}/{total}")
+            };
         }
         if !self.done {
             return "正在启动…".into();
@@ -209,6 +327,9 @@ impl Report {
                 .filter(|entry| entry.state == state)
                 .count()
         };
+        if self.restore_only() {
+            return format!("{} · {}", self.name, self.activity_summary());
+        }
         let mut text = format!(
             "{} · 已请求 {} · 已运行 {} · 待确认 {} · 失败 {}",
             self.name,
@@ -217,6 +338,10 @@ impl Report {
             count(State::NeedsReview) + count(State::NeedsConfiguration) + count(State::Pending),
             count(State::Failed)
         );
+        let (ok, total) = self.layout_counts();
+        if total > 0 {
+            text.push_str(&format!(" · 布局已恢复 {ok}/{total}"));
+        }
         let cancelled = count(State::Cancelled);
         if cancelled != 0 {
             text.push_str(&format!(" · 已取消 {cancelled}"));
@@ -248,9 +373,11 @@ mod tests {
                     id: EntryId::App(String::new()),
                     name: String::new(),
                     state,
+                    layout: None,
                     message: "",
                 })
                 .collect(),
+            dispatched: true,
             done: true,
             history_saved: true,
             whole_group: true,
@@ -286,9 +413,11 @@ mod tests {
                 id,
                 name: String::new(),
                 state: State::Submitted,
+                layout: None,
                 message: "",
             })
             .collect(),
+            dispatched: true,
             done: true,
             history_saved: true,
             whole_group: true,
@@ -313,6 +442,7 @@ mod tests {
             group_id: "group:synthetic".into(),
             name: "Synthetic group".into(),
             entries: Vec::new(),
+            dispatched: true,
             done: true,
             history_saved: true,
             whole_group: true,
@@ -328,6 +458,7 @@ mod tests {
                 id: EntryId::App("first".into()),
                 name: "First".into(),
                 state,
+                layout: None,
                 message: "",
             }];
             assert_eq!(report.all_already_running(), state == State::AlreadyRunning);

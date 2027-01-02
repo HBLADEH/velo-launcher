@@ -2,6 +2,8 @@
 
 mod graph;
 #[cfg(test)]
+pub(crate) mod layout_tests;
+#[cfg(test)]
 mod mixed_tests;
 mod wire;
 pub use graph::{Leaf, MemberKey};
@@ -13,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::group_layout::{LayoutMode, WindowLayout, WindowPlacementRecord, layout_eligibility};
 use super::indexer;
 use super::model::{AppItem, LAUNCH_GROUP_SOURCE};
 use super::normalize::normalize;
@@ -226,11 +229,44 @@ pub struct Group<M = Member> {
     pub name: String,
     pub aliases: Vec<String>,
     pub members: Vec<M>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "wire::layout"
+    )]
+    pub layout: Option<WindowLayout>,
     #[serde(flatten)]
     pub unknown: UnknownFields,
 }
 
 impl Group {
+    pub(super) fn contains_sub_group(&self) -> bool {
+        self.members.iter().any(|m| m.reference().is_some())
+    }
+
+    fn prune_layout(&mut self) {
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        let count = layout.windows.len();
+        layout.windows.retain(|w| {
+            self.members
+                .iter()
+                .any(|m| m.is_app() && m.app_id == w.app_id)
+        });
+        if layout.windows.is_empty() {
+            self.layout = None;
+        } else if layout.windows.len() != count {
+            layout.windows.sort_by_key(|w| w.z_rank);
+            layout.renumber();
+        }
+    }
+
+    fn disable_layout(&mut self) {
+        if let Some(layout) = &mut self.layout {
+            layout.enabled = false;
+        }
+    }
+
     pub(super) fn catalog_item(&self, pinned: bool) -> AppItem {
         AppItem {
             id: self.id.clone(),
@@ -291,6 +327,9 @@ impl Group {
                 return Err(invalid(format!("「{}」中存在重复成员", self.name)));
             }
         }
+        if let Some(layout) = &self.layout {
+            layout.validate(&self.members)?;
+        }
         Ok(())
     }
 }
@@ -322,18 +361,10 @@ impl JsonDocument for Collection {
         Ok(())
     }
 
-    fn before_commit(&self, path: &Path, current: &Self) -> Result<()> {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && current == &Self::default() => {
-                return Ok(());
-            }
-            Err(e) => return Err(DataError::new("read current launch groups", e)),
-        };
-        if &Self::decode(&bytes)? != current {
-            return Err(invalid("组合文件已变化，请重新载入"));
-        }
-        if current.version == 1 && self.version == 2 {
+    fn before_commit(&self, path: &Path, current: &Self, original: Option<&[u8]>) -> Result<()> {
+        if self.version > current.version
+            && let Some(bytes) = original
+        {
             use std::os::windows::fs::MetadataExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
             let directory = path.with_file_name("backups");
@@ -345,13 +376,14 @@ impl JsonDocument for Collection {
             {
                 return Err(invalid("备份目录不可用，已取消升级"));
             }
-            super::storage::preserve_bytes(&directory, "launch-groups-v1", &bytes)?;
+            let prefix = format!("launch-groups-v{}", current.version);
+            super::storage::preserve_bytes(&directory, &prefix, bytes)?;
         }
         Ok(())
     }
 
     fn validate(&self) -> Result<()> {
-        if !matches!(self.version, 1 | 2)
+        if !matches!(self.version, 1..=3)
             || self.groups.len() > MAX_GROUPS
             || self.pinned.len() > MAX_GROUPS
         {
@@ -361,6 +393,12 @@ impl JsonDocument for Collection {
         let mut names = BTreeSet::new();
         for group in &self.groups {
             group.validate()?;
+            if self.version < 3 && group.layout.is_some() {
+                return Err(invalid("窗口布局必须使用版本 3"));
+            }
+            if self.version == 3 && group.unknown.contains_key("layout") {
+                return Err(invalid("窗口布局字段冲突"));
+            }
             if self.version == 1 && group.members.iter().any(|m| !m.is_app()) {
                 return Err(invalid("新版成员必须使用版本 2"));
             }
@@ -425,15 +463,28 @@ impl Collection {
         Ok(next)
     }
 
-    pub fn with_group(&self, group: Group) -> Result<Self> {
+    pub fn with_group(&self, mut group: Group) -> Result<Self> {
         let mut next = self.clone();
-        if group.members.iter().any(|m| !m.is_app()) {
-            next.version = 2;
+        if group.contains_sub_group() {
+            group.disable_layout();
+            group.prune_layout();
+        } else if group.layout.as_ref().is_some_and(|l| l.windows.is_empty()) {
+            group.layout = None;
+        }
+        if group.layout.is_some() {
+            next.version = 3;
+        } else if group.members.iter().any(|m| !m.is_app()) {
+            next.version = next.version.max(2);
         }
         if let Some(existing) = next.groups.iter_mut().find(|old| old.id == group.id) {
             *existing = group;
         } else {
             next.groups.push(group);
+        }
+        if self.version < 3 && next.version == 3 {
+            for group in &mut next.groups {
+                group.preserve_legacy_layout();
+            }
         }
         next.validate()?;
         Ok(next)
@@ -446,6 +497,9 @@ impl Collection {
         }
         next.groups.retain(|group| group.id != id);
         for group in &mut next.groups {
+            if group.members.iter().any(|m| m.reference() == Some(id)) {
+                group.disable_layout();
+            }
             group.members.retain(|m| m.reference() != Some(id));
         }
         next.pinned.retain(|pinned| pinned != id);
@@ -458,16 +512,25 @@ impl Collection {
 /// and continue loading the normal application catalogue; no source is rewritten.
 pub fn open(directory: &Path) -> Result<Store<Collection>> {
     let path = directory.join(GROUPS_FILE);
-    let collection = match std::fs::read(&path) {
-        Ok(bytes) => Collection::decode(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Collection::default(),
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(DataError::new("read launch groups", error)),
     };
-    Ok(Store::from_loaded(path, collection))
+    let collection = bytes
+        .as_deref()
+        .map(Collection::decode)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(Store::from_loaded(path, collection).tracking_source(bytes.as_deref()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DraftTicket(u64);
+
+/// Capture invalidation must not discard unrelated files from the same drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureTicket(u64);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Merge {
@@ -482,19 +545,29 @@ pub struct Merge {
 #[derive(Default)]
 pub struct Draft {
     generation: u64,
+    capture_generation: u64,
+    enabled_before_sub_group: Option<bool>,
     group: Option<Group>,
     baseline: Option<Group>,
 }
 
 impl Draft {
-    pub fn open(&mut self, group: Group) {
+    pub fn open(&mut self, mut group: Group) {
         self.generation = self.generation.wrapping_add(1);
+        self.cancel_capture();
+        self.enabled_before_sub_group = None;
+        if group.contains_sub_group() {
+            group.disable_layout();
+            group.prune_layout();
+        }
         self.baseline = Some(group.clone());
         self.group = Some(group);
     }
 
     pub fn close(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.cancel_capture();
+        self.enabled_before_sub_group = None;
         self.group = None;
         self.baseline = None;
     }
@@ -505,6 +578,142 @@ impl Draft {
 
     pub fn ticket(&self) -> DraftTicket {
         DraftTicket(self.generation)
+    }
+
+    pub fn begin_capture(&mut self) -> Result<CaptureTicket> {
+        let group = self.group().ok_or_else(|| invalid("组合草稿已关闭"))?;
+        layout_eligibility(group, LayoutMode::Capture)
+            .map_err(|reason| invalid(format!("无法记录窗口布局：{reason:?}")))?;
+        self.cancel_capture();
+        Ok(CaptureTicket(self.capture_generation))
+    }
+
+    pub fn cancel_capture(&mut self) {
+        self.capture_generation = self.capture_generation.wrapping_add(1);
+    }
+
+    pub fn capture_current(&self, ticket: CaptureTicket) -> bool {
+        ticket.0 == self.capture_generation && self.group.is_some()
+    }
+
+    /// The confirmed selection is ranked independently. Unmatched old windows
+    /// keep their original monitor data and follow the new ones in old Z order.
+    pub fn apply_capture(
+        &mut self,
+        ticket: CaptureTicket,
+        windows: Vec<WindowPlacementRecord>,
+    ) -> Result<bool> {
+        self.apply_selection(ticket, windows, &BTreeSet::new())
+    }
+
+    pub fn apply_selection(
+        &mut self,
+        ticket: CaptureTicket,
+        windows: Vec<WindowPlacementRecord>,
+        removed: &BTreeSet<String>,
+    ) -> Result<bool> {
+        if !self.capture_current(ticket) {
+            return Ok(false);
+        }
+        self.cancel_capture();
+        let Some(group) = &mut self.group else {
+            return Ok(false);
+        };
+        if windows.is_empty() || layout_eligibility(group, LayoutMode::Capture).is_err() {
+            return Ok(false);
+        }
+        let mut next = WindowLayout {
+            enabled: true,
+            move_existing: true,
+            restore_z_order: true,
+            windows,
+            unknown: UnknownFields::new(),
+        };
+        next.validate(&group.members)?;
+        next.windows.sort_by_key(|w| w.z_rank);
+        if let Some(old) = group.layout.take() {
+            next.enabled = old.enabled;
+            next.move_existing = old.move_existing;
+            next.restore_z_order = old.restore_z_order;
+            next.unknown = old.unknown;
+            let mut retained = old.windows;
+            retained.sort_by_key(|w| w.z_rank);
+            for window in retained {
+                if let Some(updated) = next.windows.iter_mut().find(|w| w.app_id == window.app_id) {
+                    for (key, value) in window.unknown {
+                        updated.unknown.entry(key).or_insert(value);
+                    }
+                } else if !removed.contains(&window.app_id) {
+                    next.windows.push(window);
+                }
+            }
+            next.renumber();
+        }
+        // The saved group must compare equal to the draft even on v1/v2 collisions.
+        group.preserve_legacy_layout();
+        group.layout = Some(next);
+        Ok(true)
+    }
+
+    pub fn set_layout_options(
+        &mut self,
+        enabled: bool,
+        move_existing: bool,
+        restore_z_order: bool,
+    ) -> bool {
+        let Some(group) = &mut self.group else {
+            return false;
+        };
+        if layout_eligibility(group, LayoutMode::RestoreOnly).is_err() {
+            return false;
+        }
+        let Some(layout) = &mut group.layout else {
+            return false;
+        };
+        layout.enabled = enabled;
+        layout.move_existing = move_existing;
+        layout.restore_z_order = restore_z_order;
+        true
+    }
+
+    pub fn clear_layout(&mut self) {
+        self.cancel_capture();
+        self.enabled_before_sub_group = None;
+        if let Some(group) = &mut self.group {
+            group.layout = None;
+        }
+        self.restore_legacy_extension();
+    }
+
+    fn restore_legacy_extension(&mut self) {
+        // Clearing an unsaved first capture also undoes the extension rename.
+        if let (Some(group), Some(base)) = (&mut self.group, &self.baseline)
+            && group.layout.is_none()
+            && base.unknown.contains_key("layout")
+            && !group.unknown.contains_key("layout")
+        {
+            group.unknown.clone_from(&base.unknown);
+        }
+    }
+
+    fn members_changed(&mut self, had_sub_group: bool) {
+        self.cancel_capture();
+        let Some(group) = &mut self.group else { return };
+        group.prune_layout();
+        match (had_sub_group, group.contains_sub_group()) {
+            (false, true) => {
+                self.generation = self.generation.wrapping_add(1);
+                self.enabled_before_sub_group = group.layout.as_ref().map(|l| l.enabled);
+                group.disable_layout();
+            }
+            (true, false) => {
+                if let Some(layout) = &mut group.layout {
+                    layout.enabled = self.enabled_before_sub_group.take().unwrap_or(false);
+                }
+            }
+            _ => {}
+        }
+        self.restore_legacy_extension();
     }
 
     pub fn dirty(&self) -> bool {
@@ -530,6 +739,7 @@ impl Draft {
             return result;
         }
         if let Some(group) = &mut self.group {
+            let had_sub_group = group.contains_sub_group();
             for member in members {
                 let key = member.key().ok();
                 if group.members.iter().any(|old| old.key().ok() == key) {
@@ -541,18 +751,23 @@ impl Draft {
                     result.added += 1;
                 }
             }
+            if result.added > 0 {
+                self.members_changed(had_sub_group);
+            }
         }
         result
     }
 
     pub fn remove(&mut self, app_id: &str) {
         if let Some(group) = &mut self.group {
+            let had_sub_group = group.contains_sub_group();
             group
                 .members
                 .retain(|member| !member.is_app() || member.app_id != app_id);
             // A file already queued for inspection must not re-add a removed
             // member. Other late files can be explicitly dragged again.
             self.generation = self.generation.wrapping_add(1);
+            self.members_changed(had_sub_group);
         }
     }
 
@@ -560,8 +775,10 @@ impl Draft {
         if let Some(group) = &mut self.group
             && index < group.members.len()
         {
+            let had_sub_group = group.contains_sub_group();
             group.members.remove(index);
             self.generation = self.generation.wrapping_add(1);
+            self.members_changed(had_sub_group);
         }
     }
 
@@ -581,6 +798,7 @@ impl Draft {
         {
             return Err(invalid("该目标已经在组合中"));
         }
+        let had_sub_group = group.contains_sub_group();
         if let Some(index) = index {
             let old = group
                 .members
@@ -598,6 +816,7 @@ impl Draft {
             }
             group.members.push(member);
         }
+        self.members_changed(had_sub_group);
         Ok(())
     }
 
@@ -614,6 +833,7 @@ impl Draft {
                     .or_insert_with(|| value.clone());
             }
             member.running_rule = rule;
+            self.cancel_capture();
         }
     }
 
@@ -628,12 +848,17 @@ impl Draft {
         };
         let changed = member.launch_as_admin != enabled;
         member.launch_as_admin = enabled;
+        if changed {
+            self.cancel_capture();
+        }
         changed
     }
 
     /// Call only with the group returned by a successful durable commit.
     pub fn committed(&mut self, saved: &Group) {
         if self.group.as_ref() == Some(saved) {
+            self.cancel_capture();
+            self.enabled_before_sub_group = None;
             self.baseline = Some(saved.clone());
         }
     }
@@ -859,7 +1084,7 @@ mod tests {
         let path = directory.path().join("launch-groups.json");
         for bytes in [
             b"{ invalid original\r\n".as_slice(),
-            br#"{"version":3,"groups":[],"future":"keep"}"#,
+            br#"{"version":4,"groups":[],"future":"keep"}"#,
             br#"{"version":1,"groups":null}"#,
         ] {
             std::fs::write(&path, bytes).unwrap();

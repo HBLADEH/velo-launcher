@@ -53,13 +53,17 @@ export component RotatingGlyph inherits Rectangle {
     in property <string> icon-key;
     in property <angle> angle;
     in property <color> tint;
-    private property <float> center: root.icon-key == "refresh" ? 10 : 12;
+    private property <float> center: root.icon-key == "settings" ? 12 : 10;
     private property <float> cosine: cos(root.angle);
     private property <float> sine: sin(root.angle);
     function rx(x: float, y: float) -> float { return root.center + (x - root.center) * root.cosine - (y - root.center) * root.sine; }
     function ry(x: float, y: float) -> float { return root.center + (x - root.center) * root.sine + (y - root.center) * root.cosine; }
 """]
-    for name, file, size in (("refresh", "ic_fluent_arrow_clockwise_20_regular.svg", 20), ("settings", "ic_fluent_settings_24_regular.svg", 24)):
+    for name, file, size in (
+        ("refresh", "ic_fluent_arrow_clockwise_20_regular.svg", 20),
+        ("settings", "ic_fluent_settings_24_regular.svg", 24),
+        ("chevron", "ic_fluent_chevron_down_20_regular.svg", 20),
+    ):
         svg = ET.parse(root / "ui/assets/fluent" / file).getroot()
         parts.append(f'    if root.icon-key == "{name}": Path {{\n        width: parent.width; height: parent.height; viewbox-width: {size}; viewbox-height: {size}; fill: root.tint;\n')
         for path in svg.findall("{http://www.w3.org/2000/svg}path"):

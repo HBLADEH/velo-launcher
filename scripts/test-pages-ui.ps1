@@ -48,6 +48,8 @@ foreach ($mode in @('pages-smoke-test','pages-restart-test')) {
     $process = Start-Process -FilePath $Executable -ArgumentList $arguments `
         -WindowStyle Hidden -PassThru -RedirectStandardError $log
     try {
+        # Windows PowerShell 5.1 needs the redirected process handle before exit to retain ExitCode.
+        [void]$process.Handle
         $deadline = [DateTime]::UtcNow.AddSeconds(100)
         $memorySamples = [Collections.Generic.List[object]]::new()
         $sampleClock = [Diagnostics.Stopwatch]::StartNew()
@@ -116,7 +118,7 @@ foreach ($mode in @('pages-smoke-test','pages-restart-test')) {
         }
     } finally { if (-not $process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue } }
 }
-$saved = Get-Content -LiteralPath (Join-Path $dataDirectory 'config.json') -Raw | ConvertFrom-Json
+$saved = Get-Content -LiteralPath (Join-Path $dataDirectory 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($saved.result_layout -ne 'grid' -or $saved.max_results -ne 20 -or $saved.auto_check_updates -or -not $saved.keep_open_on_blur -or -not $saved.prefer_existing_window) { throw 'Settings did not survive restart or an unsaved draft was persisted.' }
 if (-not (Test-Path -LiteralPath (Join-Path $dataDirectory 'backup-created.png'))) { throw 'Missing backup screenshot.' }
 $snapshots = @(Get-ChildItem -LiteralPath (Join-Path $dataDirectory 'backups') -Directory -Filter 'velo-*')

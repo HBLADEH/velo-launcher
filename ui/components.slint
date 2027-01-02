@@ -39,6 +39,8 @@ struct ThemePalette {
 }
 
 export global Theme {
+    // Segoe UI 的系统回退在英文 Windows 上可能缺少简体字形。
+    out property <string> ui-font: "Microsoft YaHei UI";
     in-out property <bool> dark: false;
     in-out property <bool> reduce-motion: false;
     in-out property <bool> presented: false;

@@ -320,7 +320,7 @@ impl Controller {
         }
         self.log("workspace_hotkey_error", &format!("error={error}"));
         if !self.diagnostics {
-            eprintln!("{message}");
+            velo_slint::diagnostic!("{message}");
         }
     }
 
@@ -335,7 +335,7 @@ impl Controller {
             observer.event(event, fields);
         }
         if self.diagnostics {
-            eprintln!("event={event} {fields}");
+            velo_slint::diagnostic!("event={event} {fields}");
         }
     }
 

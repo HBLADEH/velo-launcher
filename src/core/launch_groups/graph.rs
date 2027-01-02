@@ -220,3 +220,40 @@ impl Collection {
         Ok(message)
     }
 }
+
+#[test]
+fn nested_layouts_never_participate_in_expansion_or_admin_merge() {
+    use super::layout_tests::{app, child, group, layout};
+    use crate::core::group_layout::{EligibilityReason::ContainsSubGroup, LayoutMode::*};
+
+    let mut admin = app("editor");
+    admin.launch_as_admin = true;
+    let mut groups = Collection::default()
+        .with_group(group("leaf", vec![admin, app("browser")]))
+        .unwrap()
+        .with_group(group("mid", vec![child("leaf"), app("terminal")]))
+        .unwrap()
+        .with_group(group("root", vec![app("editor"), child("mid")]))
+        .unwrap();
+    let before = groups.plan("group:root").unwrap();
+    assert_eq!(before.len(), 3);
+    assert!(before[0].member.launch_as_admin);
+    assert_eq!(before[0].sources.len(), 2);
+    assert!(!before[0].sources[0].admin);
+    assert!(before[0].sources[1].admin);
+
+    // Bypass save normalization to model externally enabled nested groups.
+    groups.version = 3;
+    groups.groups[0].layout = Some(layout(&["browser"]));
+    groups.groups[1].layout = Some(layout(&["terminal"]));
+    groups.groups[2].layout = Some(layout(&["editor"]));
+    let groups = Collection::decode(&serde_json::to_vec(&groups).unwrap()).unwrap();
+    assert_eq!(groups.plan("group:root").unwrap(), before);
+    for raw in &groups.groups[1..] {
+        assert!(raw.layout.as_ref().unwrap().enabled);
+        for mode in [Capture, RestoreOnly, FullLaunch, Retry, ForceLaunch] {
+            assert_eq!(layout_eligibility(raw, mode), Err(ContainsSubGroup));
+        }
+    }
+    assert_eq!(layout_eligibility(&groups.groups[0], FullLaunch), Ok(()));
+}

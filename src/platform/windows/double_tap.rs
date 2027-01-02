@@ -338,7 +338,7 @@ fn check_input(probe: &mut Option<JoinHandle<()>>, callback: &Arc<dyn Fn(Event) 
             }
         }) {
         Ok(thread) => *probe = Some(thread),
-        Err(_) => eprintln!("event=double_tap_probe_unavailable"),
+        Err(_) => crate::diagnostic!("event=double_tap_probe_unavailable"),
     }
 }
 

@@ -469,6 +469,9 @@ export component LauncherPreview inherits Rectangle {
     in property <bool> scanning;
     in property <bool> all-system-tools;
     out property <bool> search-only: !home.has-modules;
+    // Leave room for a complete first row inside the preview's own viewport.
+    out property <length> first-row-height: LauncherMetrics.height(
+        home.tile-top(0, 0) + home.tile-height, root.search-only);
     callback hide-module(int);
     callback viewport-changed();
 

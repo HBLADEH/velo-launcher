@@ -219,7 +219,7 @@ impl Identity {
                         != 0
                         && result == 1
                     {
-                        eprintln!("event=instance_forwarded target_pid={pid}");
+                        crate::diagnostic!("event=instance_forwarded target_pid={pid}");
                         return Ok(());
                     }
                 }

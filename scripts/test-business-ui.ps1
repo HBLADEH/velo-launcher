@@ -20,6 +20,8 @@ $process = Start-Process -FilePath $Executable -ArgumentList '--business-smoke-t
 $memberNames = @('RS10 启动验证', 'RS10 组合乙')
 $members = @()
 try {
+    # Windows PowerShell 5.1 needs the redirected process handle before exit to retain ExitCode.
+    [void]$process.Handle
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     $released = $false
     while (-not $process.WaitForExit(100)) {

@@ -51,7 +51,7 @@ impl Controller {
     }
 
     fn check(&self, passed: bool, name: &str) -> Result<(), String> {
-        eprintln!("event=everything_smoke_assert name={name} passed={passed}");
+        velo_slint::diagnostic!("event=everything_smoke_assert name={name} passed={passed}");
         if passed { Ok(()) } else { Err(name.into()) }
     }
     fn key(app: &AppWindow, key: Key, control: bool) -> bool {
@@ -84,7 +84,7 @@ impl Controller {
         };
         let outcome = self.step(&app);
         if self.started.elapsed() > Duration::from_secs(75) || outcome.is_err() {
-            eprintln!(
+            velo_slint::diagnostic!(
                 "event=everything_smoke_result passed=false stage={}",
                 self.stage.get()
             );
@@ -258,7 +258,7 @@ impl Controller {
                 )?;
                 self.passed.set(true);
                 self.timer.stop();
-                eprintln!("event=everything_smoke_result passed=true");
+                velo_slint::diagnostic!("event=everything_smoke_result passed=true");
                 app.invoke_quit_requested();
             }
             _ => {}

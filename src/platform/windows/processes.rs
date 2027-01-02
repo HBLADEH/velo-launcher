@@ -86,7 +86,10 @@ pub enum Presence {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct FileIdentity {
     pub(super) volume: u64,
     pub(super) index: [u8; 16],
@@ -164,7 +167,7 @@ fn session(pid: u32) -> io::Result<u32> {
     }
 }
 
-fn user(process: HANDLE) -> io::Result<Vec<u8>> {
+pub(super) fn user(process: HANDLE) -> io::Result<Vec<u8>> {
     let mut token = null_mut();
     // SAFETY: process is a live query handle or the current-process pseudo handle;
     // the successful token output becomes owned immediately.
@@ -212,6 +215,21 @@ fn image(process: HANDLE) -> io::Result<FileIdentity> {
     file_identity(&image_path(process)?)
 }
 
+pub(super) fn process_hint(
+    handle: &impl AsRawHandle,
+) -> Option<crate::core::group_layout::ProcessHint> {
+    let raw = handle.as_raw_handle();
+    // SAFETY: a borrowed Shell or Child process handle stays live for both queries.
+    let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(raw) };
+    if pid == 0 {
+        return None;
+    }
+    Some(crate::core::group_layout::ProcessHint {
+        pid,
+        born: checked_born(raw).ok()?,
+    })
+}
+
 pub(super) fn has_image(process: &ProcessHandle, expected: FileIdentity) -> bool {
     image(process.as_raw_handle()).is_ok_and(|actual| actual == expected)
 }
@@ -235,7 +253,33 @@ fn image_path(process: HANDLE) -> io::Result<PathBuf> {
 
 pub(super) struct AppProcess(OwnedHandle);
 
+/// Read-only diagnostic for controlled launch tests. A recycled PID must
+/// still refer to the requested image before reporting its integrity.
+pub fn image_integrity(pid: u32, path: &Path) -> Option<u32> {
+    let (process, actual) = AppProcess::open_image(pid).ok()?;
+    if actual != file_identity(path).ok()? {
+        return None;
+    }
+    ProcessScope::current()?.level(pid, &process).ok().flatten()
+}
+
+pub(super) fn shell_host(name: &str) -> bool {
+    [
+        "ApplicationFrameHost.exe",
+        "RuntimeBroker.exe",
+        "ShellExperienceHost.exe",
+    ]
+    .iter()
+    .any(|host| name.eq_ignore_ascii_case(host))
+}
+
 impl AppProcess {
+    pub(super) fn open_image(pid: u32) -> io::Result<(Self, FileIdentity)> {
+        let process = Self::open(pid)?;
+        let image = process.image_identity()?;
+        Ok((process, image))
+    }
+
     pub(super) fn open(pid: u32) -> io::Result<Self> {
         // SAFETY: only a limited-query handle is needed, and it is owned here.
         OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
@@ -243,17 +287,32 @@ impl AppProcess {
     }
 
     pub(super) fn born(&self) -> Option<u64> {
-        let mut code = 0;
-        let [mut creation, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
-        // SAFETY: all timestamps live on this stack and the process handle is owned.
-        (unsafe {
-            GetExitCodeProcess(self.0.0, &mut code) != 0
-                && code == 259
-                && GetProcessTimes(self.0.0, &mut creation, &mut exit, &mut kernel, &mut user) != 0
-        })
-        .then(|| (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+        self.checked_born().ok()
     }
 
+    pub(super) fn checked_born(&self) -> io::Result<u64> {
+        checked_born(self.0.0)
+    }
+}
+
+pub(super) fn checked_born(handle: HANDLE) -> io::Result<u64> {
+    let mut code = 0;
+    let [mut creation, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: all timestamps live on this stack and the process handle is owned.
+    if unsafe { GetExitCodeProcess(handle, &mut code) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if code != 259 {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    // SAFETY: all four outputs remain writable while the process is borrowed.
+    if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+impl AppProcess {
     pub(super) fn key(&self) -> Option<AppKey> {
         self.key_impl(true)
     }
@@ -283,41 +342,34 @@ impl AppProcess {
         };
         // These generic hosts do not identify the application behind the window.
         let name = path.file_name()?.to_str()?;
-        if [
-            "ApplicationFrameHost.exe",
-            "RuntimeBroker.exe",
-            "ShellExperienceHost.exe",
-        ]
-        .iter()
-        .any(|host| name.eq_ignore_ascii_case(host))
-        {
+        if shell_host(name) {
             return None;
         }
         AppKey::executable(&path)
     }
 
     pub(super) fn integrity(&self) -> Option<u32> {
-        integrity(self.0.0)
+        integrity(self.0.0).ok()
     }
 
     pub(super) fn own_integrity() -> Option<u32> {
         // SAFETY: GetCurrentProcess is a pseudo handle and is never closed here.
-        integrity(unsafe { GetCurrentProcess() })
+        integrity(unsafe { GetCurrentProcess() }).ok()
     }
 }
 
-fn integrity(process: HANDLE) -> Option<u32> {
+fn integrity(process: HANDLE) -> io::Result<u32> {
     let mut token = null_mut();
     // SAFETY: either a live owned query handle or the current process pseudo handle.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-        return None;
+        return Err(io::Error::last_os_error());
     }
-    let token = OwnedHandle::new(token).ok()?;
+    let token = OwnedHandle::new(token)?;
     let mut size = 0u32;
     // SAFETY: null/zero queries the needed capacity, and the token stays alive.
     unsafe { GetTokenInformation(token.0, TokenIntegrityLevel, null_mut(), 0, &mut size) };
     if !(size_of::<TOKEN_MANDATORY_LABEL>() as u32..=4096).contains(&size) {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let mut buffer = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
     // SAFETY: the buffer is aligned and long enough for the label and its SID.
@@ -330,15 +382,17 @@ fn integrity(process: HANDLE) -> Option<u32> {
             &mut size,
         ) == 0
         {
-            return None;
+            return Err(io::Error::last_os_error());
         }
         let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
         let sid = label.Label.Sid;
         if sid.is_null() || IsValidSid(sid) == 0 {
-            return None;
+            return Err(io::ErrorKind::InvalidData.into());
         }
         let count = *GetSidSubAuthorityCount(sid);
-        (count != 0).then(|| *GetSidSubAuthority(sid, u32::from(count) - 1))
+        (count != 0)
+            .then(|| *GetSidSubAuthority(sid, u32::from(count) - 1))
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 }
 
@@ -413,13 +467,16 @@ pub(super) fn visit_processes(
     Ok(())
 }
 
-pub(super) struct SwitchScope {
+pub(super) struct ProcessScope {
     session: u32,
     user: Vec<u8>,
-    integrity: u32,
+    pub(super) integrity: u32,
 }
 
-impl SwitchScope {
+impl ProcessScope {
+    pub(super) fn same_session(&self, pid: u32) -> bool {
+        session(pid).ok() == Some(self.session)
+    }
     pub(super) fn current() -> Option<Self> {
         let session = session(std::process::id()).ok()?;
         // SAFETY: borrowed pseudo handle, never closed.
@@ -432,11 +489,16 @@ impl SwitchScope {
     }
 
     pub(super) fn matches(&self, pid: u32, process: &AppProcess) -> Option<bool> {
-        Some(
-            session(pid).ok()? == self.session
-                && user(process.0.0).ok()? == self.user
-                && process.integrity()? == self.integrity,
-        )
+        Some(self.level(pid, process).ok()? == Some(self.integrity))
+    }
+
+    /// A different login never participates. Switching requires the exact
+    /// level, while read-only capture must also recognize sandboxed children.
+    pub(super) fn level(&self, pid: u32, process: &AppProcess) -> io::Result<Option<u32>> {
+        if session(pid)? != self.session || user(process.0.0)? != self.user {
+            return Ok(None);
+        }
+        integrity(process.0.0).map(Some)
     }
 }
 

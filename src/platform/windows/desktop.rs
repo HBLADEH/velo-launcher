@@ -154,7 +154,7 @@ impl Context {
             Shell_NotifyIconW(NIM_SETVERSION, &data);
             KillTimer(hwnd, RETRY_TIMER);
         }
-        eprintln!("event=tray_icon registered=true physical_size={size}");
+        crate::diagnostic!("event=tray_icon registered=true physical_size={size}");
         true
     }
 
@@ -190,11 +190,11 @@ impl Context {
 
     fn request_menu(&self, hwnd: HWND, coordinates: WPARAM) {
         let Some(anchor) = tray_menu_anchor(hwnd, coordinates) else {
-            eprintln!("event=tray_menu_anchor_unavailable");
+            crate::diagnostic!("event=tray_menu_anchor_unavailable");
             return;
         };
         let Ok(mut pending) = self.menu_request.lock() else {
-            eprintln!("event=tray_menu_request_unavailable");
+            crate::diagnostic!("event=tray_menu_request_unavailable");
             return;
         };
         // One queued notification carries the latest invocation point.
@@ -463,7 +463,7 @@ impl Service {
                         if IsWindow(hwnd) != 0 {
                             DestroyWindow(hwnd);
                         }
-                        eprintln!("event=desktop_stopped tray_removed=true");
+                        crate::diagnostic!("event=desktop_stopped tray_removed=true");
                     }
                     UnregisterClassW(class.as_ptr(), instance);
                 }
@@ -515,7 +515,7 @@ impl Service {
             press.before_blur(visible);
             true
         } else {
-            eprintln!("event=tray_press_state_unavailable");
+            crate::diagnostic!("event=tray_press_state_unavailable");
             false
         }
     }

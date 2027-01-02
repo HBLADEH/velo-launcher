@@ -151,7 +151,7 @@ impl Worker {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            eprintln!("event=everything_worker_shutdown_error");
+            crate::diagnostic!("event=everything_worker_shutdown_error");
         }
     }
     pub fn request_stop(&self) {

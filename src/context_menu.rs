@@ -27,6 +27,10 @@ pub(crate) mod application_action {
     pub const BUILD_GROUP: i32 = 6;
     pub const EDIT_ALIAS: i32 = 7;
     pub const LAUNCH_ORIGINAL: i32 = 8;
+    pub const EDIT_GROUP: i32 = 9;
+    pub const RESTORE_LAYOUT: i32 = 10;
+    pub const EDIT_LAYOUT: i32 = 11;
+    pub const DELETE_GROUP: i32 = 12;
 }
 
 thread_local! {
@@ -88,6 +92,47 @@ impl Menu {
             subject: Some((image, fallback_icon.into())),
             entries,
         }
+    }
+
+    pub fn group(
+        group: &velo_slint::core::launch_groups::Group,
+        pinned: bool,
+        frequent: bool,
+    ) -> Self {
+        use application_action::*;
+        use velo_slint::core::group_layout::{EligibilityReason, LayoutMode, layout_eligibility};
+        let reason = layout_eligibility(group, LayoutMode::RestoreOnly)
+            .err()
+            .map(|why| match why {
+                EligibilityReason::ContainsSubGroup => "含子组合",
+                EligibilityReason::NoApplications => "无应用",
+                EligibilityReason::NoLayout => "未记录",
+                _ => "记录无效",
+            });
+        let layout = |action, name: &str, icon| {
+            let label = reason.map_or_else(|| name.to_owned(), |why| format!("{name} · {why}"));
+            Entry::new(action, &label, icon).disabled_if(reason.is_some())
+        };
+        let mut entries = vec![
+            Entry::new(OPEN, "启动组合", "play").primary(),
+            layout(RESTORE_LAYOUT, "仅恢复布局", "refresh"),
+            layout(EDIT_LAYOUT, "编辑窗口布局", "apps"),
+            Entry::new(EDIT_GROUP, "编辑组合", "edit").group_start(),
+            if pinned {
+                Entry::new(TOGGLE_PIN, "取消固定", "unpin")
+            } else {
+                Entry::new(TOGGLE_PIN, "固定到首页", "pin")
+            },
+        ];
+        if frequent {
+            entries.push(Entry::new(DISMISS_FREQUENT, "移出常用", "dismiss"));
+        }
+        entries.push(
+            Entry::new(DELETE_GROUP, "删除组合", "delete")
+                .group_start()
+                .destructive(),
+        );
+        Self::subject(&group.name, Image::default(), "apps", entries)
     }
 
     pub fn utility(accessible_name: &str, entries: Vec<Entry>) -> Self {
@@ -240,7 +285,7 @@ pub fn update_application_capabilities(ticket: u64, directory: bool, admin: bool
 impl Session {
     fn show(&self) -> bool {
         if let Err(error) = self.view.show() {
-            eprintln!("event=context_menu_error operation=show error={error}");
+            velo_slint::diagnostic!("event=context_menu_error operation=show error={error}");
             self.finish(-1, true);
             return false;
         }
@@ -250,7 +295,9 @@ impl Session {
     fn watch_overflow(self: &Rc<Self>, panel: TrayOverflow, hwnd: NativeWindow) {
         match panel.route_keys(hwnd) {
             Ok(keys) => *self.menu_keys.borrow_mut() = keys,
-            Err(error) => eprintln!("event=context_menu_error operation=keys error={error}"),
+            Err(error) => {
+                velo_slint::diagnostic!("event=context_menu_error operation=keys error={error}")
+            }
         }
         // A non-activating popup won't get Focused(false) when the user
         // leaves Explorer or clicks another icon inside the same flyout.
@@ -279,7 +326,7 @@ impl Session {
                 || native::foreground() as isize == self.previous_foreground);
         self.view.set_presented(false);
         if let Err(error) = self.view.hide() {
-            eprintln!("event=context_menu_error operation=hide error={error}");
+            velo_slint::diagnostic!("event=context_menu_error operation=hide error={error}");
         }
         CURRENT.with_borrow_mut(|current| *current = None);
         let Some(app) = self.app.upgrade() else {
@@ -352,7 +399,7 @@ pub fn open(
     let view = match view {
         Ok(view) => view,
         Err(error) => {
-            eprintln!("event=context_menu_error operation=create error={error}");
+            velo_slint::diagnostic!("event=context_menu_error operation=create error={error}");
             return false;
         }
     };
@@ -498,7 +545,7 @@ pub fn open(
                 session.launcher.filter(|_| attached),
                 overflow.is_some(),
             ) {
-                eprintln!("event=context_menu_error operation=prepare error={error}");
+                velo_slint::diagnostic!("event=context_menu_error operation=prepare error={error}");
                 session.finish(-1, true);
                 return;
             }
@@ -527,7 +574,7 @@ pub fn open(
         });
     });
     if let Err(error) = started {
-        eprintln!("event=context_menu_error operation=schedule error={error}");
+        velo_slint::diagnostic!("event=context_menu_error operation=schedule error={error}");
         session.finish(-1, true);
     }
     true

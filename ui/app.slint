@@ -3,6 +3,7 @@ export { WorkspaceTile, WorkspaceWindow } from "workspace.slint";
 export { UpdateWindow } from "update.slint";
 export { FileEntry } from "file-search.slint";
 import { CustomPanel } from "custom.slint";
+export { LayoutEditor, LayoutAction, LayoutRect, LayoutView, LayoutDetail } from "group-layout.slint";
 export { GroupTargets } from "group-targets.slint";
 import { LaunchGroupsPanel } from "launch-groups.slint";
 import { GroupCard, GroupActivity, GroupMemberRow } from "group-overview.slint";
@@ -36,7 +37,7 @@ export component AppWindow inherits Window {
     in property <bool> update-restarting;
     always-on-top: !root.update-restarting;
     background: Theme.bg;
-    default-font-family: "Segoe UI";
+    default-font-family: Theme.ui-font;
     default-font-size: 12px;
 
     in property <string> renderer-label;
@@ -54,6 +55,8 @@ export component AppWindow inherits Window {
     in property <int> group-frequent;
     pure callback group-validation(string, string) -> string;
     pure callback group-name-length(string) -> int;
+    callback group-menu(string, length, length, bool);
+    public function reveal-group-layout() { groups-panel.reveal-layout(); }
     public function begin-group-editor(existing: bool) { groups-panel.begin(existing); }
     in property <[LauncherItem]> group-sources;
     in property <[GroupMemberRow]> group-members;
@@ -836,8 +839,9 @@ export component AppWindow inherits Window {
                 return-to-picking => { root.group-return-to-picking(); } tab-changed => { root.group-filter-changed(); }
                 pin-busy: root.management-busy;
                 pin-toggled(id) => { root.item-pin-toggled(id); }
-                close => { root.group-close(); } create => { root.group-new(); } edit(id) => { root.group-edit(id); } remove-group(id) => { root.group-delete(id); }
+                close => { root.group-close(); } create => { root.group-new(); } edit(id) => { root.group-edit(id); }
                 save => { root.group-save(); } save-and-run => { root.group-save-and-run(); }
+                menu(id,x,y,key) => { root.group-menu(id,x,y,key); }
                 run(id) => { root.group-run(id); }
                 add(id) => { root.group-add(id); } remove(id) => { root.group-remove(id); }
                 detect(id) => { root.group-detect(id); }

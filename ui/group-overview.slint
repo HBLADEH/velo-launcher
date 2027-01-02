@@ -1,19 +1,21 @@
+import { LayoutEditor } from "group-layout.slint";
+import { RotatingGlyph } from "rotating-icons.slint";
 import { ActionButton, ContentScroll, FooterHint, FooterKey, Glyph, LauncherIcon, LauncherItem, Theme } from "components.slint";
 
 export struct GroupMemberRow {
     id: string, name: string, status: string, review: bool,
     admin-supported: bool, launch-as-admin: bool,
     member-kind: string, retry-token: string, switch-run: string, switch-group: string,
-    label: string, detail: string, tone: string,
+    label: string, detail: string, tone: string, layout-label: string, layout-detail: string,
 }
 
 export struct GroupCard {
-    id: string, name: string, pinned: bool, apps: [LauncherItem],
+    id: string, name: string, pinned: bool, layout-summary: string, apps: [LauncherItem],
 }
 
 export struct GroupActivity {
     id: string, run-id: string, name: string, time: string,
-    summary: string, note: string, warning: bool,
+    summary: string, note: string, warning: bool, manual: bool, has-layout: bool, can-restore: bool,
     apps: [LauncherItem], results: [GroupMemberRow],
 }
 
@@ -25,7 +27,9 @@ global Style {
     out property <color> success: Theme.dark ? #96dbb6 : #087046;
     out property <length> radius: 13px;
     out property <length> header: 68px;
-    out property <length> result: 56px;
+    out property <length> result: 64px;
+    out property <length> legend: 25px;
+    out property <length> actions: 78px;
     out property <length> grid-row: 74px;
     out property <length> gap: 12px;
 }
@@ -65,9 +69,10 @@ component Card inherits Rectangle {
     in property <bool> enabled;
     in property <bool> pin-busy;
     in property <int> columns;
-    callback toggle(); callback pin(); callback launch(); callback more();
+    callback toggle(); callback pin(); callback launch(); callback more(bool);
     private property <length> pad: root.compact ? 14px : 22px;
-    private property <length> header: root.expanded ? Style.header : root.height;
+    private property <length> badge: !root.expanded && root.group.layout-summary != "" ? 22px : 0px;
+    private property <length> header: root.expanded ? Style.header : root.height - root.badge;
     private property <length> title-width: root.expanded ? launch-btn.x - root.pad - 12px : root.width * 0.21;
     border-radius: Style.radius;
     background: root.selected ? Style.picked : hit.has-hover ? Theme.hover : Theme.surface;
@@ -83,6 +88,13 @@ component Card inherits Rectangle {
     if !root.expanded: Text {
         x: title.x; y: title.y + 33px; width: 90px; text: root.group.apps.length + " 项";
         color: Theme.muted; font-size: 13px;
+    }
+    if root.group.layout-summary != "": Rectangle {
+        x: root.pad; y: root.expanded ? parent.height - 28px : root.header - 4px;
+        width: parent.width - 2 * self.x; height: 21px;
+        Glyph { x: 0px; width: 15px; height: 15px; y: 3px; icon-key: "monitor"; colorize: Style.accent; }
+        Text { x: 21px; height: parent.height; vertical-alignment: center;
+            text: root.group.layout-summary; color: Style.accent; font-size: 12px; }
     }
     if root.expanded: Rectangle {
         y: Style.header - 5px; x: root.pad; width: parent.width - 2 * self.x; height: 1px; background: Theme.border;
@@ -108,7 +120,7 @@ component Card inherits Rectangle {
         enabled: root.enabled; mouse-cursor: pointer;
         clicked => { root.toggle(); }
         pointer-event(event) => {
-            if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.more(); }
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.up { root.more(false); }
         }
     }
     ActionButton {
@@ -130,10 +142,10 @@ component Card inherits Rectangle {
         x: launch-btn.x + launch-btn.width + 6px; y: (root.header - self.height) / 2;
         width: 32px; height: 32px; flat: true; icon-key: "more"; icon-color: Theme.fg;
         text: root.group.name + "的更多操作"; enabled: root.enabled;
-        activated => { root.more(); }
+        activated => { root.more(true); }
     }
     accessible-role: button;
-    accessible-label: (root.expanded ? "收起 " : "查看成员 ") + root.group.name;
+    accessible-label: (root.expanded ? "收起 " : "查看成员 ") + root.group.name + " " + root.group.layout-summary;
     accessible-action-default => { if root.enabled { root.toggle(); } }
 }
 
@@ -146,6 +158,7 @@ component ActivityRow inherits Rectangle {
     in property <bool> compact;
     in property <bool> enabled;
     in property <bool> retryable;
+    callback reveal(length, length);
     callback toggle(); callback edit(); callback retry(string, string);
     callback activate-member(string, string, string); callback force(string, string);
     private property <length> rail: root.compact ? 68px : 86px;
@@ -189,10 +202,10 @@ component ActivityRow inherits Rectangle {
             text: root.run.summary; font-size: 13px; overflow: elide; vertical-alignment: center;
             color: root.run.warning ? Style.warning : Theme.muted;
         }
-        Glyph {
+        RotatingGlyph {
             x: parent.width - root.pad - self.width; y: 25px; width: 18px; height: 18px;
-            icon-key: "chevron"; transform-rotation: root.expanded ? 180deg : 0deg;
-            animate transform-rotation { duration: Theme.reduce-motion ? 0ms : 140ms; }
+            icon-key: "chevron"; tint: Theme.accent; angle: root.expanded ? 180deg : 0deg;
+            animate angle { duration: Theme.reduce-motion ? 0ms : 140ms; }
         }
         head := TouchArea {
             x: 0px; y: 0px; height: Style.header; width: parent.width; mouse-cursor: pointer;
@@ -200,35 +213,54 @@ component ActivityRow inherits Rectangle {
             accessible-role: button; accessible-label: root.run.time + " " + root.run.name + " " + root.run.summary;
             accessible-action-default => { root.toggle(); }
         }
-        if root.expanded: Rectangle {
+        if root.expanded: details := Rectangle {
             x: root.pad; width: parent.width - self.x * 2; y: Style.header;
             height: parent.height - self.y;
+            private property <length> launch-x: self.width - 92px - (root.run.has-layout ? 85px : 0px) - 125px;
+            private property <length> layout-x: self.width - 92px - 85px;
+            for heading[k] in ["成员", "启动", "布局"]: Text {
+                y: 0px; visible: k == 0 || (k == 1 ? !root.run.manual : root.run.has-layout);
+                x: k == 0 ? 0px : k == 1 ? parent.launch-x : parent.layout-x;
+                width: k == 0 ? 80px : k == 1 ? 125px : 85px; height: Style.legend;
+                text: heading; color: Theme.muted; font-size: 12px; vertical-alignment: center;
+                horizontal-alignment: k == 0 ? left : right;
+            }
             for entry[j] in root.run.results: Rectangle {
-                y: j * Style.result; width: parent.width; height: Style.result;
+                y: Style.legend + j * Style.result; width: parent.width; height: Style.result;
                 private property <bool> action: root.latest && (entry.retry-token != "" || entry.review || entry.switch-run != "");
                 Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
                 LauncherIcon {
                     x: 0px; y: (parent.height - self.height) / 2; width: 24px; height: 24px;
                     item: root.run.apps[j];
                 }
+                private property <string> reason: entry.detail + (entry.layout-detail != "" && entry.detail != "" ? " · " : "") + entry.layout-detail;
+                private property <length> line: self.reason == "" ? self.height : 32px;
+                accessible-role: text;
+                accessible-label: entry.name + (root.run.manual ? "" : " 启动 " + entry.label)
+                    + (root.run.has-layout ? " 布局 " + entry.layout-label : "") + self.reason;
                 Text {
-                    x: 35px; y: entry.detail == "" ? 0px : 4px; width: result.x - self.x - 8px;
-                    height: entry.detail == "" ? parent.height : 23px; text: entry.member-kind + " · " + entry.name;
+                    x: 35px; y: 0px; width: (root.run.manual ? details.layout-x : details.launch-x) - self.x - 5px;
+                    height: parent.line; text: entry.member-kind + " · " + entry.name;
                     color: Theme.fg; font-size: 13px; overflow: elide; vertical-alignment: center;
                 }
-                if entry.detail != "": Text {
-                    x: 35px; y: 25px; height: 29px; width: result.x - self.x - 6px;
-                    text: entry.detail; color: Theme.muted; font-size: 11px; wrap: word-wrap; overflow: elide;
+                if self.reason != "": Text {
+                    x: 35px; y: 30px; height: 33px; width: parent.width - self.x - (parent.action ? 88px : 0px);
+                    text: parent.reason; color: Theme.muted; font-size: 12px; wrap: word-wrap; overflow: elide;
                 }
-                result := Text {
-                    x: parent.width - self.width - (parent.action ? 88px : 0px); height: parent.height;
-                    width: min(153px, self.preferred-width); text: entry.label;
+                if !root.run.manual: Text {
+                    x: details.launch-x; y: 0px; height: parent.line; width: 125px; text: entry.label;
                     color: entry.tone == "failed" ? Theme.danger-ink : entry.tone == "running" ? Style.success
                         : entry.tone == "review" ? Style.warning : entry.tone == "sent" ? Style.accent : Theme.muted;
                     font-size: 13px; vertical-alignment: center; horizontal-alignment: right; overflow: elide;
                 }
+                if root.run.has-layout: Text {
+                    x: details.layout-x; y: 0px; height: parent.line; width: 85px; text: entry.layout-label;
+                    color: entry.layout-detail != "" ? Style.warning : entry.layout-label == "已恢复" ? Style.success : Theme.muted;
+                    font-size: 13px; vertical-alignment: center; horizontal-alignment: right;
+                }
                 if self.action: ActionButton {
                     x: parent.width - self.width; y: (parent.height - self.height) / 2;
+                    changed has-keyboard-focus => { if self.has-keyboard-focus { root.reveal(Style.header + Style.legend + j * Style.result, Style.result); } }
                     width: 77px; height: 30px; text-size: 12px; enabled: root.enabled;
                     text: entry.review ? "仍然打开" : entry.retry-token != "" ? "重试" : "切回";
                     activated => {
@@ -239,19 +271,28 @@ component ActivityRow inherits Rectangle {
                 }
             }
             Rectangle {
-                width: parent.width; height: 56px; y: parent.height - self.height;
+                width: parent.width; height: Style.actions; y: parent.height - self.height;
                 Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
                 Text {
-                    x: 0px; width: edit-btn.x - 6px; height: parent.height; vertical-alignment: center;
+                    x: 0px; width: parent.width; height: 30px; vertical-alignment: center;
                     text: root.run.note; font-size: 12px; color: Theme.muted; wrap: word-wrap; overflow: elide;
                 }
                 edit-btn := ActionButton {
-                    x: parent.width - self.width - (root.retryable ? 130px : 0px); y: 11px; width: 96px; height: 34px;
+                    changed has-keyboard-focus => { if self.has-keyboard-focus { root.reveal(root.height - Style.actions, Style.actions); } }
+                    x: parent.width - self.width - (root.retryable ? 130px : 0px); y: 33px; width: 96px; height: 34px;
                     visible: root.latest; flat: true; text: "编辑组合"; text-size: 12px; icon-key: "edit"; show-icon-label: true;
                     enabled: root.enabled; activated => { root.edit(); }
                 }
+                if root.latest && root.run.can-restore: ActionButton {
+                    x: edit-btn.x - 115px; y: 33px; width: 108px; height: 34px;
+                    changed has-keyboard-focus => { if self.has-keyboard-focus { root.reveal(root.height - Style.actions, Style.actions); } }
+                    enabled: root.enabled; text: "仅恢复布局"; text-size: 13px;
+                    primary: root.run.warning && !root.retryable;
+                    activated => { LayoutEditor.restore-report(root.run.run-id); }
+                }
                 if root.retryable: ActionButton {
-                    x: parent.width - self.width; y: 11px; width: 122px; height: 34px;
+                    changed has-keyboard-focus => { if self.has-keyboard-focus { root.reveal(root.height - Style.actions, Style.actions); } }
+                    x: parent.width - self.width; y: 33px; width: 122px; height: 34px;
                     primary: true; text: "重试未完成项"; text-size: 13px; enabled: root.enabled;
                     activated => { root.retry(root.run.run-id, ""); }
                 }
@@ -273,7 +314,7 @@ export component GroupOverview inherits FocusScope {
     in property <bool> retryable;
     in property <string> notice;
     in property <bool> show-result;
-    callback create(); callback edit(string); callback remove-group(string);
+    callback create(); callback edit(string); callback menu(string, length, length, bool);
     callback pin-toggled(string); callback run(string);
     callback retry(string, string); callback force(string, string); callback cancel();
     callback activate-member(string, string, string);
@@ -284,34 +325,30 @@ export component GroupOverview inherits FocusScope {
     private property <bool> history: root.mode == 2;
     private property <bool> ready: root.enabled && !root.busy && !root.run-busy;
     private property <length> pad: root.compact ? 18px : 25px;
-    private property <length> card-height: root.short ? 102px : 130px;
+    private property <length> card-height: root.short ? 112px : 130px;
     private property <int> columns: max(2, Math.floor((root.width - root.pad * 2 - 54px) / 112px));
     private property <int> picked: 0;
     private property <int> expanded: -1;
     private property <int> selected-run: 0;
     private property <int> expanded-run: 0;
     private property <int> group-count: root.groups.length;
-    private property <int> open-menu: -1;
-    private property <int> menu-choice: 0;
     private property <length> list-y: list.content-y;
     private property <length> history-y: log.content-y;
     private property <length> extra: root.expanded >= 0 && root.expanded < root.groups.length
-        ? Style.header + 16px + Math.ceil(root.groups[root.expanded].apps.length / root.columns) * Style.grid-row - root.card-height : 0px;
+        ? Style.header + 16px + (root.groups[root.expanded].layout-summary != "" ? 28px : 0px) + Math.ceil(root.groups[root.expanded].apps.length / root.columns) * Style.grid-row - root.card-height : 0px;
     private property <length> run-extra: root.expanded-run >= 0 && root.expanded-run < root.activity.length
-        ? root.activity[root.expanded-run].results.length * Style.result + 56px : 0px;
+        ? root.activity[root.expanded-run].results.length * Style.result + Style.actions + Style.legend : 0px;
     focus-on-click: false; focus-on-tab-navigation: false;
     changed list-y => {
-        if root.enabled && !root.history && root.open-menu < 0 { root.focus(); }
+        if root.enabled && !root.history { root.focus(); }
         root.viewport-changed();
     }
     changed history-y => { root.viewport-changed(); }
     changed expanded => { root.viewport-changed(); }
     changed expanded-run => { root.viewport-changed(); }
-    changed enabled => { if !root.enabled { root.open-menu = -1; } }
     changed group-count => {
         root.picked = max(0, min(root.picked, root.groups.length - 1));
         root.expanded = -1;
-        root.open-menu = -1;
         list.scroll-by(0px);
     }
     public function reset-activity() {
@@ -319,23 +356,13 @@ export component GroupOverview inherits FocusScope {
         root.expanded-run = 0;
         log.content-y = 0px;
     }
-    public function dismiss-menu() -> bool {
-        if root.open-menu < 0 { return false; }
-        root.open-menu = -1; root.focus();
-        return true;
-    }
-    function show-menu(index: int) {
-        list.ensure-visible(root.card-top(index), root.expanded == index ? Style.header : root.card-height);
-        root.picked = index; root.menu-choice = 0; root.open-menu = index;
-        root.focus();
-    }
-    function choose-menu(remove: bool) {
-        let index = root.open-menu;
-        root.dismiss-menu();
-        if root.ready && index >= 0 && index < root.groups.length {
-            if remove { root.remove-group(root.groups[index].id); }
-            else { root.edit(root.groups[index].id); }
-        }
+    function show-menu(index: int, keyboard: bool) {
+        if !root.ready || index < 0 || index >= root.groups.length { return; }
+        let h = root.expanded == index ? Style.header : root.card-height;
+        if keyboard { list.ensure-visible(root.card-top(index), h); }
+        root.picked = index; root.focus();
+        root.menu(root.groups[index].id, list.absolute-position.x + list.visible-width - 16px,
+            list.absolute-position.y + list.content-y + root.card-top(index) + h / 2 - 16px, keyboard);
     }
     function switch-tab(value: int) {
         root.mode = value; root.focus();
@@ -371,7 +398,7 @@ export component GroupOverview inherits FocusScope {
         if history {
             let y = root.run-top(row) + log.content-y;
             if row != root.expanded-run { return member < 3 && y + Style.header > 0px && y < log.height; }
-            let top = y + Style.header + member * Style.result;
+            let top = y + Style.header + Style.legend + member * Style.result;
             return top + Style.result > 0px && top < log.height;
         }
         let y = root.card-top(row) + list.content-y;
@@ -393,17 +420,8 @@ export component GroupOverview inherits FocusScope {
     }
     capture-key-pressed(event) => {
         if !root.enabled || root.composing || event.modifiers.alt || event.modifiers.control || event.modifiers.meta { return reject; }
-        if root.open-menu >= 0 {
-            if event.text == Key.Escape { root.dismiss-menu(); }
-            else if event.text == Key.DownArrow || event.text == Key.UpArrow || event.text == Key.Tab || event.text == Key.Backtab {
-                root.menu-choice = 1 - root.menu-choice;
-            } else if !event.repeat && (event.text == Key.Return || event.text == " ") {
-                root.choose-menu(root.menu-choice == 1);
-            }
-            return accept;
-        }
         if event.text == Key.F10 && event.modifiers.shift && !root.history && root.ready && root.groups.length > 0 {
-            root.show-menu(root.picked); return accept;
+            if !event.repeat { root.show-menu(root.picked, true); } return accept;
         }
         if event.modifiers.shift { return reject; }
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
@@ -468,7 +486,7 @@ export component GroupOverview inherits FocusScope {
     }
     if root.history: Text {
         x: root.width - 200px - root.pad; y: tabs.y; width: 200px; height: tabs.height;
-        text: "共 " + root.activity.length + " 条启动记录";
+        text: "共 " + root.activity.length + " 条活动记录";
         font-size: 13px; color: Theme.muted; horizontal-alignment: right; vertical-alignment: center;
     }
     list := ContentScroll {
@@ -485,7 +503,7 @@ export component GroupOverview inherits FocusScope {
             toggle => { root.toggle-card(i); }
             pin => { root.picked = i; root.pin-toggled(group.id); root.focus(); }
             launch => { root.picked = i; root.run(group.id); }
-            more => { root.show-menu(i); }
+            more(key) => { root.show-menu(i,key); }
         }
     }
     log := ContentScroll {
@@ -497,6 +515,7 @@ export component GroupOverview inherits FocusScope {
             run: run; expanded: i == root.expanded-run; current: i == root.selected-run;
             latest: i == 0; last: i == root.activity.length - 1; compact: root.compact;
             enabled: root.ready && log.enabled; retryable: self.latest && root.retryable;
+            reveal(top,h) => { log.ensure-visible(root.run-top(i) + top,h); }
             toggle => { root.toggle-run(i); } edit => { root.edit(run.id); }
             retry(run, token) => { root.retry(run, token); } force(run, id) => { root.force(run, id); }
             activate-member(token, group, id) => { root.activate-member(token, group, id); }
@@ -525,7 +544,7 @@ export component GroupOverview inherits FocusScope {
         Text {
             x: root.pad + 23px; width: max(0px, actions.x - self.x - 12px);
             height: parent.height; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
-            text: root.run-busy ? "正在检查并启动应用…" : root.notice != "" ? root.notice
+            text: root.run-busy ? "正在处理组合任务…" : root.notice != "" ? root.notice
                 : root.history ? "退出 Velo 后，记录会自动清空" : "已在运行的应用会自动跳过";
         }
         actions := HorizontalLayout {
@@ -533,7 +552,7 @@ export component GroupOverview inherits FocusScope {
             width: self.preferred-width; height: self.preferred-height;
             if root.run-busy: ActionButton {
                 width: 130px;
-                text: "取消尚未启动项"; text-size: 12px; enabled: root.can-cancel; activated => { root.cancel(); }
+                text: "取消剩余操作"; text-size: 12px; enabled: root.can-cancel; activated => { root.cancel(); }
             }
             if !root.run-busy && !root.history && root.show-result && root.activity.length > 0: ActionButton {
                 width: 92px; text: "查看结果"; text-size: 12px; enabled: root.enabled;
@@ -547,24 +566,6 @@ export component GroupOverview inherits FocusScope {
                 if !root.history: FooterHint { text: "查看成员"; }
                 FooterKey { icon-key: "enter"; }
                 FooterHint { text: root.history ? "展开或收起" : "启动"; }
-            }
-        }
-    }
-    if root.open-menu >= 0: Rectangle {
-        x: 0px; width: root.width; height: root.height + 65px; y: -65px;
-        TouchArea { clicked => { root.dismiss-menu(); } scroll-event(ev) => { root.dismiss-menu(); return accept; } }
-        Rectangle {
-            x: root.width - root.pad - self.width - 12px;
-            y: max(6px, min(parent.height - self.height - 8px, 65px + list.y + root.card-top(root.open-menu)
-                + list.content-y + (root.expanded == root.open-menu ? Style.header : root.card-height) / 2 + 20px));
-            width: 166px; height: 88px; border-radius: 12px; border-width: 1px; border-color: Theme.border;
-            background: Theme.field; drop-shadow-blur: 16px; drop-shadow-color: #00000040; drop-shadow-offset-y: 4px;
-            for action[i] in ["编辑组合", "删除组合"]: ActionButton {
-                x: 6px; y: 6px + 40px * i; width: 154px; height: 36px;
-                text: action; text-size: 13px; icon-key: i == 0 ? "edit" : "delete"; show-icon-label: true;
-                icon-color: i == 0 ? Theme.fg : Theme.danger-ink; label-color: self.icon-color;
-                checked: root.menu-choice == i || self.has-hover;
-                enabled: root.ready; activated => { root.choose-menu(i == 1); }
             }
         }
     }

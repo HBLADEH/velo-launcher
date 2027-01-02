@@ -1,3 +1,4 @@
+import { WindowLayoutPanel, LayoutEditor } from "group-layout.slint";
 import { GroupTargets, TargetForm } from "group-targets.slint";
 import { ActionButton, ContentScroll, Glyph, LauncherIcon, LauncherItem, SurfaceBackground, Theme } from "components.slint";
 import { GroupPicker } from "group-picker.slint";
@@ -24,7 +25,8 @@ export component LaunchGroupsPanel inherits FocusScope {
     in property <string> notice;
     in property <string> feedback;
     in property <bool> can-return-to-picking;
-    callback close(); callback create(); callback edit(string); callback remove-group(string);
+    callback close(); callback create(); callback edit(string);
+    callback menu(string, length, length, bool);
     callback pin-toggled(string);
     callback return-to-picking(); callback tab-changed();
     callback save(); callback save-and-run(); callback add(string); callback remove(string); callback detect(string);
@@ -49,9 +51,11 @@ export component LaunchGroupsPanel inherits FocusScope {
     private property <bool> aliases-open;
     private property <int> expanded: -1;
     private property <bool> ready: root.enabled && root.mode == 1 && !root.busy && !root.run-busy;
-    private property <bool> can-save: root.ready && root.naming && !root.adding && GroupTargets.problem == "" && !root.composing && root.name != "" && root.validation == "" && root.members.length >= 2;
+    private property <bool> can-save: root.ready && !LayoutEditor.view.preview && !LayoutEditor.view.capturing && root.naming && !root.adding && GroupTargets.problem == "" && !root.composing && root.name != "" && root.validation == "" && root.members.length >= 2;
     private property <length> footer-y: root.height - 70px;
-    private property <string> message: root.notice != "" ? root.notice : root.adding ? "" : GroupTargets.problem;
+    private property <string> message: root.notice != "" ? root.notice : root.adding ? "" :
+        root.naming && !LayoutEditor.expanded && (LayoutEditor.view.capturing || LayoutEditor.view.preview)
+        ? "请展开窗口布局，完成或取消记录后再保存" : GroupTargets.problem;
     private property <length> body-height: root.footer-y - 87px - (root.message == "" ? 0px : 30px);
     private property <length> form-offset: form.content-y;
     // Mixed groups use the space above the name for the target list and backup notice.
@@ -63,6 +67,8 @@ export component LaunchGroupsPanel inherits FocusScope {
     changed form-offset => { root.viewport-changed(); }
     changed naming => { root.viewport-changed(); }
     public function begin(existing: bool) {
+        LayoutEditor.expanded = false;
+        LayoutEditor.selected = -1;
         root.existing = existing;
         root.naming = existing || GroupTargets.start-naming;
         GroupTargets.groups-tab = false; root.tab-changed();
@@ -84,10 +90,18 @@ export component LaunchGroupsPanel inherits FocusScope {
     pure function member-top(i: int) -> length {
         return root.member-y + i * 48px + (root.expanded >= 0 && root.expanded < i ? 78px : 0px);
     }
+    public function reveal-layout() {
+        if root.mode == 1 && root.naming { layout-panel.locate(); }
+    }
+    function reveal-part(top: length, size: length) {
+        form.ensure-visible(layout-panel.y + top, min(form.height, size));
+        form.scroll-by(0px);
+    }
     public function selected-visible(i: int) -> bool {
         return root.mode == 1 && (root.naming
             ? (!GroupTargets.mixed && i < (root.selected.length > 4 ? 3 : 4) && -form.content-y < 70px)
                 || (root.member-top(i) + 48px > -form.content-y && root.member-top(i) < -form.content-y + form.height)
+                || layout-panel.icon-visible(i, -form.content-y - layout-panel.y, form.height - form.content-y - layout-panel.y)
             : picker.selected-visible(i));
     }
     public function reset-activity() { overview.reset-activity(); }
@@ -95,7 +109,8 @@ export component LaunchGroupsPanel inherits FocusScope {
         return root.mode != 1 && overview.member-visible(history, row, member);
     }
     public function dismiss-menu() -> bool {
-        if root.mode != 1 { return overview.dismiss-menu(); }
+        if root.mode != 1 { return false; }
+        if root.run-busy { if root.can-cancel { root.cancel(); } return true; }
         if root.adding { GroupTargets.cancel(); return true; }
         if root.expanded >= 0 { root.expanded = -1; return true; }
         if root.naming { root.previous(); return true; }
@@ -105,6 +120,7 @@ export component LaunchGroupsPanel inherits FocusScope {
     public function focus-panel() {
         if root.mode != 1 { overview.focus(); }
         else if root.adding { target-form.focus-address(); }
+        else if root.naming && LayoutEditor.expanded { layout-panel.locate(); }
         else if root.naming { name-field.focus(); }
         else { picker.focus-query(); }
     }
@@ -112,6 +128,9 @@ export component LaunchGroupsPanel inherits FocusScope {
     // From search the window can still be one row high during the first key
     // event. Handle Return before the scroll view clips its text input.
     capture-key-pressed(event) => {
+        if root.ready && root.naming && !root.adding && !root.composing && event.modifiers.control && event.text == Key.DownArrow {
+            root.reveal-layout(); return accept;
+        }
         if root.mode == 1 && !root.composing && event.repeat && event.text == Key.Return { return accept; }
         if root.mode == 1 && root.naming && !root.adding && !root.composing && event.text == Key.Return
             && (name-field.editing || alias-field.editing) {
@@ -161,7 +180,7 @@ export component LaunchGroupsPanel inherits FocusScope {
         show-result: root.mode == 0 && root.notice == "" && root.feedback != "";
         notice: self.show-result ? root.feedback : root.notice;
         create => { root.create(); } edit(id) => { root.edit(id); }
-        remove-group(id) => { root.remove-group(id); }
+        menu(id,x,y,key) => { root.menu(id,x,y,key); }
         pin-toggled(id) => { root.pin-toggled(id); }
         run(id) => { root.run(id); } retry(run, token) => { root.retry(run, token); }
         force(run, id) => { root.force(run, id); } cancel => { root.cancel(); }
@@ -187,7 +206,9 @@ export component LaunchGroupsPanel inherits FocusScope {
         x: (root.width - root.form-width) / 2 + (1 - root.progress) * 14px; y: 73px;
         width: root.form-width + 12px; height: root.body-height;
         opacity: 0.4 + root.progress * 0.6;
-        content-height: root.member-top(root.members.length) + 6px;
+        content-height: layout-panel.y + layout-panel.height + 6px;
+        changed height => { self.scroll-by(0px); root.viewport-changed(); }
+        changed content-height => { self.scroll-by(0px); root.viewport-changed(); }
         Rectangle {
             x: 0px; y: 0px; width: root.form-width; height: form.content-height;
             for k in [0,1,2,3]: Rectangle {
@@ -206,6 +227,7 @@ export component LaunchGroupsPanel inherits FocusScope {
             Text { y: root.name-y; width: parent.width; horizontal-alignment: right; text: root.name-length + " / 32"; font-size: 13px; color: Theme.muted; }
             name-field := SettingField {
                 x: 0px; y: root.name-y + 26px; width: parent.width; height: 43px; enabled: form.enabled;
+                changed editing => { if self.editing { form.ensure-visible(root.name-y,96px); } }
                 text <=> root.name; label: "组合名称"; placeholder: "例如，开黑、专注工作";
                 accepted => { if root.can-save { root.save(); } }
             }
@@ -226,6 +248,7 @@ export component LaunchGroupsPanel inherits FocusScope {
                 animate height { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
                 alias-field := SettingField {
                     x: 0px; y: 0px; width: parent.width; height: 41px; enabled: form.enabled && root.aliases-open;
+                    changed editing => { if self.editing { form.ensure-visible(root.name-y + 130px,54px); } }
                     text <=> root.aliases; label: "搜索别名"; placeholder: "用逗号分隔，例如 kh, game";
                     accepted => { if root.can-save { root.save(); } }
                 }
@@ -273,6 +296,14 @@ export component LaunchGroupsPanel inherits FocusScope {
                         enabled: form.enabled; activated => { root.admin-launch-changed(member.id, !member.launch-as-admin); }
                     }
                 }
+            }
+            layout-panel := WindowLayoutPanel {
+                x: 0px; y: root.member-top(root.members.length) + 8px; width: parent.width;
+                items: root.selected; restoring: root.run-busy;
+                enabled: form.visible && root.enabled && !root.busy && !root.composing;
+                cancel => { if root.can-cancel { root.cancel(); } }
+                reveal(top,h) => { root.reveal-part(top,h); }
+                viewport-changed => { root.viewport-changed(); }
             }
         }
     }

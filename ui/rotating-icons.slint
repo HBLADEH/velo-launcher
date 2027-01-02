@@ -5,7 +5,7 @@ export component RotatingGlyph inherits Rectangle {
     in property <string> icon-key;
     in property <angle> angle;
     in property <color> tint;
-    private property <float> center: root.icon-key == "refresh" ? 10 : 12;
+    private property <float> center: root.icon-key == "settings" ? 12 : 10;
     private property <float> cosine: cos(root.angle);
     private property <float> sine: sin(root.angle);
     function rx(x: float, y: float) -> float { return root.center + (x - root.center) * root.cosine - (y - root.center) * root.sine; }
@@ -127,6 +127,20 @@ export component RotatingGlyph inherits Rectangle {
         CubicTo { control-1-x: root.rx(9.7497, 13.2426); control-1-y: root.ry(9.7497, 13.2426); control-2-x: root.rx(10.7571, 14.25); control-2-y: root.ry(10.7571, 14.25); x: root.rx(11.9997, 14.25); y: root.ry(11.9997, 14.25); }
         CubicTo { control-1-x: root.rx(13.2423, 14.25); control-1-y: root.ry(13.2423, 14.25); control-2-x: root.rx(14.2497, 13.2426); control-2-y: root.ry(14.2497, 13.2426); x: root.rx(14.2497, 12); y: root.ry(14.2497, 12); }
         CubicTo { control-1-x: root.rx(14.2497, 10.7573); control-1-y: root.ry(14.2497, 10.7573); control-2-x: root.rx(13.2423, 9.74995); control-2-y: root.ry(13.2423, 9.74995); x: root.rx(11.9997, 9.74995); y: root.ry(11.9997, 9.74995); }
+        Close { }
+    }
+    if root.icon-key == "chevron": Path {
+        width: parent.width; height: parent.height; viewbox-width: 20; viewbox-height: 20; fill: root.tint;
+        MoveTo { x: root.rx(15.8537, 7.64582); y: root.ry(15.8537, 7.64582); }
+        CubicTo { control-1-x: root.rx(16.0493, 7.84073); control-1-y: root.ry(16.0493, 7.84073); control-2-x: root.rx(16.0499, 8.15731); control-2-y: root.ry(16.0499, 8.15731); x: root.rx(15.855, 8.35292); y: root.ry(15.855, 8.35292); }
+        LineTo { x: root.rx(10.39, 13.8374); y: root.ry(10.39, 13.8374); }
+        CubicTo { control-1-x: root.rx(10.1751, 14.0531); control-1-y: root.ry(10.1751, 14.0531); control-2-x: root.rx(9.82574, 14.0531); control-2-y: root.ry(9.82574, 14.0531); x: root.rx(9.6108, 13.8374); y: root.ry(9.6108, 13.8374); }
+        LineTo { x: root.rx(4.14582, 8.35292); y: root.ry(4.14582, 8.35292); }
+        CubicTo { control-1-x: root.rx(3.9509, 8.15731); control-1-y: root.ry(3.9509, 8.15731); control-2-x: root.rx(3.95147, 7.84073); control-2-y: root.ry(3.95147, 7.84073); x: root.rx(4.14708, 7.64582); y: root.ry(4.14708, 7.64582); }
+        CubicTo { control-1-x: root.rx(4.34269, 7.4509); control-1-y: root.ry(4.34269, 7.4509); control-2-x: root.rx(4.65927, 7.45147); control-2-y: root.ry(4.65927, 7.45147); x: root.rx(4.85418, 7.64708); y: root.ry(4.85418, 7.64708); }
+        LineTo { x: root.rx(10.0004, 12.8117); y: root.ry(10.0004, 12.8117); }
+        LineTo { x: root.rx(15.1466, 7.64708); y: root.ry(15.1466, 7.64708); }
+        CubicTo { control-1-x: root.rx(15.3415, 7.45147); control-1-y: root.ry(15.3415, 7.45147); control-2-x: root.rx(15.6581, 7.4509); control-2-y: root.ry(15.6581, 7.4509); x: root.rx(15.8537, 7.64582); y: root.ry(15.8537, 7.64582); }
         Close { }
     }
 }

@@ -9,7 +9,7 @@ export component WorkspaceWindow inherits Window {
     always-on-top: true;
     preferred-width: root.board-width * 1px;
     preferred-height: root.board-height * 1px;
-    default-font-family: "Segoe UI";
+    default-font-family: Theme.ui-font;
     background: root.pad && !root.pad-expanded ? Theme.field : Theme.bg;
 
     in-out property <bool> dark-theme <=> Theme.dark;

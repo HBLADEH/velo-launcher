@@ -1,6 +1,8 @@
 //! Bounded workers: discovery, Shell actions/writes, visible icons and updates.
 //! Notifications are coalesced before crossing into the application's UI loop.
 
+mod layout;
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,6 +16,7 @@ use chrono::{DateTime, Utc};
 use super::catalog::Catalog;
 use super::config::Config;
 use super::data::{ApplicationLibrary, DataStore, History, IndexCache, IndexLoad, MAX_HOME_PINS};
+use super::group_layout::{LayoutMode, layout_eligibility};
 use super::group_run::{Report, Retry, State as MemberState};
 use super::icons::{self, Pixels};
 use super::indexer::{self, Generation, Ticket};
@@ -29,6 +32,7 @@ use super::workspace::{
     config::{KEY as WORKSPACE_KEY, WorkspaceConfig},
 };
 use super::{DataError, JsonDocument, Result, library, telemetry, update};
+use crate::platform::windows::group_layout::{self as windows_layout, batch};
 use crate::platform::windows::{
     everything::{self, Worker as FileSearchWorker},
     group_launch, hotkey, http, icons as native_icons,
@@ -38,6 +42,7 @@ use crate::platform::windows::{
     workspace::Foreground,
     workspace_actions,
 };
+pub use layout::LayoutRequestError;
 
 pub fn now() -> DateTime<Utc> {
     std::time::SystemTime::now().into()
@@ -92,6 +97,10 @@ pub enum Event {
         result: Result<GroupSave>,
     },
     GroupRun(Box<Report>),
+    GroupCaptured {
+        run_id: u64,
+        result: std::result::Result<windows_layout::Capture, windows_layout::CaptureError>,
+    },
     Snapshot(Arc<Snapshot>),
     Status {
         scanning: bool,
@@ -319,7 +328,12 @@ struct Shared {
     groups: OnceLock<storage::Store<Collection>>,
     group_run_id: AtomicU64,
     group_cancelled: AtomicBool,
-    pending_groups: group_launch::Pending,
+    action_busy: AtomicBool,
+    group_busy: AtomicU64,
+    group_layout_worker: Mutex<Option<JoinHandle<()>>>,
+    layout_cancel: Mutex<Option<Arc<windows_layout::Cancellation>>>,
+    group_answer: Mutex<Option<(u64, SyncSender<bool>)>>,
+    pending_groups: batch::Pending,
     directory: PathBuf,
     store: OnceLock<Arc<DataStore>>,
     snapshot: RwLock<Option<Arc<Snapshot>>>,
@@ -369,6 +383,26 @@ impl Shared {
             let Ok(mut queue) = self.events.lock() else {
                 return;
             };
+            // Do not let an old worker coalesce away a newer receipt.
+            let ticket = match &event {
+                Event::GroupRun(r) => Some(r.run_id),
+                Event::GroupCaptured { run_id, .. }
+                | Event::GroupElevationPrompt { run_id, .. } => Some(*run_id),
+                _ => None,
+            };
+            if let Some(id) = ticket {
+                let active = self.group_busy.load(Ordering::Acquire);
+                if active != id {
+                    return;
+                }
+                if queue
+                    .1
+                    .iter()
+                    .any(|old| matches!(old, Event::GroupRun(r) if r.run_id==id && r.done))
+                {
+                    return;
+                }
+            }
             // A single launch can be active. Other event types replace their
             // previous pending value, bounding this mailbox by the event types.
             queue
@@ -575,7 +609,8 @@ fn selected_plan(
     retry: Option<&Retry>,
     last: Option<&ReportTargets>,
 ) -> Option<Vec<launch_groups::Leaf>> {
-    let mut plan = snapshot.groups.plan(id).ok()?;
+    // Published collections are already validated. Traverse members only.
+    let mut plan = snapshot.groups.expand(snapshot.groups.find(id)?).ok()?;
     if let Some(retry) = retry {
         let last = last?;
         if !last.report.accepts(id, retry) || !last.current(snapshot) {
@@ -625,7 +660,6 @@ pub struct Runtime {
     shared: Arc<Shared>,
     refresh: Option<SyncSender<()>>,
     actions: Option<SyncSender<Work>>,
-    action_busy: Arc<AtomicBool>,
     updates: Option<SyncSender<Option<updater::ProgressView>>>,
     file_search: Option<FileSearchWorker>,
     file_search_enabled: bool,
@@ -650,7 +684,12 @@ impl Runtime {
             groups: OnceLock::new(),
             group_run_id: AtomicU64::new(0),
             group_cancelled: AtomicBool::new(false),
-            pending_groups: Mutex::new(Default::default()),
+            action_busy: AtomicBool::new(false),
+            group_busy: AtomicU64::new(0),
+            group_layout_worker: Mutex::default(),
+            layout_cancel: Mutex::default(),
+            group_answer: Mutex::default(),
+            pending_groups: Default::default(),
             directory: directory.into(),
             store: OnceLock::new(),
             snapshot: RwLock::new(None),
@@ -670,12 +709,10 @@ impl Runtime {
         });
         let (refresh, requests) = sync_channel(1);
         let (actions, launches) = sync_channel::<Work>(1);
-        let action_busy = Arc::new(AtomicBool::new(false));
         let mut runtime = Self {
             shared: shared.clone(),
             refresh: Some(refresh),
             actions: Some(actions),
-            action_busy: action_busy.clone(),
             updates: None,
             file_search: None,
             file_search_enabled: false,
@@ -1052,9 +1089,17 @@ impl Runtime {
                     | Event::DirectOpened { .. }
                     | Event::FileUtility { .. }
                     | Event::WorkspaceFinished { .. }
-            ) || matches!(event, Event::GroupRun(report) if report.done)
+            )
         }) {
-            self.action_busy.store(false, Ordering::Release);
+            self.shared.action_busy.store(false, Ordering::Release);
+        }
+        for event in &drained {
+            let run_id = match event {
+                Event::GroupRun(report) if report.done => report.run_id,
+                Event::GroupCaptured { run_id, .. } => *run_id,
+                _ => continue,
+            };
+            self.shared.finish_group(run_id);
         }
         drained
     }
@@ -1108,12 +1153,9 @@ impl Runtime {
     fn group_work(&self, work: Work) -> bool {
         if self.shared.stopping.load(Ordering::Acquire)
             || self.update_busy.load(Ordering::Acquire)
-            || self.action_busy.swap(true, Ordering::AcqRel)
+            || self.shared.action_busy.swap(true, Ordering::AcqRel)
         {
             return false;
-        }
-        if matches!(work, Work::Group { .. }) {
-            self.shared.group_cancelled.store(false, Ordering::Release);
         }
         if self
             .actions
@@ -1122,7 +1164,7 @@ impl Runtime {
         {
             return true;
         }
-        self.action_busy.store(false, Ordering::Release);
+        self.shared.action_busy.store(false, Ordering::Release);
         false
     }
     pub fn group_detection(&self, ticket: DraftTicket, path: PathBuf) -> bool {
@@ -1212,17 +1254,32 @@ impl Runtime {
         }
     }
     pub fn launch_group(&self, id: String, retry: Option<Retry>, owner: isize) -> Option<u64> {
-        let run_id = self.shared.group_run_id.fetch_add(1, Ordering::Relaxed) + 1;
-        self.group_work(Work::Group {
+        let run_id = self.begin_group()?;
+        if self.group_work(Work::Group {
             id,
             retry,
             owner,
             run_id,
-        })
-        .then_some(run_id)
+        }) {
+            Some(run_id)
+        } else {
+            self.shared.finish_group(run_id);
+            None
+        }
     }
     pub fn cancel_group(&self) {
         self.shared.group_cancelled.store(true, Ordering::Release);
+        if let Some(cancel) = self
+            .shared
+            .layout_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            && cancel.cancel().is_err()
+        {
+            crate::diagnostic!("event=group_cancel_signal_failed");
+        }
+        self.answer_group_prompt(self.shared.group_busy.load(Ordering::Acquire), false);
     }
     pub fn is_pinned(&self, id: &str) -> bool {
         self.shared
@@ -1296,7 +1353,8 @@ impl Runtime {
             return false;
         };
         if self.shared.stopping.load(Ordering::Acquire)
-            || self.action_busy.load(Ordering::Acquire)
+            || self.shared.group_busy.load(Ordering::Acquire) != 0
+            || self.shared.action_busy.load(Ordering::Acquire)
             || self.update_busy.swap(true, Ordering::AcqRel)
         {
             return false;
@@ -1329,6 +1387,7 @@ impl Runtime {
     }
     pub fn stop(&mut self) {
         self.shared.stopping.store(true, Ordering::Release);
+        self.cancel_group();
         if let Some(worker) = self
             .workspace_user_worker
             .get_mut()
@@ -1354,8 +1413,18 @@ impl Runtime {
             .and_then(|mut schedule| schedule.take_worker());
         for worker in self.workers.drain(..).chain(pulse) {
             if worker.join().is_err() {
-                eprintln!("event=worker_shutdown_error");
+                crate::diagnostic!("event=worker_shutdown_error");
             }
+        }
+        if let Some(worker) = self
+            .shared
+            .group_layout_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            && worker.join().is_err()
+        {
+            crate::diagnostic!("event=group_layout_shutdown_error");
         }
     }
 }
@@ -1369,7 +1438,7 @@ struct HotkeyReservation<'a>(&'a hotkey::Client, bool);
 impl Drop for HotkeyReservation<'_> {
     fn drop(&mut self) {
         if !self.1 && self.0.finish(false).is_err() {
-            eprintln!("event=hotkey_reservation_cleanup_failed");
+            crate::diagnostic!("event=hotkey_reservation_cleanup_failed");
         }
     }
 }
@@ -1378,7 +1447,7 @@ struct DoubleTapReservation<'a>(&'a crate::platform::windows::double_tap::Client
 impl Drop for DoubleTapReservation<'_> {
     fn drop(&mut self) {
         if !self.1 && self.0.finish(false).is_err() {
-            eprintln!("event=double_tap_reservation_cleanup_failed");
+            crate::diagnostic!("event=double_tap_reservation_cleanup_failed");
         }
     }
 }
@@ -1479,7 +1548,7 @@ fn save_group_with_publish(
     })?;
     match publish(snapshot.cache.clone()) {
         Ok(()) => return Ok(GroupSave::Published(committed)),
-        Err(error) => eprintln!(
+        Err(error) => crate::diagnostic!(
             "event=group_save_publish_failed operation={}",
             error.operation
         ),
@@ -1491,7 +1560,7 @@ fn save_group_with_publish(
     if on_disk.is_ok_and(|value| value == *committed)
         && let Err(error) = publish(snapshot.cache.clone())
     {
-        eprintln!(
+        crate::diagnostic!(
             "event=group_save_refresh_failed operation={}",
             error.operation
         );
@@ -1771,7 +1840,7 @@ fn manage(shared: &Shared, request: Manage) -> Result<String> {
                 .library
                 .update(|library| set_search_aliases(library, &snapshot, &id, names, &release))?;
             shared.publish(snapshot.cache.clone()).map_err(|error| {
-                eprintln!(
+                crate::diagnostic!(
                     "event=alias_save_publish_failed operation={}",
                     error.operation
                 );
@@ -1851,7 +1920,7 @@ fn update_worker(
     let startup_failure = match updater::take_install_failure(&shared.directory.join("updates")) {
         Ok(message) => message,
         Err(error) => {
-            eprintln!("event=update_result_failed operation={}", error.operation);
+            crate::diagnostic!("event=update_result_failed operation={}", error.operation);
             None
         }
     };
@@ -2003,7 +2072,7 @@ fn update_worker(
             } else {
                 format!("{reason}；请检查网络、代理和目录权限后重试")
             };
-            eprintln!("event=update_failed operation={}", error.operation);
+            crate::diagnostic!("event=update_failed operation={}", error.operation);
         }
         if automatic && let Some(message) = &startup_failure {
             state.message.clone_from(message);
@@ -2060,7 +2129,7 @@ fn initialize(shared: &Shared) -> Result<()> {
         Ok(groups) => {
             let _ = shared.groups.set(groups);
         }
-        Err(error) => eprintln!(
+        Err(error) => crate::diagnostic!(
             "event=launch_groups_unavailable operation={}",
             error.operation
         ),
@@ -2210,7 +2279,7 @@ fn commit_index(
 }
 
 fn run_group(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     id: &str,
     retry: Option<&Retry>,
     last: Option<&ReportTargets>,
@@ -2219,9 +2288,12 @@ fn run_group(
 ) -> Option<ReportTargets> {
     let whole_group = retry.is_none();
     let snapshot = shared.snapshot().ok().flatten();
-    let Some((snapshot, plan)) =
-        snapshot.and_then(|s| selected_plan(&s, id, retry, last).map(|plan| (s, plan)))
-    else {
+    let Some((snapshot, plan, automatic)) = snapshot.and_then(|s| {
+        let raw = s.groups.find(id)?;
+        let automatic = whole_group && layout_eligibility(raw, LayoutMode::FullLaunch).is_ok();
+        selected_plan(&s, id, retry, last).map(|plan| (s, plan, automatic))
+    }) else {
+        shared.action_busy.store(false, Ordering::Release);
         shared.event(Event::GroupRun(Box::new(Report {
             calls: Default::default(),
             run_id,
@@ -2233,6 +2305,7 @@ fn run_group(
             }
             .into(),
             entries: Vec::new(),
+            dispatched: true,
             done: true,
             history_saved: true,
             whole_group,
@@ -2250,61 +2323,72 @@ fn run_group(
         .iter()
         .map(|m| snapshot.catalog.group_candidate(&m.app_id).cloned())
         .collect();
-    let mut report = group_launch::run(
-        group_launch::Request {
-            calls: Default::default(),
-            group,
-            ids: plan.iter().map(launch_groups::Leaf::entry_id).collect(),
-            items: items.iter().map(|item| item.as_deref().cloned()).collect(),
-            run_id,
-            owner,
-            force: retry.and_then(|r| r.force.clone()),
-            whole_group,
-        },
-        &shared.pending_groups,
-        &shared.stopping,
-        &shared.group_cancelled,
-        |report| shared.event(Event::GroupRun(Box::new(report))),
-        |name, members| {
-            shared
-                .confirm_launch(Event::GroupElevationPrompt {
+    let raw = snapshot.groups.find(id)?;
+    let dispatched = automatic.then(|| layout::dispatch(shared, raw, &snapshot, owner, run_id));
+    let (mut report, next) = match dispatched {
+        Some(Ok((report, next))) => (report, Some(next)),
+        // Freeze failed before any submission. Never replay a dispatched batch.
+        failed => {
+            let mut report = group_launch::run(
+                group_launch::Request {
+                    calls: Default::default(),
+                    group,
+                    ids: plan.iter().map(launch_groups::Leaf::entry_id).collect(),
+                    items: items.iter().map(|item| item.as_deref().cloned()).collect(),
                     run_id,
-                    name: name.into(),
-                    members,
-                })
-                .unwrap_or(false)
-        },
-    );
-    let history_saved = {
-        let mut ids = report.history_ids().peekable();
-        ids.peek().is_none()
-            || (|| -> Result<()> {
-                let _commit = shared
-                    .commit
-                    .lock()
-                    .map_err(|_| DataError::new("record group history", "poisoned lock"))?;
-                let store = shared
-                    .store
-                    .get()
-                    .ok_or_else(|| DataError::new("record group history", "not initialized"))?;
-                store
-                    .history
-                    .update(|current| current.record_batch(ids, "", now().fixed_offset()))?;
-                if let Some(snapshot) = shared.snapshot()? {
-                    shared.publish(snapshot.cache.clone())?;
-                }
-                Ok(())
-            })()
-            .is_ok()
+                    owner,
+                    force: retry.and_then(|r| r.force.clone()),
+                    whole_group,
+                },
+                &shared.pending_groups.0,
+                &shared.stopping,
+                &shared.group_cancelled,
+                |report| shared.event(Event::GroupRun(Box::new(report))),
+                |name, members| shared.confirm_group(run_id, name, members),
+            );
+            if let Some(Err(err)) = failed {
+                layout::mark_waiting(&mut report, raw);
+                layout::complete(&mut report, Err(err));
+            }
+            (report, None)
+        }
     };
-    report.history_saved = history_saved;
-    shared.event(Event::GroupRun(Box::new(report.clone())));
+    report.history_saved = record_group_history(shared, &report);
+    shared.action_busy.store(false, Ordering::Release);
+    if let Some(next) = next {
+        layout::restore_after_dispatch(shared, raw, &mut report, next);
+    } else {
+        shared.event(Event::GroupRun(Box::new(report.clone())));
+    }
     Some(ReportTargets {
         report,
         base: Arc::downgrade(&snapshot.groups),
         plan,
         items,
     })
+}
+
+fn record_group_history(shared: &Shared, report: &Report) -> bool {
+    let mut ids = report.history_ids().peekable();
+    ids.peek().is_none()
+        || (|| -> Result<()> {
+            let _commit = shared
+                .commit
+                .lock()
+                .map_err(|_| DataError::new("record group history", "poisoned lock"))?;
+            let store = shared
+                .store
+                .get()
+                .ok_or_else(|| DataError::new("record group history", "not initialized"))?;
+            store
+                .history
+                .update(|current| current.record_batch(ids, "", now().fixed_offset()))?;
+            if let Some(snapshot) = shared.snapshot()? {
+                shared.publish(snapshot.cache.clone())?;
+            }
+            Ok(())
+        })()
+        .is_ok()
 }
 
 fn run_action(
@@ -2562,7 +2646,12 @@ mod tests {
             groups: OnceLock::new(),
             group_run_id: AtomicU64::new(0),
             group_cancelled: AtomicBool::new(false),
-            pending_groups: Mutex::new(Default::default()),
+            action_busy: AtomicBool::new(false),
+            group_busy: AtomicU64::new(0),
+            group_layout_worker: Mutex::default(),
+            layout_cancel: Mutex::default(),
+            group_answer: Mutex::default(),
+            pending_groups: Default::default(),
             directory: directory.into(),
             store: OnceLock::new(),
             snapshot: RwLock::new(None),
@@ -2699,7 +2788,7 @@ mod tests {
     fn nested_retry_is_bound_to_the_latest_failed_target_and_unchanged_sources() {
         use launch_groups::{Member, Target};
         let directory = tempfile::tempdir().unwrap();
-        let shared = shared(directory.path());
+        let shared = Arc::new(shared(directory.path()));
         initialize(&shared).unwrap();
         let missing = |name: &str| Member {
             display_name: name.into(),
@@ -2799,7 +2888,7 @@ mod tests {
     fn nested_switch_and_retry_expire_when_admin_permission_changes() {
         use launch_groups::{Member, Target};
         let directory = tempfile::tempdir().unwrap();
-        let shared = shared(directory.path());
+        let shared = Arc::new(shared(directory.path()));
         initialize(&shared).unwrap();
         let items = [group_app("left"), group_app("right")];
         shared
@@ -2986,7 +3075,7 @@ mod tests {
     fn group_pins_and_frequent_order_survive_restart_and_follow_group_identity() {
         use super::launch_groups::{Group, Member};
         let directory = tempfile::tempdir().unwrap();
-        let shared = shared(directory.path());
+        let shared = Arc::new(shared(directory.path()));
         initialize(&shared).unwrap();
         let apartment = shell::Apartment::new().unwrap();
         let running = library::item(
@@ -3053,6 +3142,7 @@ mod tests {
             .unwrap();
         shared.publish(cache).unwrap();
         for run_id in 1..=2 {
+            shared.group_busy.store(run_id, Ordering::Release);
             let targets = run_group(&shared, &group.id, None, None, 0, run_id).unwrap();
             let ticket = SwitchTicket::new(Arc::new(running.clone()));
             assert!(targets.accepts(run_id, &group.id, &ticket));
@@ -4249,6 +4339,22 @@ mod tests {
 
     #[test]
     fn backup_round_trips_group_members_custom_apps_and_pin_order() {
+        check_group_backup(None, 1);
+    }
+
+    #[test]
+    fn backup_round_trips_v3_window_layout_and_extensions() {
+        let layout = serde_json::from_value(serde_json::json!({
+            "enabled":false, "move_existing":true, "restore_z_order":false, "extra":7,
+            "windows":[{"app_id":"a", "monitor_key":"display-a", "primary":true,
+                "work_px":[0,0,1920,1040], "dpi":96, "normal_px":[0,0,1152,1040],
+                "relative_bp":[0,0,6000,10000], "show":"normal", "z_rank":0, "extra":8}]
+        }))
+        .unwrap();
+        check_group_backup(Some(layout), 3);
+    }
+
+    fn check_group_backup(layout: Option<crate::core::group_layout::WindowLayout>, version: u32) {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("原始数据");
         let source = shared(&data);
@@ -4265,6 +4371,7 @@ mod tests {
         let group = Group {
             id: "group:pair".into(),
             name: "工作".into(),
+            layout,
             members: apps
                 .iter()
                 .map(|app| launch_groups::Member::from_app(app).unwrap())
@@ -4315,6 +4422,7 @@ mod tests {
         initialize(&reopened).unwrap();
         let snapshot = reopened.snapshot().unwrap().unwrap();
         assert_eq!(*snapshot.library, library);
+        assert_eq!(snapshot.groups.version, version);
         assert!(snapshot.groups.is_pinned(&group.id));
         assert_eq!(snapshot.groups.groups, [group]);
     }

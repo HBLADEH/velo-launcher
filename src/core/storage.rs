@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
 use tempfile::Builder;
 
 use super::{DataError, JsonDocument, Result};
@@ -23,10 +24,13 @@ pub(crate) fn write_checked<T: JsonDocument>(
     check: impl Fn() -> Result<()>,
 ) -> Result<()> {
     check()?;
-    value.validate()?;
-    let bytes =
-        serde_json::to_vec_pretty(value).map_err(|e| DataError::new("encode data file", e))?;
+    let bytes = encode(value)?;
     replace_bytes(path, &bytes, |_| check().map_err(io::Error::other))
+}
+
+fn encode<T: JsonDocument>(value: &T) -> Result<Vec<u8>> {
+    value.validate()?;
+    serde_json::to_vec_pretty(value).map_err(|e| DataError::new("encode data file", e))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -159,11 +163,36 @@ fn create_settings_backup(data: &Path) -> io::Result<PathBuf> {
     Ok(destination)
 }
 
+// Group upgrades preserve the exact source, including formatting and fields
+// normalized away on read. Missing and an existing empty document are distinct.
+enum Source {
+    Untracked,
+    Missing,
+    Present([u8; 32]),
+}
+
+impl Source {
+    fn verified_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        match self {
+            Self::Untracked => return Ok(None),
+            Self::Missing if !path.try_exists()? => return Ok(None),
+            Self::Missing => {}
+            Self::Present(expected) => {
+                let bytes = fs::read(path)?;
+                if Sha256::digest(&bytes).as_slice() == expected {
+                    return Ok(Some(bytes));
+                }
+            }
+        }
+        Err(io::Error::other("source changed since load"))
+    }
+}
+
 /// Writers serialize the whole read/modify/flush/publish operation. Readers only
 /// hold a short lock to acquire the last committed Arc; disk I/O never blocks them.
 pub struct Store<T> {
     path: PathBuf,
-    commit: Mutex<()>,
+    commit: Mutex<Source>,
     snapshot: RwLock<Arc<T>>,
 }
 
@@ -171,9 +200,17 @@ impl<T: JsonDocument> Store<T> {
     pub(crate) fn from_loaded(path: PathBuf, value: T) -> Self {
         Self {
             path,
-            commit: Mutex::new(()),
+            commit: Mutex::new(Source::Untracked),
             snapshot: RwLock::new(Arc::new(value)),
         }
+    }
+
+    pub(super) fn tracking_source(mut self, bytes: Option<&[u8]>) -> Self {
+        self.commit = Mutex::new(match bytes {
+            Some(bytes) => Source::Present(Sha256::digest(bytes).into()),
+            None => Source::Missing,
+        });
+        self
     }
 
     pub fn snapshot(&self) -> Result<Arc<T>> {
@@ -184,14 +221,25 @@ impl<T: JsonDocument> Store<T> {
     }
 
     pub fn update(&self, change: impl FnOnce(&T) -> Result<T>) -> Result<Arc<T>> {
-        let _commit = self
+        let mut source = self
             .commit
             .lock()
             .map_err(|_| DataError::new("commit data", "commit lock poisoned"))?;
         let current = self.snapshot()?;
         let next = change(&current)?;
-        next.before_commit(&self.path, &current)?;
-        write(&self.path, &next)?;
+        let bytes = encode(&next)?;
+        let original = source
+            .verified_bytes(&self.path)
+            .map_err(|e| DataError::new("check data source", e))?;
+        next.before_commit(&self.path, &current, original.as_deref())?;
+        drop(original);
+        replace_bytes(&self.path, &bytes, |stage| match stage {
+            WriteStage::BeforeFlush => Ok(()),
+            WriteStage::BeforeReplace => source.verified_bytes(&self.path).map(drop),
+        })?;
+        if !matches!(*source, Source::Untracked) {
+            *source = Source::Present(Sha256::digest(&bytes).into());
+        }
         let next = Arc::new(next);
         *self
             .snapshot

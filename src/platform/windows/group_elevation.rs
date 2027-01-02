@@ -1,5 +1,9 @@
 //! A one-shot elevated Velo process receives only the confirmed group members.
 
+mod pipe;
+pub(super) mod session;
+pub use session::layout_child_exit_code;
+
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::mem::size_of;
@@ -30,7 +34,8 @@ const SPACE: u16 = b' ' as u16;
 const QUOTE: u16 = b'"' as u16;
 const BACKSLASH: u16 = b'\\' as u16;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Target {
     pub path: PathBuf,
     pub arguments: String,
@@ -56,6 +61,25 @@ pub(crate) fn run(
     let executable = std::env::current_exe().map_err(|_| Failure::Shell)?;
     let path = shell_path(&executable);
     let parameters = parameter_line(targets, path.len())?;
+    let child = runas(&executable, &path, &parameters, owner, calls)?;
+    let mut status = 0;
+    // SAFETY: child owns the handle and status lives through both calls.
+    if unsafe {
+        WaitForSingleObject(child.as_raw_handle(), INFINITE) != WAIT_OBJECT_0
+            || GetExitCodeProcess(child.as_raw_handle(), &mut status) == 0
+    } {
+        return Err(Failure::Broker);
+    }
+    decode_status(status, targets.len())
+}
+
+fn runas(
+    executable: &Path,
+    path: &[u16],
+    parameters: &[u16],
+    owner: isize,
+    calls: &std::sync::atomic::AtomicUsize,
+) -> Result<OwnedHandle, Failure> {
     let verb = shell::wide("runas").map_err(|_| Failure::Shell)?;
     let directory = executable.parent().ok_or(Failure::Shell)?;
     let directory = shell_path(directory);
@@ -83,16 +107,7 @@ pub(crate) fn run(
         return Err(Failure::Broker);
     }
     // SAFETY: NOCLOSEPROCESS transfers the returned process handle to the caller.
-    let child = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
-    let mut status = 0;
-    // SAFETY: child owns the handle and status lives through both calls.
-    if unsafe {
-        WaitForSingleObject(child.as_raw_handle(), INFINITE) != WAIT_OBJECT_0
-            || GetExitCodeProcess(child.as_raw_handle(), &mut status) == 0
-    } {
-        return Err(Failure::Broker);
-    }
-    decode_status(status, targets.len())
+    Ok(unsafe { OwnedHandle::from_raw_handle(info.hProcess) })
 }
 
 fn decode_status(status: u32, count: usize) -> Result<u32, Failure> {
@@ -178,7 +193,7 @@ fn append_quoted(line: &mut Vec<u16>, argument: &OsStr) {
     line.push(QUOTE);
 }
 
-fn filesystem_path(path: &Path) -> bool {
+pub(super) fn filesystem_path(path: &Path) -> bool {
     path.is_absolute()
         && matches!(
             path.components().next(),
@@ -247,7 +262,7 @@ fn parse_targets(arguments: impl Iterator<Item = OsString>) -> Option<Vec<Target
         .collect()
 }
 
-fn unchanged_path(path: &Path, file: bool) -> bool {
+pub(super) fn unchanged_path(path: &Path, file: bool) -> bool {
     std::fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
         && std::fs::metadata(path).is_ok_and(|metadata| {
             if file {
@@ -258,12 +273,12 @@ fn unchanged_path(path: &Path, file: bool) -> bool {
         })
 }
 
-fn submit(target: &Target) -> bool {
+pub(super) fn spawn_target(target: &Target) -> Option<std::process::Child> {
     if !unchanged_path(&target.path, true)
         || !unchanged_path(&target.directory, false)
         || !processes::file_identity(&target.path).is_ok_and(|actual| actual == target.identity)
     {
-        return false;
+        return None;
     }
     let mut command = Command::new(&target.path);
     command.current_dir(&target.directory);
@@ -271,7 +286,7 @@ fn submit(target: &Target) -> bool {
         command.raw_arg(&target.arguments);
     }
     // Dropping the process handle does not wait on the application.
-    command.spawn().is_ok()
+    command.spawn().ok()
 }
 
 /// Intercept the private broker command before loading the normal Velo instance.
@@ -288,7 +303,7 @@ pub fn child_exit_code(mut arguments: impl Iterator<Item = OsString>) -> Option<
     };
     let mut status = RESULT_TAG;
     for (index, target) in targets.iter().enumerate() {
-        if submit(target) {
+        if spawn_target(target).is_some() {
             status |= 1 << index;
         }
     }

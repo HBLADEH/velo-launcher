@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, Model, VecModel};
 use velo_slint::core::group_run::{Report, Retry, State};
 use velo_slint::core::launch_groups::{
-    Collection, Detection, Draft, DraftTicket, Group, Leaf, MAX_GROUPS, Member, RunningRule,
-    Target, supports_admin_launch,
+    CaptureTicket, Collection, Detection, Draft, DraftTicket, Group, Leaf, MAX_GROUPS, Member,
+    RunningRule, Target, supports_admin_launch,
 };
 use velo_slint::core::model::AppItem;
 use velo_slint::core::normalize::normalize;
@@ -22,6 +22,8 @@ use crate::{
     confirmations,
 };
 
+#[path = "group_editor/layout.rs"]
+mod layout;
 #[path = "group_editor/targets.rs"]
 mod targets;
 
@@ -126,6 +128,8 @@ impl PendingSave {
 }
 
 pub enum Command {
+    Capture(Group, CaptureTicket),
+    Restore(Group),
     Save(u64, Group, Arc<Collection>),
     Delete(String, Arc<Collection>),
     Detection(DraftTicket, PathBuf),
@@ -145,6 +149,7 @@ pub enum Command {
 
 enum Confirm {
     Close,
+    ClearLayout(DraftTicket),
     Delete(String, Arc<Collection>),
     Force(u64, String, u64),
 }
@@ -165,6 +170,7 @@ pub struct Controller {
     confirmations: Rc<confirmations::Controller>,
     snapshot: RefCell<Option<Arc<Snapshot>>>,
     draft: RefCell<Draft>,
+    capture: RefCell<Option<layout::Session>>,
     draft_base: RefCell<Option<Arc<Collection>>>,
     result_draft: Cell<Option<ResultDraft>>,
     submit: Box<dyn Fn(Command) -> bool>,
@@ -176,6 +182,7 @@ pub struct Controller {
     presentation: Cell<u64>,
     // Only the latest run can dispatch actions. Older rows are display snapshots.
     report: RefCell<Option<Report>>,
+    unsaved_restore: Cell<bool>,
     report_base: RefCell<std::sync::Weak<Collection>>,
     activity: Rc<VecModel<GroupActivity>>,
 }
@@ -192,6 +199,7 @@ impl Controller {
             confirmations,
             snapshot: RefCell::default(),
             draft: RefCell::default(),
+            capture: RefCell::default(),
             draft_base: RefCell::default(),
             result_draft: Cell::default(),
             submit: Box::new(submit),
@@ -202,11 +210,13 @@ impl Controller {
             save_sequence: Cell::default(),
             presentation: Cell::default(),
             report: RefCell::default(),
+            unsaved_restore: Cell::default(),
             report_base: RefCell::default(),
             activity: Rc::new(VecModel::default()),
         });
         let weak = Rc::downgrade(&this);
         this.connect_targets(app);
+        this.connect_layout(app);
         app.set_group_activity(this.activity.clone().into());
         app.on_groups_requested(move || {
             if let Some(this) = weak.upgrade() {
@@ -400,6 +410,7 @@ impl Controller {
                             id: group.id.as_str().into(),
                             name: group.name.as_str().into(),
                             pinned: snapshot.groups.is_pinned(&group.id),
+                            layout_summary: layout::card_summary(group).into(),
                             apps: Rc::new(VecModel::from(
                                 group
                                     .members
@@ -545,6 +556,7 @@ impl Controller {
         {
             return Err("混合成员请在编辑器内修改");
         }
+        self.cancel_capture();
         self.result_draft.set(Some(ResultDraft::Picking));
         Self::hide_result_editor(&app);
         Ok(())
@@ -593,7 +605,7 @@ impl Controller {
 
     fn finish_result_draft(&self) {
         let stage = self.result_draft.take();
-        self.draft.borrow_mut().close();
+        self.close_draft();
         self.detection.borrow_mut().take();
         if stage == Some(ResultDraft::Editing)
             && let Some(app) = self.app.upgrade()
@@ -808,6 +820,7 @@ impl Controller {
             .collect::<Vec<_>>();
         app.set_group_selected(Rc::new(VecModel::from(selected)).into());
         app.set_group_members(Rc::new(VecModel::from(rows)).into());
+        self.refresh_layout(&app);
         app.invoke_icon_viewport_changed();
     }
 
@@ -840,6 +853,7 @@ impl Controller {
             row.launch_as_admin = enabled;
             rows.set_row_data(index, row);
             self.refresh_summary(&app);
+            self.refresh_layout(&app);
             self.notice("启动权限已修改，保存组合后生效");
         }
     }
@@ -1020,7 +1034,9 @@ impl Controller {
         let Some(app) = self.editing_app() else {
             return;
         };
-        if app.global::<GroupTargets>().get_active()
+        if self.pending_save.borrow().is_some()
+            || self.capture.borrow().is_some()
+            || app.global::<GroupTargets>().get_active()
             || app.get_confirmation_open()
             || !app.get_presented()
             || app.get_has_preedit()
@@ -1210,7 +1226,7 @@ impl Controller {
             self.finish_result_draft();
             (self.submit)(Command::FinishResultDraft);
         } else {
-            self.draft.borrow_mut().close();
+            self.close_draft();
             if app.get_group_mode() == 1 {
                 app.set_group_mode(0);
             }
@@ -1247,6 +1263,10 @@ impl Controller {
             return;
         }
         if app.get_group_mode() == 1 {
+            if app.get_group_run_busy() {
+                (self.submit)(Command::Cancel);
+                return;
+            }
             if app.global::<GroupTargets>().get_active() {
                 self.close_target(&app);
                 return;
@@ -1272,7 +1292,7 @@ impl Controller {
                 self.ask(Confirm::Close, confirmation);
                 return;
             }
-            self.draft.borrow_mut().close();
+            self.close_draft();
             app.set_group_mode(0);
         } else if !(self.submit)(Command::ReturnFromReport) {
             app.invoke_show_groups(false);
@@ -1294,8 +1314,18 @@ impl Controller {
             return;
         };
         match action {
+            Confirm::ClearLayout(ticket) => {
+                if self.editing_app().is_some()
+                    && self.draft.borrow().ticket() == ticket
+                    && self.capture.borrow().is_none()
+                {
+                    self.draft.borrow_mut().clear_layout();
+                    self.refresh_layout(&app);
+                    self.notice("布局已从草稿清除，保存组合后生效");
+                }
+            }
             Confirm::Close => {
-                self.draft.borrow_mut().close();
+                self.close_draft();
                 app.set_group_mode(0);
             }
             Confirm::Delete(id, base) => {
@@ -1324,6 +1354,14 @@ impl Controller {
             .is_none_or(|old| old.run_id != report.run_id)
             && let Some(snapshot) = self.snapshot.borrow().as_ref()
         {
+            if !report.restore_only()
+                || !self
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.get_group_mode() == 1)
+            {
+                self.unsaved_restore.set(false);
+            }
             self.report_base.replace(Arc::downgrade(&snapshot.groups));
         }
         if let Some(app) = self.app.upgrade() {
@@ -1377,7 +1415,10 @@ impl Controller {
                                 .is_some();
                         let plain_submission =
                             entry.state == State::Submitted && entry.id.app_id().is_none();
+                        let (layout_label, layout_detail) = layout::status(entry.layout);
                         GroupMemberRow {
+                            layout_label: layout_label.into(),
+                            layout_detail: layout_detail.into(),
                             switch_run: if can_switch {
                                 report.run_id.to_string().into()
                             } else {
@@ -1454,22 +1495,44 @@ impl Controller {
             .into(),
             ..Default::default()
         });
+        let (restored, total) = report.layout_counts();
+        row.manual = report.restore_only();
+        row.has_layout = total > 0;
+        row.can_restore = !self.unsaved_restore.get()
+            && report.done
+            && same_collection
+            && group.is_some_and(|g| {
+                velo_slint::core::group_layout::layout_eligibility(
+                    g,
+                    velo_slint::core::group_layout::LayoutMode::RestoreOnly,
+                )
+                .is_ok()
+            });
         row.results = app.get_group_results();
         row.summary = report.activity_summary().into();
         row.warning = report.done
-            && (!report.history_saved
+            && (restored < total
+                || !report.history_saved
                 || report.entries.is_empty()
                 || report.entries.iter().any(|e| e.state.retryable()));
-        row.note = if !report.history_saved {
+        row.note = if self.unsaved_restore.get() {
+            "本次使用未保存的草稿。请在编辑区重试，或保存后从组合菜单恢复。"
+        } else if !report.history_saved {
             "使用次数保存失败，请检查数据目录权限"
         } else if group.is_none() {
             "组合已不可用，保留本次记录"
         } else if !same_collection || report.entries.is_empty() {
             "记录已失效，请重新运行组合"
         } else if !report.done {
-            "正在检查应用的运行状态"
+            if row.has_layout {
+                "正在处理窗口布局"
+            } else {
+                "正在检查应用的运行状态"
+            }
         } else if row.warning {
             "请查看未完成项的原因"
+        } else if row.manual {
+            "仅调整已打开的窗口，没有重新启动应用。"
         } else if report.has_submissions() {
             "Windows 已收到请求，应用可能仍在加载。"
         } else {

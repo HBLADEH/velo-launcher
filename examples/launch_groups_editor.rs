@@ -24,6 +24,8 @@ slint::include_modules!();
 mod confirmations;
 #[path = "../src/group_editor.rs"]
 mod group_editor;
+#[path = "launch_groups_editor/layout.rs"]
+mod layout;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let directory = PathBuf::from(
@@ -155,7 +157,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         enabled_workspace: None,
     }));
     app.invoke_show_groups(true);
-    app.invoke_group_new();
+    let layout_only = std::env::args().nth(2).as_deref() == Some("--wl07");
+    if layout_only {
+        accepting.set(true);
+    } else {
+        app.invoke_group_new();
+    }
     let (sender, receiver) = sync_channel::<(String, u32, u32, Vec<u8>)>(2);
     let writer = std::thread::spawn(move || -> std::io::Result<()> {
         for (name, width, height, bytes) in receiver {
@@ -165,10 +172,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Ok(())
     });
-    let stage = Rc::new(Cell::new(0));
+    let stage = Rc::new(Cell::new(if layout_only { 25 } else { 0 }));
     let tile_clicks = Rc::new(Cell::new(0));
     let clicks = tile_clicks.clone();
     app.on_item_chosen(move |_| clicks.set(clicks.get() + 1));
+    let menu_requests = Rc::new(Cell::new(0));
+    let requested = menu_requests.clone();
+    app.on_group_menu(move |id, x, y, keyboard| {
+        assert_eq!(id, "group:synthetic");
+        assert!(keyboard && x > 0. && y > 0.);
+        requested.set(requested.get() + 1);
+    });
+    let resize_attempts = Cell::new(0);
     let step = stage.clone();
     let weak = app.as_weak();
     let timer = slint::Timer::default();
@@ -180,6 +195,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(app) = weak.upgrade() else {
                 return;
             };
+            // Match lifecycle::update_layout. A synthetic scale override can differ
+            // from the native monitor DPI when Winit applies new constraints.
+            let scale = app.window().scale_factor();
+            let expected = slint::PhysicalSize::new(
+                (app.get_viewport_width() * scale).round() as u32,
+                (app.get_viewport_height() * scale).round() as u32,
+            );
+            if app.window().size() != expected {
+                assert!(resize_attempts.get() < 8, "expected {expected:?}, got {:?}", app.window().size());
+                resize_attempts.set(resize_attempts.get() + 1);
+                app.window().set_size(expected);
+                return;
+            }
+            resize_attempts.set(0);
             use slint::platform::{PointerEventButton, WindowEvent};
             let click = |x, y| {
                 let position = slint::LogicalPosition::new(x, y);
@@ -374,12 +403,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         group_id: "group:synthetic".into(),
                         name: "开黑".into(),
                         whole_group: true,
-                        done: true,
+                        dispatched: true, done: true,
                         history_saved: true,
                         entries: applications
                             .iter()
                             .enumerate()
                             .map(|(index, item)| velo_slint::core::group_run::Entry {
+                                layout: None,
                                 id: velo_slint::core::group_run::EntryId::App(item.id.clone()),
                                 name: item.name.clone(),
                                 state: if index == 1 {
@@ -432,8 +462,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assert_eq!(app.get_group_mode(), 0);
                     capture("dark-pinned.png");
                     click(778.0, 207.0);
-                    capture("dark-menu.png");
-                    press(Key::Escape.into());
+                    assert_eq!(menu_requests.get(),1);
                     assert!(app.get_groups_open());
                 }
                 11 => {
@@ -528,10 +557,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.set_dark_theme(false);
                 }
                 16 => {
+                    // Re-establish the list focus after the native resize, as the
+                    // launcher does when presenting the compact viewport.
+                    app.invoke_focus_input();
                     capture("light-compact.png");
                     press(" ".into());
                     press(Key::PageDown.into());
-                    assert!(app.invoke_group_icon_visible(false, 1, 19));
+                    let visible: Vec<_> = (0..20).filter(|&i| app.invoke_group_icon_visible(false, 1, i)).collect();
+                    assert!(visible.contains(&19), "compact list visible members {visible:?}");
                     capture("light-expanded-bottom.png");
                     press(" ".into());
                     let cards = app.get_group_items();
@@ -565,12 +598,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             calls:Default::default(),
                             run_id, group_id: "group:synthetic".into(),
                             name: if run_id == 22 { "日常工作" } else { "在线会议" }.into(),
-                            whole_group: true, done: false, history_saved: true,
+                            whole_group: true, dispatched: false, done: false, history_saved: true,
                             entries: applications[..2].iter().map(|item| Entry {
+                                layout: None,
                                 id: velo_slint::core::group_run::EntryId::App(item.id.clone()), name: item.name.clone(), state: State::Checking, message: "",
                             }).collect(),
                         };
                         editor.report(report.clone());
+                        report.dispatched = true;
                         report.done = true;
                         report.entries[0].state = State::AlreadyRunning;
                         report.entries[1].state = if run_id == 22 {State::Failed} else {State::Submitted};
@@ -626,9 +661,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let states=[State::Submitted,State::AlreadyRunning,State::Submitted,State::Failed,State::Submitted];
                     let messages=["","","","目录不存在或不是本地普通目录，请检查后重试","已请求打开网页"];
                     let entries=plan.iter().enumerate().map(|(i,leaf)|Entry{
+                        layout:None,
                         id:leaf.entry_id(),name:leaf.member.display_name.clone(),state:states[i],message:messages[i],
                     }).collect();
-                    editor.report(Report{run_id:23,group_id:root.id,name:root.name,entries,done:true,whole_group:true,history_saved:true,calls:Default::default()});
+                    editor.report(Report{run_id:23,group_id:root.id,name:root.name,entries,dispatched:true,done:true,whole_group:true,history_saved:true,calls:Default::default()});
                     app.set_group_mode(2);
                     app.set_group_notice("合成报告，未派发任何目标".into());
                 }
@@ -755,6 +791,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     println!("event=mixed_editor direct=4 merged=5 late_picker=ignored double_click=1 timeout_ms=2000 late_dispatch=0 blur_dispatch=0 success_dispatch=1");
                 }
+                25..=33 => {
+                    layout::Probe {
+                        app: &app,
+                        editor: &editor,
+                        commands: &step_commands,
+                        apps: &applications,
+                        capture: &capture,
+                        press: &press,
+                        icons: &fill_icons,
+                    }.step(step.get() - 25);
+                }
                 _ => {
                     let _ = slint::quit_event_loop();
                 }
@@ -768,7 +815,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(timer);
     app.hide()?;
     writer.join().map_err(|_| "screenshot writer panicked")??;
-    if stage.get() != 26 {
+    if stage.get() != 35 {
         return Err("editor check did not finish".into());
     }
     // Reference other command payloads so this shared adapter example also
@@ -797,6 +844,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 assert_eq!(group_id, "group:synthetic");
                 assert_eq!(item.name, "语音软件");
             }
+            group_editor::Command::Capture(_, _) | group_editor::Command::Restore(_) => {}
             group_editor::Command::Cancel => {}
             group_editor::Command::FinishResultDraft => {
                 return Err("list editor dispatched a result-draft completion".into());
@@ -805,7 +853,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!(
-        "event=launch_group_editor_check passed=true renderer={renderer} synthetic=true empty_guide=true captures=18"
+        "event=launch_group_editor_check passed=true renderer={renderer} synthetic=true wl07=true layout_only={layout_only}"
     );
     Ok(())
 }

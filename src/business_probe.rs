@@ -134,7 +134,7 @@ impl Controller {
     }
 
     fn assert(&self, value: bool, name: &str) -> Result<(), &'static str> {
-        eprintln!("event=business_smoke_assert name={name} passed={value}");
+        velo_slint::diagnostic!("event=business_smoke_assert name={name} passed={value}");
         if value {
             Ok(())
         } else {
@@ -172,6 +172,35 @@ impl Controller {
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         app.window()
             .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    fn check_unrecorded_menu(
+        &self,
+        app: &AppWindow,
+        check: &'static str,
+    ) -> Result<(), &'static str> {
+        use crate::context_menu::{self, application_action as action};
+        let opened = if app.get_groups_open() {
+            app.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Shift.into(),
+            });
+            Self::press(app, Key::F10);
+            app.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Shift.into(),
+            });
+            context_menu::active_ticket().is_some()
+        } else {
+            app.invoke_key_requested(Key::F10.into(), false, false, true, false, false)
+        };
+        let guarded = opened
+            && context_menu::active_ticket().is_some()
+            && !context_menu::choose_in_business_probe(action::RESTORE_LAYOUT)
+            && !context_menu::choose_in_business_probe(action::EDIT_LAYOUT)
+            && context_menu::choose_in_business_probe(action::EDIT_GROUP);
+        // The asynchronous completion must not enter the editor after dismissal.
+        context_menu::dismiss();
+        app.invoke_focus_input();
+        self.assert(guarded, check)
     }
 
     fn alias_shortcut(app: &AppWindow) -> bool {
@@ -311,7 +340,7 @@ impl Controller {
             self.step(&app)
         };
         if let Err(error) = result {
-            eprintln!("event=business_smoke_result passed=false reason={error}");
+            velo_slint::diagnostic!("event=business_smoke_result passed=false reason={error}");
             self.timer.stop();
             app.invoke_quit_requested();
         }
@@ -740,6 +769,7 @@ impl Controller {
                         && app.get_selected_id() == id,
                     "group_search_result_return_preserves_query_and_selection",
                 )?;
+                self.check_unrecorded_menu(app, "wl07_search_menu_skips_disabled")?;
                 app.invoke_item_pin_toggled(id);
                 self.stage.set(20);
             }
@@ -750,6 +780,8 @@ impl Controller {
                     app.get_is_home() && app.get_pinned_items().iter().any(|row| row.id == id),
                     "group_pin_publishes_home_entry",
                 )?;
+                app.set_selected_id(id.clone());
+                self.check_unrecorded_menu(app, "wl07_home_menu_skips_disabled")?;
                 app.invoke_item_chosen(id);
                 self.stage.set(21);
             }
@@ -975,6 +1007,7 @@ impl Controller {
                     app.get_group_mode() == 0 && app.get_group_activity().row_count() >= 4,
                     "group_reentry_starts_at_list_and_keeps_recent_runs",
                 )?;
+                self.check_unrecorded_menu(app, "wl07_list_menu_skips_disabled")?;
                 app.set_group_mode(2);
                 let row = app
                     .get_group_results()
@@ -1266,7 +1299,7 @@ impl Controller {
                 )?;
                 self.timer.stop();
                 self.passed.set(true);
-                eprintln!("event=business_smoke_result passed=true");
+                velo_slint::diagnostic!("event=business_smoke_result passed=true");
                 app.invoke_quit_requested();
             }
             _ => {}

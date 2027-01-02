@@ -173,3 +173,36 @@ fn tray_overflow_menu_preserves_foreground_and_handles_input() {
     .unwrap();
     slint::run_event_loop_until_quit().unwrap();
 }
+
+#[test]
+fn wl07_group_actions_share_reasons_and_cannot_select_missing_or_nested_layouts() {
+    use application_action::*;
+    use velo_slint::core::launch_groups::{Group, Member, Target};
+    let mut group = Group {
+        members: vec![Member {
+            app_id: "one".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for reason in ["未记录", "含子组合"] {
+        for frequent in [true, false] {
+            let menu = Menu::group(&group, true, frequent);
+            for action in [EDIT_LAYOUT, RESTORE_LAYOUT] {
+                let row = menu.entries.iter().find(|e| e.0.action == action).unwrap();
+                assert!(!row.0.enabled && row.0.label.contains(reason));
+            }
+            assert!(
+                menu.entries
+                    .iter()
+                    .any(|e| e.0.action == EDIT_GROUP && e.0.enabled)
+            );
+        }
+        group.members.push(Member {
+            target: Target::SubGroup {
+                group_id: "group:x".into(),
+            },
+            ..Default::default()
+        });
+    }
+}

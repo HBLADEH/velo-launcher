@@ -55,16 +55,37 @@ export component SettingRow inherits Rectangle {
     }
 }
 
-export component SettingSwitch inherits FocusScope {
+component SettingToggle inherits FocusScope {
     in-out property <bool> checked;
     in property <string> label;
+    out property <bool> hovered: touch.has-hover;
+    // Settings own their draft locally. Editors with a Rust-owned draft override this request.
+    callback toggle-requested();
+    toggle-requested => { root.checked = !root.checked; }
+    touch := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        clicked => { root.focus(); root.toggle-requested(); }
+    }
+    key-pressed(event) => {
+        if root.enabled && (event.text == " " || event.text == Key.Return) {
+            if !event.repeat { root.toggle-requested(); }
+            return accept;
+        }
+        return reject;
+    }
+    accessible-role: checkbox; accessible-label: root.label; accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.toggle-requested(); } }
+}
+
+export component SettingSwitch inherits SettingToggle {
     width: 48px; height: 36px;
     opacity: root.enabled ? 1 : 0.55;
 
     Rectangle {
+        x: parent.width - self.width;
         width: 40px; height: 22px; border-radius: 11px;
         border-width: 1px;
-        border-color: root.has-focus || touch.has-hover ? Theme.accent : root.checked ? Theme.primary : Theme.muted;
+        border-color: root.has-focus || root.hovered ? Theme.accent : root.checked ? Theme.primary : Theme.muted;
         background: root.checked ? Theme.primary : Theme.field;
         animate background, border-color { duration: Theme.reduce-motion ? 0ms : 140ms; }
 
@@ -76,16 +97,9 @@ export component SettingSwitch inherits FocusScope {
         }
     }
     if root.has-focus: Rectangle {
+        x: parent.width - self.width;
         width: 46px; height: 28px; border-radius: 14px; border-width: 1px; border-color: Theme.accent;
     }
-    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.focus(); root.toggle(); } }
-    function toggle() { if root.enabled { root.checked = !root.checked; } }
-    key-pressed(event) => {
-        if event.text == " " || event.text == "\n" { root.toggle(); return accept; }
-        return reject;
-    }
-    accessible-role: checkbox; accessible-label: root.label; accessible-checked: root.checked;
-    accessible-action-default => { root.toggle(); }
 }
 
 // Explicit bounds keep the compact settings layout independent of widget
@@ -132,9 +146,9 @@ export component SettingField inherits FocusScope {
     forward-focus: edit;
 }
 
-export component SettingCheck inherits FocusScope {
-    in-out property <bool> checked;
+export component SettingCheck inherits SettingToggle {
     in property <string> text;
+    label: root.text;
     height: 20.8px;
     Rectangle {
         x: 0px; y: 1.4px; width: 18px; height: 18px;
@@ -145,13 +159,6 @@ export component SettingCheck inherits FocusScope {
         if root.checked: Glyph { x: 1px; y: 1px; width: 14px; height: 14px; icon-key: "check"; colorize: Theme.bg; }
     }
     Text { x: 28px; y: 0px; height: 20.8px; width: parent.width - 28px; text: root.text; color: Theme.fg; font-size: 13px; vertical-alignment: center; }
-    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.focus(); root.checked = !root.checked; } }
-    key-pressed(event) => {
-        if event.text == " " || event.text == "\n" { root.checked = !root.checked; return accept; }
-        return reject;
-    }
-    accessible-role: checkbox; accessible-label: root.text; accessible-checked: root.checked;
-    accessible-action-default => { if root.enabled { root.checked = !root.checked; } }
 }
 
 export component SettingSelect inherits FocusScope {
